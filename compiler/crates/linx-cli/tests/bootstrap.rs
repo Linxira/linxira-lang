@@ -25,9 +25,11 @@ fn stage0_tiny_compiler_runs_and_emits_c() {
     assert!(out.status.success(), "run 失败：{}", String::from_utf8_lossy(&out.stderr));
     assert!(stdout.contains("#include <stdio.h>"), "{stdout}");
     assert!(stdout.contains("int main(void) {"), "{stdout}");
+    assert!(stdout.contains("int64_t a = 2;"), "{stdout}");
+    assert!(stdout.contains("int64_t b = 3;"), "{stdout}");
     assert!(
-        stdout.contains("((1 + (2 * ((3 - 1)))))"),
-        "应把 1 + 2 * (3 - 1) 按优先级降为 C 表达式：{stdout}"
+        stdout.contains("(a + (b * 2))"),
+        "应把 let/print 语句与表达式按优先级降为 C：{stdout}"
     );
 }
 

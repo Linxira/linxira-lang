@@ -20,6 +20,10 @@ fn is_digit(c: string) -> bool {
         || c == "5" || c == "6" || c == "7" || c == "8" || c == "9"
 }
 
+fn is_alpha(c: string) -> bool {
+    return c == "_" || (c >= "a" && c <= "z") || (c >= "A" && c <= "Z")
+}
+
 fn skip_ws(s: string, pos: i64) -> i64 {
     var p = pos
     while p < s.len() {
@@ -41,6 +45,12 @@ fn parse_factor(s: string, pos: i64) -> R {
         return R { code: "(" + inner.code + ")", pos: q + 1 }
     }
     let start = p
+    if is_alpha(ch(s, p)) {
+        while p < s.len() && (is_alpha(ch(s, p)) || is_digit(ch(s, p))) {
+            p += 1
+        }
+        return R { code: s.slice(start, p), pos: p }
+    }
     while p < s.len() && is_digit(ch(s, p)) {
         p += 1
     }
@@ -84,9 +94,34 @@ fn parse_expr(s: string, pos: i64) -> R {
     return R { code: code, pos: p }
 }
 
+fn compile_let(t: string) -> string {
+    let rest = t.slice(4, t.len()).trim()
+    let eq = rest.find("=")
+    if eq.is_none() {
+        return "// error: bad let"
+    }
+    let pos = eq.unwrap()
+    let name = rest.slice(0, pos).trim()
+    let ex = rest.slice(pos + 1, rest.len()).trim()
+    let pe = parse_expr(ex, 0)
+    if skip_ws(ex, pe.pos) != ex.len() {
+        return "// error: trailing input in `" + ex + "`"
+    }
+    return "int64_t " + name + " = " + pe.code + ";"
+}
+
+fn compile_print(t: string) -> string {
+    let ex = t.slice(6, t.len()).trim()
+    let pe = parse_expr(ex, 0)
+    if skip_ws(ex, pe.pos) != ex.len() {
+        return "// error: trailing input in `" + ex + "`"
+    }
+    return "printf(\"%lld\\n\", (long long)(" + pe.code + "));"
+}
+
 fn main() {
-    // 默认内嵌样例；若命令行给了文件（`linx run tiny_compiler.linx -- expr.txt`）则读取该文件。
-    var src = "1 + 2 * (3 - 1)"
+    // 默认内嵌程序；若命令行给了文件（`linx run tiny_compiler.linx -- prog.txt`）则读取该文件。
+    var src = "let a = 2\nlet b = 3\nprint a + b * 2"
     let argv = args()
     if argv.len() > 0 {
         let fr = read_file(argv[0])
@@ -98,15 +133,38 @@ fn main() {
         }
     }
     let input = src.trim()
-    let r = parse_expr(input, 0)
-    let rest = skip_ws(input, r.pos)
-    if rest != input.len() {
-        println("error: trailing input at {rest}")
+    if input.find("\n").is_none() && input.slice(0, 4) != "let " && input.slice(0, 6) != "print " {
+        // 单表达式模式：输出只含 printf 的 C main
+        let r = parse_expr(input, 0)
+        if skip_ws(input, r.pos) != input.len() {
+            println("error: trailing input")
+            return
+        }
+        println("#include <stdio.h>")
+        println("int main(void) {{")
+        println("    printf(\"%lld\\n\", (long long)({r.code}));")
+        println("    return 0;")
+        println("}}")
         return
+    }
+    // 语句模式：每行 `let NAME = EXPR` 或 `print EXPR` → C 语句
+    var body = ""
+    for line in input.lines() {
+        let t = line.trim()
+        if t.len() == 0 {
+            continue
+        }
+        if t.len() >= 4 && t.slice(0, 4) == "let " {
+            body = body + "    " + compile_let(t) + "\n"
+        } else if t.len() >= 6 && t.slice(0, 6) == "print " {
+            body = body + "    " + compile_print(t) + "\n"
+        } else {
+            body = body + "    // unsupported line: " + t + "\n"
+        }
     }
     println("#include <stdio.h>")
     println("int main(void) {{")
-    println("    printf(\"%lld\\n\", (long long)({r.code}));")
+    print(body)
     println("    return 0;")
     println("}}")
 }

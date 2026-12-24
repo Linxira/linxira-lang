@@ -170,3 +170,25 @@ fn build_supports_for_range_loop_break_continue() {
     assert!(stdout.contains("sum += i;"), "{stdout}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn build_supports_string_locals_and_interpolation() {
+    let dir = std::env::temp_dir().join(format!("linx_build_str_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("build_str.linx");
+    std::fs::write(
+        &src,
+        "module build_str\n\nfn main() {\n    let s = \"hello\"\n    println(s)\n    println(\"say {s}\")\n}\n",
+    )
+    .unwrap();
+    let out = Command::new(bin())
+        .args(["build", "--emit=c", src.to_string_lossy().as_ref()])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(stdout.contains("const char* s = \"hello\";"), "{stdout}");
+    assert!(stdout.contains("puts(s);"), "{stdout}");
+    assert!(stdout.contains(r#"printf("say %s\n", s);"#), "{stdout}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

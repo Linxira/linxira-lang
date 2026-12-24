@@ -113,9 +113,15 @@ fn c_escape(s: &str) -> String {
     out
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CType {
+    Int,
+    Str,
+}
+
 struct Gen {
     fns: HashMap<String, bool>, // 函数名 → 是否返回 int
-    locals: HashMap<String, bool>,
+    locals: HashMap<String, CType>,
     next_temp: usize,
 }
 
@@ -246,7 +252,7 @@ fn gen_fn(f: &FnItem, sigs: &HashMap<String, bool>) -> Result<String, String> {
     // 参数登记为 int 局部
     for p in &f.params {
         if let ParamKind::Normal { name, .. } = &p.kind {
-            g.locals.insert(name.clone(), true);
+            g.locals.insert(name.clone(), CType::Int);
         }
     }
     gen_block(&mut g, &f.body, 1, &mut out, ret_int)?;
@@ -280,6 +286,50 @@ fn gen_block(
     Ok(())
 }
 
+fn expr_is_str(g: &Gen, e: &Expr) -> bool {
+    match e {
+        Expr::Str(_) => true,
+        Expr::Binary { op, lhs, rhs } if op == "+" => expr_is_str(g, lhs) || expr_is_str(g, rhs),
+        Expr::Path(name) => g.locals.get(name) == Some(&CType::Str),
+        _ => false,
+    }
+}
+
+fn emit_binding(
+    g: &mut Gen,
+    name: &str,
+    init: Option<&Expr>,
+    indent: usize,
+    out: &mut String,
+) -> Result<(), String> {
+    let pad = "    ".repeat(indent);
+    let kind = init.map_or(CType::Int, |e| {
+        if expr_is_str(g, e) {
+            CType::Str
+        } else {
+            CType::Int
+        }
+    });
+    g.locals.insert(name.to_string(), kind);
+    match kind {
+        CType::Int => {
+            let expr = match init {
+                Some(e) => gen_expr(g, e)?,
+                None => "0".to_string(),
+            };
+            out.push_str(&format!("{pad}int64_t {name} = {expr};\n"));
+        }
+        CType::Str => {
+            // 当前仅支持字符串字面量初始化（字符串拼接/方法返回留待后续）。
+            let Some(Expr::Str(lit)) = init else {
+                return Err("C 后端字符串局部变量仅支持字符串字面量初始化".to_string());
+            };
+            out.push_str(&format!("{pad}const char* {name} = \"{}\";\n", c_escape(lit)));
+        }
+    }
+    Ok(())
+}
+
 fn gen_stmt(g: &mut Gen, stmt: &Stmt, indent: usize, out: &mut String) -> Result<(), String> {
     let pad = "    ".repeat(indent);
     match stmt {
@@ -287,20 +337,13 @@ fn gen_stmt(g: &mut Gen, stmt: &Stmt, indent: usize, out: &mut String) -> Result
             let Pattern::Ident(name) = pat else {
                 return Err("C 后端仅支持标识符绑定的 let".to_string());
             };
-            let expr = gen_expr(g, init)?;
-            g.locals.insert(name.clone(), true);
-            out.push_str(&format!("{pad}int64_t {name} = {expr};\n"));
+            emit_binding(g, name, Some(init), indent, out)?;
         }
         Stmt::Var { pat, init, .. } => {
             let Pattern::Ident(name) = pat else {
                 return Err("C 后端仅支持标识符绑定的 var".to_string());
             };
-            let expr = match init {
-                Some(e) => gen_expr(g, e)?,
-                None => "0".to_string(),
-            };
-            g.locals.insert(name.clone(), true);
-            out.push_str(&format!("{pad}int64_t {name} = {expr};\n"));
+            emit_binding(g, name, init.as_ref(), indent, out)?;
         }
         Stmt::Assign { target, op, value } => {
             let Expr::Path(name) = target else {
@@ -344,7 +387,7 @@ fn gen_stmt(g: &mut Gen, stmt: &Stmt, indent: usize, out: &mut String) -> Result
             out.push_str(&format!(
                 "{pad}for (int64_t {name} = {start}; {name} {cmp} {tmp}; {name}++) {{\n"
             ));
-            g.locals.insert(name.clone(), true);
+            g.locals.insert(name.clone(), CType::Int);
             gen_block(g, body, indent + 1, out, false)?;
             out.push_str(&format!("{pad}}}\n"));
         }
@@ -422,6 +465,10 @@ fn gen_expr_stmt(g: &mut Gen, e: &Expr, indent: usize, out: &mut String) -> Resu
                         Expr::Str(s) => {
                             return gen_println_str(g, s, indent, out);
                         }
+                        Expr::Path(name) if g.locals.get(name) == Some(&CType::Str) => {
+                            out.push_str(&format!("{pad}puts({name});\n"));
+                            return Ok(());
+                        }
                         other => {
                             let v = gen_expr(g, other)?;
                             out.push_str(&format!(
@@ -474,13 +521,21 @@ fn gen_println_str(g: &Gen, s: &str, indent: usize, out: &mut String) -> Result<
                 return Err(format!("C 后端仅支持 `{{ident}}` 插值：\"{s}\""));
             }
             let name: String = chars[start..j].iter().collect();
-            if !g.locals.contains_key(&name) {
-                return Err(format!(
-                    "C 后端插值变量 `{name}` 不是整数局部变量（仅支持整数局部变量）"
-                ));
+            match g.locals.get(&name) {
+                Some(CType::Int) => {
+                    fmt.push_str("%lld");
+                    args.push(format!("(long long)({name})"));
+                }
+                Some(CType::Str) => {
+                    fmt.push_str("%s");
+                    args.push(name.clone());
+                }
+                None => {
+                    return Err(format!(
+                        "C 后端插值变量 `{name}` 未声明（仅支持局部变量）"
+                    ));
+                }
             }
-            fmt.push_str("%lld");
-            args.push(format!("(long long)({name})"));
             i = j + 1;
             continue;
         }

@@ -516,3 +516,90 @@ fn main() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn build_supports_i64_arrays_index_and_for_in() {
+    let dir = std::env::temp_dir().join(format!("linx_build_arr_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("build_arr.linx");
+    std::fs::write(
+        &src,
+        r#"module build_arr
+
+fn main() {
+    let fixed = [10, 20, 30, 40]
+    var sum = 0
+    for x in fixed {
+        sum += x
+    }
+    var zeros = [0; 3]
+    zeros[1] = 7
+    zeros[2] += 5
+    let n = fixed.len()
+    let v = fixed[2]
+    let z1 = zeros[1]
+    let z2 = zeros[2]
+    let zlen = zeros.len()
+    println("sum={sum} n={n} v={v} z1={z1} z2={z2} zlen={zlen}")
+}
+"#,
+    )
+    .unwrap();
+    let c_path = dir.join("out.c");
+    let out = Command::new(bin())
+        .args([
+            "build",
+            "--emit=c",
+            "-o",
+            c_path.to_string_lossy().as_ref(),
+            src.to_string_lossy().as_ref(),
+        ])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout={stdout} stderr={stderr}");
+    let c = std::fs::read_to_string(&c_path).unwrap();
+    for needle in [
+        "int64_t fixed[4] = { 10, 20, 30, 40 };",
+        "int64_t zeros[3] = { 0, 0, 0 };",
+        "((zeros)[(int64_t)(1)]) = 7;",
+        "((zeros)[(int64_t)(2)]) += 5;",
+        "for (size_t __ai",
+        "int64_t x = (fixed)[",
+        "int64_t n = ((int64_t)4);",
+        "int64_t v = ((fixed)[(int64_t)(2)]);",
+        "int64_t zlen = ((int64_t)3);",
+    ] {
+        assert!(c.contains(needle), "缺少 `{needle}`：\n{c}");
+    }
+
+    if let Ok(v) = Command::new("gcc").arg("--version").output() {
+        if v.status.success() {
+            let exe = dir.join(if cfg!(windows) { "prog.exe" } else { "prog" });
+            let cc = Command::new("gcc")
+                .args([
+                    "-std=c11",
+                    "-O0",
+                    c_path.to_string_lossy().as_ref(),
+                    "-o",
+                    exe.to_string_lossy().as_ref(),
+                ])
+                .output()
+                .unwrap();
+            assert!(
+                cc.status.success(),
+                "gcc 编译失败：{}",
+                String::from_utf8_lossy(&cc.stderr)
+            );
+            let run = Command::new(&exe).output().unwrap();
+            assert!(run.status.success());
+            let got = String::from_utf8_lossy(&run.stdout).replace("\r\n", "\n");
+            assert_eq!(
+                got.trim(),
+                "sum=100 n=4 v=30 z1=7 z2=5 zlen=3"
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

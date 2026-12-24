@@ -603,3 +603,106 @@ fn main() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn build_supports_option_i64_and_vec_option_methods() {
+    let dir = std::env::temp_dir().join(format!("linx_build_opt_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("build_opt.linx");
+    std::fs::write(
+        &src,
+        r#"module build_opt
+
+fn pick(flag: i64) -> Option<i64> {
+    if flag != 0 {
+        return Some(7)
+    }
+    return None
+}
+
+fn main() {
+    var v: Vec<i64> = Vec::new()
+    v.push(3)
+    v.push(9)
+    let a = v.get(1).unwrap_or(0)
+    let b = v.get(5).unwrap_or(-1)
+    let c = v.first().unwrap_or(0)
+    let popped = v.pop()
+    let p = popped.unwrap_or(0)
+    let empty = v.is_empty()
+    let m = match popped {
+        Some(x) => x + 100,
+        None => -1,
+    }
+    let s1 = pick(1).is_some()
+    let s2 = pick(0).is_none()
+    let n = pick(0).unwrap_or(5)
+    let empty_opt: Option<i64> = None
+    let e = empty_opt.unwrap_or(42)
+    println("a={a} b={b} c={c} p={p} empty={empty} m={m} s1={s1} s2={s2} n={n} e={e}")
+}
+"#,
+    )
+    .unwrap();
+    let c_path = dir.join("out.c");
+    let out = Command::new(bin())
+        .args([
+            "build",
+            "--emit=c",
+            "-o",
+            c_path.to_string_lossy().as_ref(),
+            src.to_string_lossy().as_ref(),
+        ])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout={stdout} stderr={stderr}");
+    let c = std::fs::read_to_string(&c_path).unwrap();
+    for needle in [
+        "typedef struct LinxOptionI64 { int64_t tag; int64_t val; } LinxOptionI64;",
+        "static LinxOptionI64 linx_some_i64(int64_t v)",
+        "static LinxOptionI64 linx_vec_pop(LinxVec* v)",
+        "static LinxOptionI64 linx_vec_get_opt(const LinxVec* v, int64_t i)",
+        "linx_vec_get_opt(&(v), (int64_t)(1))",
+        "linx_option_unwrap_or(",
+        "linx_vec_first(&(v))",
+        "linx_vec_pop(&(v))",
+        "linx_option_is_some(",
+        "linx_option_is_none(",
+        "((__m0).tag != 0)",
+        "((__m0).tag == 0)",
+        "(__m0).val",
+    ] {
+        assert!(c.contains(needle), "缺少 `{needle}`：\n{c}");
+    }
+
+    if let Ok(v) = Command::new("gcc").arg("--version").output() {
+        if v.status.success() {
+            let exe = dir.join(if cfg!(windows) { "prog.exe" } else { "prog" });
+            let cc = Command::new("gcc")
+                .args([
+                    "-std=c11",
+                    "-O0",
+                    c_path.to_string_lossy().as_ref(),
+                    "-o",
+                    exe.to_string_lossy().as_ref(),
+                ])
+                .output()
+                .unwrap();
+            assert!(
+                cc.status.success(),
+                "gcc 编译失败：{}",
+                String::from_utf8_lossy(&cc.stderr)
+            );
+            let run = Command::new(&exe).output().unwrap();
+            assert!(run.status.success());
+            let got = String::from_utf8_lossy(&run.stdout).replace("\r\n", "\n");
+            assert_eq!(
+                got.trim(),
+                "a=9 b=-1 c=3 p=9 empty=0 m=109 s1=1 s2=1 n=5 e=42"
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

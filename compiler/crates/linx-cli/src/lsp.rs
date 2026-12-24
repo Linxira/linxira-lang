@@ -170,12 +170,54 @@ impl Server {
                             "capabilities",
                             Json::obj(vec![
                                 ("positionEncoding", Json::Str("utf-16".to_string())),
-                                ("textDocumentSync", Json::Int(1)),
+                                ("textDocumentSync", Json::Int(2)),
                                 ("hoverProvider", Json::Bool(true)),
                                 ("definitionProvider", Json::Bool(true)),
                                 ("referencesProvider", Json::Bool(true)),
                                 ("documentSymbolProvider", Json::Bool(true)),
                                 ("workspaceSymbolProvider", Json::Bool(true)),
+                                (
+                                    "completionProvider",
+                                    Json::obj(vec![(
+                                        "triggerCharacters",
+                                        Json::Arr(vec![
+                                            Json::Str(".".to_string()),
+                                            Json::Str(":".to_string()),
+                                        ]),
+                                    )]),
+                                ),
+                                ("inlayHintProvider", Json::Bool(true)),
+                                (
+                                    "semanticTokensProvider",
+                                    Json::obj(vec![
+                                        (
+                                            "legend",
+                                            Json::obj(vec![
+                                                (
+                                                    "tokenTypes",
+                                                    Json::Arr(
+                                                        [
+                                                            "keyword",
+                                                            "function",
+                                                            "type",
+                                                            "variable",
+                                                            "number",
+                                                            "string",
+                                                            "operator",
+                                                            "lifetime",
+                                                        ]
+                                                        .iter()
+                                                        .map(|s| Json::Str(s.to_string()))
+                                                        .collect(),
+                                                    ),
+                                                ),
+                                                ("tokenModifiers", Json::Arr(Vec::new())),
+                                            ]),
+                                        ),
+                                        ("full", Json::Bool(true)),
+                                    ]),
+                                ),
+                                ("codeActionProvider", Json::Bool(true)),
                                 (
                                     "diagnosticProvider",
                                     Json::obj(vec![
@@ -220,13 +262,31 @@ impl Server {
                     return Outcome::None;
                 };
                 if let Some(changes) = params.get("contentChanges").and_then(Json::as_array) {
-                    if let Some(text) = changes
-                        .last()
-                        .and_then(|c| c.get("text"))
-                        .and_then(Json::as_str)
-                    {
-                        self.docs.insert(uri.to_string(), text.to_string());
+                    // 增量同步：按顺序应用每个 contentChange（带 range 为局部替换，否则全文替换）。
+                    let mut text = self
+                        .docs
+                        .get(uri)
+                        .cloned()
+                        .or_else(|| self.text_for(uri))
+                        .unwrap_or_default();
+                    for ch in changes {
+                        let new_text = ch.get("text").and_then(Json::as_str).unwrap_or("");
+                        let range = ch.get("range").and_then(|r| {
+                            Some((
+                                r.get_path("start.line")?.as_i64()? as u32,
+                                r.get_path("start.character")?.as_i64()? as u32,
+                                r.get_path("end.line")?.as_i64()? as u32,
+                                r.get_path("end.character")?.as_i64()? as u32,
+                            ))
+                        });
+                        text = match range {
+                            Some((sl, sc, el, ec)) => {
+                                apply_incremental(&text, sl, sc, el, ec, new_text)
+                            }
+                            None => new_text.to_string(),
+                        };
                     }
+                    self.docs.insert(uri.to_string(), text);
                 }
                 Outcome::Send(self.publish(uri))
             }
@@ -295,6 +355,50 @@ impl Server {
                     .and_then(Json::as_str)
                     .unwrap_or("");
                 let result = self.workspace_symbol(query);
+                Outcome::Send(reply(id.unwrap_or(Json::Null), Json::Arr(result)))
+            }
+            "textDocument/completion" => {
+                let Some(uri) = uri_param(&params) else {
+                    return invalid_params(id, "completion 缺少 textDocument.uri");
+                };
+                let Some((line, ch)) = position_param(&params) else {
+                    return invalid_params(id, "completion 缺少合法的 position");
+                };
+                let result = self
+                    .completion(uri, line, ch)
+                    .map_or(Json::Arr(Vec::new()), Json::Arr);
+                Outcome::Send(reply(id.unwrap_or(Json::Null), result))
+            }
+            "textDocument/inlayHint" => {
+                let Some(uri) = uri_param(&params) else {
+                    return invalid_params(id, "inlayHint 缺少 textDocument.uri");
+                };
+                let range = params.get("range").and_then(|r| {
+                    Some((
+                        r.get_path("start.line")?.as_i64()? as u32,
+                        r.get_path("end.line")?.as_i64()? as u32,
+                    ))
+                });
+                let result = self
+                    .inlay_hints(uri, range)
+                    .map_or(Json::Arr(Vec::new()), Json::Arr);
+                Outcome::Send(reply(id.unwrap_or(Json::Null), result))
+            }
+            "textDocument/semanticTokens/full" => {
+                let Some(uri) = uri_param(&params) else {
+                    return invalid_params(id, "semanticTokens 缺少 textDocument.uri");
+                };
+                let data = self.semantic_tokens(uri).unwrap_or_default();
+                Outcome::Send(reply(
+                    id.unwrap_or(Json::Null),
+                    Json::obj(vec![("data", Json::Arr(data.into_iter().map(Json::Int).collect()))]),
+                ))
+            }
+            "textDocument/codeAction" => {
+                let Some(uri) = uri_param(&params) else {
+                    return invalid_params(id, "codeAction 缺少 textDocument.uri");
+                };
+                let result = self.code_actions(uri);
                 Outcome::Send(reply(id.unwrap_or(Json::Null), Json::Arr(result)))
             }
             _ => match id {
@@ -456,6 +560,279 @@ impl Server {
             }
         }
         Some(locs)
+    }
+
+    /// `textDocument/completion`：关键字、内建函数/方法、模块符号、导入模块名与局部标识符。
+    fn completion(&self, uri: &str, line0: u32, char0: u32) -> Option<Vec<Json>> {
+        let text = self.text_for(uri)?;
+        let line = line_str(&text, line0)?;
+        let byte_col = utf16_to_byte(line, char0);
+        let before = &line[..byte_col.min(line.len())];
+        let member = before
+            .chars()
+            .rev()
+            .take_while(|c| is_ident_char(*c))
+            .count();
+        let prefix_start = before.len() - member;
+        let prefix: String = before[prefix_start..].to_string();
+        let is_member = before[..prefix_start].ends_with('.');
+
+        let mut items: Vec<Json> = Vec::new();
+        let mut seen: Vec<String> = Vec::new();
+        let push = |label: &str, kind: i64, detail: &str, seen: &mut Vec<String>, items: &mut Vec<Json>| {
+            if !prefix.is_empty() && !label.starts_with(&prefix) {
+                return;
+            }
+            if seen.iter().any(|s| s == label) {
+                return;
+            }
+            if items.len() >= 200 {
+                return;
+            }
+            seen.push(label.to_string());
+            items.push(Json::obj(vec![
+                ("label", Json::Str(label.to_string())),
+                ("kind", Json::Int(kind)),
+                ("detail", Json::Str(detail.to_string())),
+            ]));
+        };
+
+        if is_member {
+            for m in BUILTIN_METHODS {
+                push(m, 2, "method", &mut seen, &mut items);
+            }
+            return Some(items);
+        }
+        for k in KEYWORDS {
+            push(k, 14, "keyword", &mut seen, &mut items);
+        }
+        for b in BUILTIN_FUNCS {
+            push(b, 3, "builtin fn", &mut seen, &mut items);
+        }
+        if let Ok(module) = parse(&text) {
+            for imp in &module.imports {
+                let name = imp
+                    .alias
+                    .clone()
+                    .unwrap_or_else(|| {
+                        Path::new(&imp.path)
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("module")
+                            .to_string()
+                    });
+                push(&name, 9, "module", &mut seen, &mut items);
+            }
+        }
+        if let Ok(tokens) = lex(&text) {
+            for s in scan_symbols(&text, &tokens) {
+                let kind = match s.kind {
+                    12 => 3,
+                    23 => 22,
+                    10 => 13,
+                    11 => 8,
+                    _ => 6,
+                };
+                let detail = s.detail.clone().unwrap_or_default();
+                push(&s.name, kind, &detail, &mut seen, &mut items);
+                for c in &s.children {
+                    let ck = match c.kind {
+                        5 => 5,
+                        22 => 8,
+                        _ => 2,
+                    };
+                    push(&c.name, ck, "member", &mut seen, &mut items);
+                }
+            }
+            for t in &tokens {
+                if let Tok::Ident(name) = &t.kind {
+                    if name != &prefix {
+                        push(name, 6, "variable", &mut seen, &mut items);
+                    }
+                }
+            }
+        }
+        Some(items)
+    }
+
+    /// `textDocument/inlayHint`：未标注类型的 `let`/`var` 绑定显示推断类型。
+    fn inlay_hints(&self, uri: &str, range: Option<(u32, u32)>) -> Option<Vec<Json>> {
+        let text = self.text_for(uri)?;
+        let module = parse(&text).ok()?;
+        let path = uri_to_path(uri);
+        let (deps, _) = linx_types::resolve_imports(Path::new(&path), &module);
+        let hints = linx_types::infer_binding_hints_with_deps(&module, &deps);
+        let tokens = lex(&text).ok()?;
+        let lines = source_lines(&text);
+        let mut out = Vec::new();
+        for (line1, name, ty) in hints {
+            let line0 = line1.saturating_sub(1);
+            if let Some((a, b)) = range {
+                if line0 < a || line0 > b {
+                    continue;
+                }
+            }
+            let Some(line) = lines.get(line0 as usize) else {
+                continue;
+            };
+            let tok = tokens
+                .iter()
+                .find(|t| t.line == line1 && matches!(&t.kind, Tok::Ident(s) if s == &name));
+            let start = match tok {
+                Some(t) => char_col_to_utf16(line, t.col.saturating_sub(1) as usize),
+                None => match line.find(&name) {
+                    Some(b) => byte_to_utf16(line, b),
+                    None => continue,
+                },
+            };
+            let end = start + name.encode_utf16().count() as u32;
+            out.push(Json::obj(vec![
+                (
+                    "position",
+                    Json::obj(vec![
+                        ("line", Json::Int(line0 as i64)),
+                        ("character", Json::Int(end as i64)),
+                    ]),
+                ),
+                ("label", Json::Str(format!(": {ty}"))),
+                ("kind", Json::Int(1)),
+                ("paddingLeft", Json::Bool(false)),
+            ]));
+        }
+        Some(out)
+    }
+
+    /// `textDocument/semanticTokens/full`：按源码 token 生成 delta 编码的语义高亮。
+    fn semantic_tokens(&self, uri: &str) -> Option<Vec<i64>> {
+        let text = self.text_for(uri)?;
+        let tokens = lex(&text).ok()?;
+        let lines = source_lines(&text);
+        let mut data: Vec<i64> = Vec::new();
+        let mut prev_line = 0u32;
+        let mut prev_start = 0u32;
+        for (i, t) in tokens.iter().enumerate() {
+            if matches!(t.kind, Tok::Eof) {
+                break;
+            }
+            let line0 = t.line.saturating_sub(1);
+            let line = lines.get(line0 as usize).copied().unwrap_or("");
+            let char_idx = t.col.saturating_sub(1) as usize;
+            let start = char_col_to_utf16(line, char_idx);
+            let ty = semantic_kind(&tokens, i);
+            if ty < 0 {
+                continue;
+            }
+            let len = token_utf16_len(&t.kind, line, char_idx);
+            if len == 0 {
+                continue;
+            }
+            let delta_line = line0.saturating_sub(prev_line);
+            let delta_start = if delta_line == 0 {
+                start.saturating_sub(prev_start)
+            } else {
+                start
+            };
+            data.push(delta_line as i64);
+            data.push(delta_start as i64);
+            data.push(len as i64);
+            data.push(ty as i64);
+            data.push(0);
+            prev_line = line0;
+            prev_start = start;
+        }
+        Some(data)
+    }
+
+    /// `textDocument/codeAction`：按诊断码给出安全的 quick fix（当前：`let`→`var`、删除上向 import）。
+    fn code_actions(&self, uri: &str) -> Vec<Json> {
+        let Some(text) = self.text_for(uri) else {
+            return Vec::new();
+        };
+        let path = uri_to_path(uri);
+        let diags = analyze_source(&path, &text);
+        let lines = source_lines(&text);
+        let mut out = Vec::new();
+        for d in &diags {
+            let lsp_diag = to_lsp_diag(&text, d);
+            match d.code {
+                "E-ASSIGN-IMMUTABLE" => {
+                    // 诊断落在赋值行；回溯找到对应变量的 `let` 声明行并把 `let` 改成 `var`。
+                    let diag_line = d.line.saturating_sub(1);
+                    let var_name = d
+                        .message
+                        .split('`')
+                        .nth(1)
+                        .unwrap_or("")
+                        .to_string();
+                    let mut found: Option<(u32, &str, usize)> = None;
+                    for i in (0..=diag_line).rev() {
+                        let Some(l) = lines.get(i as usize) else {
+                            continue;
+                        };
+                        let Some(b) = l.find("let ") else {
+                            continue;
+                        };
+                        let name: String = l[b + 4..]
+                            .chars()
+                            .take_while(|c| c.is_alphanumeric() || *c == '_')
+                            .collect();
+                        if name == var_name {
+                            found = Some((i, l, b));
+                            break;
+                        }
+                    }
+                    let Some((line0, line, byte)) = found else {
+                        continue;
+                    };
+                    let start = byte_to_utf16(line, byte);
+                    let end = start + 3;
+                    let edit = Json::obj(vec![(
+                        "changes",
+                        Json::obj(vec![(
+                            uri,
+                            Json::Arr(vec![Json::obj(vec![
+                                (
+                                    "range",
+                                    range_json(line0, start, line0, end),
+                                ),
+                                ("newText", Json::Str("var".to_string())),
+                            ])]),
+                        )]),
+                    )]);
+                    out.push(Json::obj(vec![
+                        ("title", Json::Str("将 `let` 改为 `var`".to_string())),
+                        ("kind", Json::Str("quickfix".to_string())),
+                        ("diagnostics", Json::Arr(vec![lsp_diag])),
+                        ("edit", edit),
+                    ]));
+                }
+                "E-UPWARD-IMPORT" => {
+                    let line0 = d.line.saturating_sub(1);
+                    let Some(line) = lines.get(line0 as usize) else {
+                        continue;
+                    };
+                    let end = line.encode_utf16().count() as u32;
+                    let edit = Json::obj(vec![(
+                        "changes",
+                        Json::obj(vec![(
+                            uri,
+                            Json::Arr(vec![Json::obj(vec![
+                                ("range", range_json(line0, 0, line0, end)),
+                                ("newText", Json::Str(String::new())),
+                            ])]),
+                        )]),
+                    )]);
+                    out.push(Json::obj(vec![
+                        ("title", Json::Str("删除该 import（.lin 不能依赖 .linx）".to_string())),
+                        ("kind", Json::Str("quickfix".to_string())),
+                        ("diagnostics", Json::Arr(vec![lsp_diag])),
+                        ("edit", edit),
+                    ]));
+                }
+                _ => {}
+            }
+        }
+        out
     }
 
     /// `workspace/symbol`：在 initialize 的根目录（以及打开缓冲区）中按名称子串搜索顶层符号。
@@ -1564,5 +1941,162 @@ mod tests {
         assert_eq!(q, None);
         assert_eq!(name, "main");
         assert_eq!(&line[s..e], "main");
+    }
+}
+
+
+const KEYWORDS: &[&str] = &[
+    "as", "break", "const", "continue", "else", "enum", "extern", "false", "fn", "for",
+    "ghost", "if", "impl", "import", "in", "lemma", "let", "loop", "match", "module", "mut",
+    "pre", "post", "proof", "pub", "requires", "ensures", "invariant", "decreases", "return",
+    "self", "Self", "spec", "spawn", "scope", "static", "struct", "trait", "true", "type",
+    "unsafe", "var", "while", "forall", "exists", "admit", "apply", "assert", "have", "result",
+];
+
+const BUILTIN_FUNCS: &[&str] = &[
+    "println", "print", "eprintln", "println", "panic", "assert", "min", "max", "abs", "len",
+    "Some", "None", "Ok", "Err", "Vec::new", "String::new", "String::from",
+];
+
+const BUILTIN_METHODS: &[&str] = &[
+    "len", "is_empty", "push", "pop", "get", "set", "insert", "remove", "swap", "truncate",
+    "resize", "extend", "fill", "clear", "contains", "first", "last", "sort", "reverse",
+    "clone", "to_vec", "to_string", "as_str", "trim", "trim_start", "trim_end", "to_lowercase",
+    "to_uppercase", "starts_with", "ends_with", "find", "replace", "split", "split_whitespace",
+    "lines", "chars", "char_at", "slice", "repeat", "join", "as_bytes", "parse_i64",
+    "parse_f64", "unwrap", "unwrap_or", "is_some", "is_none", "is_ok", "is_err", "ok", "err",
+    "expect", "map", "and_then", "map_err", "sort_by", "copy_from_slice", "push_str",
+];
+
+/// 把增量编辑的 `(line, utf16 character)` 范围替换应用到整段文本。
+fn apply_incremental(
+    text: &str,
+    start_line: u32,
+    start_char: u32,
+    end_line: u32,
+    end_char: u32,
+    new_text: &str,
+) -> String {
+    let a = pos_to_offset(text, start_line, start_char);
+    let b = pos_to_offset(text, end_line, end_char);
+    let (a, b) = if a <= b { (a, b) } else { (b, a) };
+    let mut out = String::with_capacity(text.len() + new_text.len());
+    out.push_str(&text[..a]);
+    out.push_str(new_text);
+    out.push_str(&text[b..]);
+    out
+}
+
+fn pos_to_offset(text: &str, line: u32, utf16_col: u32) -> usize {
+    let mut cur_line = 0u32;
+    let mut line_start = 0usize;
+    for (i, ch) in text.char_indices() {
+        if cur_line == line {
+            break;
+        }
+        if ch == '\n' {
+            cur_line += 1;
+            line_start = i + 1;
+        }
+    }
+    if cur_line < line {
+        return text.len();
+    }
+    let rest = &text[line_start..];
+    let line_end = rest.find('\n').map(|i| line_start + i).unwrap_or(text.len());
+    let line_str = &text[line_start..line_end];
+    let mut units = 0u32;
+    for (i, ch) in line_str.char_indices() {
+        if units >= utf16_col {
+            return line_start + i;
+        }
+        let w = ch.len_utf16() as u32;
+        if units + w > utf16_col {
+            return line_start + i;
+        }
+        units += w;
+    }
+    line_end
+}
+
+fn semantic_kind(tokens: &[Token], i: usize) -> i32 {
+    match &tokens[i].kind {
+        Tok::Kw(_) => 0,
+        Tok::Ident(_) => {
+            let prev = if i > 0 { Some(&tokens[i - 1].kind) } else { None };
+            let next = tokens.get(i + 1).map(|t| &t.kind);
+            let decl_type = matches!(
+                prev,
+                Some(Tok::Kw(Kw::Struct))
+                    | Some(Tok::Kw(Kw::Enum))
+                    | Some(Tok::Kw(Kw::Trait))
+                    | Some(Tok::Kw(Kw::Impl))
+                    | Some(Tok::Kw(Kw::Type))
+            );
+            if decl_type {
+                2
+            } else if matches!(next, Some(Tok::LParen)) {
+                1
+            } else if matches!(prev, Some(Tok::Dot)) {
+                1
+            } else {
+                let name = match &tokens[i].kind {
+                    Tok::Ident(s) => s,
+                    _ => "",
+                };
+                if name.chars().next().map_or(false, |c| c.is_uppercase()) {
+                    2
+                } else {
+                    3
+                }
+            }
+        }
+        Tok::Lifetime(_) => 7,
+        Tok::Int(_) | Tok::Float(_) => 4,
+        Tok::Str(_) | Tok::Char(_) => 5,
+        Tok::Eof => -1,
+        other => {
+            if other.symbol().is_empty() {
+                -1
+            } else {
+                6
+            }
+        }
+    }
+}
+
+fn token_utf16_len(kind: &Tok, line: &str, char_idx: usize) -> u32 {
+    match kind {
+        Tok::Ident(s) | Tok::Lifetime(s) | Tok::Int(s) | Tok::Float(s) => {
+            let extra = if matches!(kind, Tok::Lifetime(_)) { 1 } else { 0 };
+            s.encode_utf16().count() as u32 + extra
+        }
+        Tok::Kw(k) => k.as_str().encode_utf16().count() as u32,
+        Tok::Str(_) | Tok::Char(_) => {
+            let chars: Vec<char> = line.chars().collect();
+            if chars.is_empty() {
+                return 0;
+            }
+            let quote = if matches!(kind, Tok::Str(_)) { '"' } else { '\'' };
+            let start = char_idx.min(chars.len().saturating_sub(1));
+            let mut len = 0u32;
+            let mut i = start;
+            let mut escaped = false;
+            while i < chars.len() {
+                let c = chars[i];
+                len += c.len_utf16() as u32;
+                if escaped {
+                    escaped = false;
+                } else if c == '\\' {
+                    escaped = true;
+                } else if c == quote && i > start {
+                    break;
+                }
+                i += 1;
+            }
+            len
+        }
+        Tok::Eof => 0,
+        other => other.symbol().encode_utf16().count() as u32,
     }
 }

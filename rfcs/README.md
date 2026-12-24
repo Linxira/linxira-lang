@@ -19,4 +19,4 @@ RFC（Request for Comments）记录**规范性**的设计决定：扩展名/导�
 | [0001](0001-rigor-tiers.md) | 保障层级与契约：模块头、非法组合、unsafe 契约与信任账本 | draft（经 0002、0003 修订） |
 | [0002](0002-extension-lifecycle.md) | 扩展名驱动的生命周期与 GC 边界（兼：多语言互操作边界） | draft（§4 由 0003 取代） |
 | [0003](0003-two-tier-architecture.md) | 双档架构：单向依赖、共享类型系统、单一 ABI 与过境三选一 | draft |
-| 0004（计划） | 自举子集（B 子集）与内核档（`core`-only / no_std 目标） | 待撰写 |
+| [0004](0004-bootstrap-subset.md) | 自举子集（B 子集）与自举链路 / 内核档硬指标 | review（冻结候选） |

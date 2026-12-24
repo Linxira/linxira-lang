@@ -118,6 +118,10 @@ pub fn cmd_debug(args: &[String]) -> ExitCode {
             return ExitCode::from(1);
         }
         gc = "off".to_string();
+    } else if !gc_explicit {
+        if let Some(cfg) = crate::config::gc_default(&target) {
+            gc = cfg;
+        }
     }
     match run_check(&target) {
         Ok(diags) => {
@@ -160,6 +164,12 @@ pub fn cmd_debug(args: &[String]) -> ExitCode {
         None => Box::new(BufReader::new(std::io::stdin())),
     };
 
+    let tui_on = ui == "tui"
+        || (ui == "auto" && script.is_none() && std::io::stdout().is_terminal());
+    let raw_tui = tui_on
+        && script.is_none()
+        && std::io::stdin().is_terminal()
+        && std::io::stdout().is_terminal();
     let session = Rc::new(RefCell::new(Session {
         reader,
         out: Box::new(std::io::stdout()),
@@ -167,13 +177,15 @@ pub fn cmd_debug(args: &[String]) -> ExitCode {
         keep_going,
         allow_call,
         script_mode: script.is_some(),
-        tui: ui == "tui"
-            || (ui == "auto" && script.is_none() && std::io::stdout().is_terminal()),
+        tui: tui_on,
+        raw_tui,
         fatal: false,
         selected: 0,
         watches: Vec::new(),
         next_watch: 0,
         pending: VecDeque::new(),
+        tui_input: None,
+        tui_status: String::new(),
     }));
     let s2 = Rc::clone(&session);
     interp.set_debug_hook(Box::new(move |interp, pause| {
@@ -269,6 +281,12 @@ struct Session {
     script_mode: bool,
     /// `--ui=tui`：暂停时渲染五窗格（行命令驱动；交互终端清屏重绘）。
     tui: bool,
+    /// TUI 交互终端 + 非脚本：raw mode 按键驱动全屏界面。
+    raw_tui: bool,
+    /// TUI 命令行输入缓冲（`:` 进入）。
+    tui_input: Option<String>,
+    /// TUI 状态/提示行。
+    tui_status: String,
     fatal: bool,
     selected: usize,
     watches: Vec<(u32, String)>,
@@ -385,6 +403,9 @@ impl Session {
         self.flush_output(&o, "stdout");
         self.flush_output(&e, "stderr");
         self.selected = 0;
+        if self.tui && self.raw_tui {
+            return self.run_raw_tui(interp, pause);
+        }
         if self.tui {
             self.render_tui(interp, pause);
         } else {
@@ -470,6 +491,79 @@ impl Session {
             self.write_line(&head);
             if let Some(src) = &pause.source {
                 self.write_line(&format!("{:>4} | {}", pause.line, src));
+            }
+        }
+    }
+
+    /// 键盘驱动的全屏 TUI：raw mode 下直接读取按键，`:` 进入命令行（复用 `process_command`）。
+    fn run_raw_tui(&mut self, interp: &mut Interp, pause: &Pause) -> Resume {
+        use crate::tui::{enter_raw, read_key, Key};
+        let _guard = enter_raw();
+        let _ = &_guard;
+        let mut stdin = std::io::stdin();
+        self.tui_input = None;
+        loop {
+            self.render_tui(interp, pause);
+            let Some(key) = read_key(&mut stdin) else {
+                return Resume::Quit;
+            };
+            if let Some(buf) = self.tui_input.as_mut() {
+                match key {
+                    Key::Esc => {
+                        self.tui_input = None;
+                        self.tui_status.clear();
+                    }
+                    Key::Backspace => {
+                        buf.pop();
+                    }
+                    Key::Enter => {
+                        let cmd = self.tui_input.take().unwrap_or_default();
+                        let cmd = cmd.trim().to_string();
+                        if cmd.is_empty() {
+                            continue;
+                        }
+                        self.tui_status = format!("> {cmd}");
+                        match process_command(interp, self, &cmd) {
+                            Ok(Some(r)) => return r,
+                            Ok(None) => {}
+                            Err(e) => self.tui_status = format!("error: {e}"),
+                        }
+                    }
+                    Key::Char(c) => buf.push(c),
+                    _ => {}
+                }
+                continue;
+            }
+            match key {
+                Key::Char('n') | Key::Tab => return Resume::Next,
+                Key::Char('s') => return Resume::StepIn,
+                Key::Char('c') => return Resume::Continue,
+                Key::Char('o') => return Resume::Finish,
+                Key::Char('q') | Key::CtrlC => return Resume::Quit,
+                Key::Char('b') => {
+                    let id = interp.add_line_breakpoint(&pause.file, pause.line, None, None);
+                    self.tui_status = format!("Breakpoint {id}: {}:{}", pause.file, pause.line);
+                }
+                Key::Up | Key::Char('k') => {
+                    if self.selected + 1 < interp.frame_count() {
+                        self.selected += 1;
+                    }
+                }
+                Key::Down | Key::Char('j') => {
+                    if self.selected > 0 {
+                        self.selected -= 1;
+                    }
+                }
+                Key::Char(':') | Key::Enter => {
+                    self.tui_input = Some(String::new());
+                    self.tui_status.clear();
+                }
+                Key::Char('?') => {
+                    self.tui_status =
+                        "n/Tab 单步 · s 步入 · c 继续 · o 完成 · b 断点 · ↑↓/kj 帧 · : 命令 · q 退出"
+                            .to_string();
+                }
+                _ => {}
             }
         }
     }
@@ -635,7 +729,16 @@ impl Session {
             buf.push('\n');
         }
         buf.push_str(&format!("{head}\n"));
-        buf.push_str("命令 (help 查看；continue/next/step/print/locals/bt/list/quit): ");
+        let footer = if let Some(inp) = &self.tui_input {
+            format!(":{inp}█")
+        } else if !self.tui_status.is_empty() {
+            format!("{}  |  n/Tab 单步 · s 步入 · c 继续 · b 断点 · ↑↓ 帧 · : 命令 · q 退出", self.tui_status)
+        } else if self.raw_tui {
+            "n/Tab 单步 · s 步入 · c 继续 · o 完成 · b 断点 · ↑↓/kj 帧 · : 命令 · ? 帮助 · q 退出".to_string()
+        } else {
+            "命令 (help 查看；continue/next/step/print/locals/bt/list/quit): ".to_string()
+        };
+        buf.push_str(&footer);
         buf.push('\n');
         let _ = write!(self.out, "{buf}");
         let _ = self.out.flush();

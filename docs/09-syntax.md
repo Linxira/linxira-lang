@@ -247,7 +247,7 @@ as 类型
 
 要点：
 
-- **路径**：`codec::encode_ratio`、`Self::new`；泛型实参用 turbofish：`Chan::<i64>::new(16)`（`let ch: Chan<i64> = Chan::new(16)` 更常见）。
+- **路径**：`codec::encode_ratio`、`Self::new`；跨模块枚举变体写作 `mod::Enum::Variant`（构造与模式均支持）；泛型实参用 turbofish：`Chan::<i64>::new(16)`（`let ch: Chan<i64> = Chan::new(16)` 更常见）。
 - **字面量**：数组 `[1, 2, 3]`、重复 `[0u8; 32]`；元组 `(a, b)`、单元 `()`；结构体字面量 `Point { x: 1, y: 2 }` 或字段简写 `Point { x, y }`。
 - **范围**：`0..n`（左闭右开）、`a..=b`（闭区间）；用于 `for` 与切片 `buf[0..n]`。**不支持开放范围** `a..` / `..b`（v0 限制）。
 - **闭包**：`|x: i64| x * 2`、`|| 42`；参数类型可省略由上下文推断。
@@ -277,7 +277,7 @@ as 类型
 
 ## 8. 模式
 
-`_`、绑定名、字面量（含负数）、元组 `(a, b)`、变体 `Some(v)` / `Ok(v)` / `Shape::Circle(r)`、结构体 `Packet { id, payload: _ }`。`match` 分支可带守卫 `n if n % 2 == 0 => ...`；v0 不支持或模式 `A | B`、`mut` 模式与 `@` 绑定。
+`_`、绑定名、字面量（含负数）、元组 `(a, b)`、变体 `Some(v)` / `Ok(v)` / `Shape::Circle(r)` / `mod::Shape::Circle(r)`、结构体 `Packet { id, payload: _ }`。`match` 分支可带守卫 `n if n % 2 == 0 => ...`；v0 不支持或模式 `A | B`、`mut` 模式与 `@` 绑定。
 
 ## 9. 与早期草案相比锁定的写法
 

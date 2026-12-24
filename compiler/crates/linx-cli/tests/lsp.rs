@@ -281,7 +281,7 @@ fn lsp_hover_reports_explicit_tier_and_unknown_method_error() {
     assert!(hover.contains("owned"), "{hover}");
 
     // 未实现的方法返回 JSON-RPC 错误
-    let err = lsp.request(3, "textDocument/completion", "{}");
+    let err = lsp.request(3, "textDocument/rename", "{}");
     assert!(err.contains(r#""code":-32601"#), "{err}");
 
     let _ = lsp.request(4, "shutdown", "null");
@@ -493,4 +493,147 @@ fn lsp_exit_without_shutdown_returns_error_code() {
     lsp.notify("exit", "null");
     let status = lsp.child.wait().unwrap();
     assert_eq!(status.code(), Some(1), "未 shutdown 直接 exit 应返回 1：{status:?}");
+}
+
+#[test]
+fn lsp_incremental_completion_inlay_semantic_and_quickfix() {
+    let mut lsp = Lsp::start();
+    let init = lsp.request(1, "initialize", r#"{"capabilities":{}}"#);
+    for cap in [
+        r#""textDocumentSync":2"#,
+        r#""completionProvider""#,
+        r#""inlayHintProvider":true"#,
+        r#""semanticTokensProvider""#,
+        r#""codeActionProvider":true"#,
+    ] {
+        assert!(init.contains(cap), "initialize 缺少 {cap}：{init}");
+    }
+    lsp.notify("initialized", "{}");
+
+    // 1) 增量 didChange：把 `let` 改成 `var` 后 E-ASSIGN-IMMUTABLE 消失
+    let uri = "file:///F:/CODE/lan/examples/_lsp_inc.linx";
+    let src = "module _lsp_inc\n\nfn main() {\n    let x = 1\n    x = 2\n}\n";
+    lsp.notify(
+        "textDocument/didOpen",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{uri}","languageId":"linx","version":1,"text":"{}"}}}}"#,
+            json_escape(src)
+        ),
+    );
+    let push1 = lsp.recv();
+    assert!(
+        push1.contains("E-ASSIGN-IMMUTABLE"),
+        "打开时应发布不可变赋值诊断：{push1}"
+    );
+    lsp.notify(
+        "textDocument/didChange",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{uri}","version":2}},"contentChanges":[{{"range":{{"start":{{"line":3,"character":4}},"end":{{"line":3,"character":7}}}},"text":"var"}}]}}"#
+        ),
+    );
+    let push2 = lsp.recv();
+    assert!(
+        !push2.contains("E-ASSIGN-IMMUTABLE"),
+        "增量编辑把 let 改为 var 后不应再报不可变赋值：{push2}"
+    );
+    let pull = lsp.request(
+        2,
+        "textDocument/diagnostic",
+        &format!(r#"{{"textDocument":{{"uri":"{uri}"}}}}"#),
+    );
+    assert!(
+        !pull.contains("E-ASSIGN-IMMUTABLE"),
+        "pull 诊断应看到增量编辑后的文本：{pull}"
+    );
+
+    // 2) codeAction：为 E-ASSIGN-IMMUTABLE 提供 let → var quick fix
+    let fix_uri = "file:///F:/CODE/lan/examples/_lsp_fix.linx";
+    let fix_src = "module _lsp_fix\n\nfn main() {\n    let x = 1\n    x = 2\n}\n";
+    lsp.notify(
+        "textDocument/didOpen",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{fix_uri}","languageId":"linx","version":1,"text":"{}"}}}}"#,
+            json_escape(fix_src)
+        ),
+    );
+    let _ = lsp.recv();
+    let actions = lsp.request(
+        3,
+        "textDocument/codeAction",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{fix_uri}"}},"range":{{"start":{{"line":0,"character":0}},"end":{{"line":0,"character":0}}}},"context":{{"diagnostics":[]}}}}"#
+        ),
+    );
+    assert!(
+        actions.contains("\"newText\":\"var\"") && actions.contains("quickfix"),
+        "应给出 let→var quick fix：{actions}"
+    );
+
+    // 3) completion：关键字/函数/模块符号 + 成员方法
+    let comp_uri = "file:///F:/CODE/lan/examples/_lsp_comp.linx";
+    let comp_src = "module _lsp_comp\n\nfn helper(x: i64) -> i64 { return x }\n\nfn main() {\n    let s = \"hi\"\n    let n = helper(1)\n    println(n)\n}\n";
+    lsp.notify(
+        "textDocument/didOpen",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{comp_uri}","languageId":"linx","version":1,"text":"{}"}}}}"#,
+            json_escape(comp_src)
+        ),
+    );
+    let _ = lsp.recv();
+    let comp = lsp.request(
+        4,
+        "textDocument/completion",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{comp_uri}"}},"position":{{"line":6,"character":8}}}}"#
+        ),
+    );
+    assert!(comp.contains(r#""label":"println""#), "补全应含 println：{comp}");
+    assert!(comp.contains(r#""label":"helper""#), "补全应含模块函数 helper：{comp}");
+    // 成员补全：`s.le` 应提示方法 `len`
+    let mem_uri = "file:///F:/CODE/lan/examples/_lsp_mem.linx";
+    let mem_src = "module _lsp_mem\nfn main() {\n    let s = \"hi\"\n    s.le\n}\n";
+    lsp.notify(
+        "textDocument/didOpen",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{mem_uri}","languageId":"linx","version":1,"text":"{}"}}}}"#,
+            json_escape(mem_src)
+        ),
+    );
+    let _ = lsp.recv();
+    let member = lsp.request(
+        5,
+        "textDocument/completion",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{mem_uri}"}},"position":{{"line":3,"character":8}}}}"#
+        ),
+    );
+    assert!(
+        member.contains(r#""label":"len""#) && member.contains("method"),
+        "成员补全应含 len 方法：{member}"
+    );
+
+    // 4) inlayHint：未标注绑定显示推断类型
+    let hint = lsp.request(
+        6,
+        "textDocument/inlayHint",
+        &format!(r#"{{"textDocument":{{"uri":"{comp_uri}"}}}}"#),
+    );
+    assert!(hint.contains(": string"), "inlayHint 应显示 string：{hint}");
+    assert!(hint.contains(": i64"), "inlayHint 应显示 i64：{hint}");
+
+    // 5) semanticTokens/full：返回非空 delta 数组
+    let sem = lsp.request(
+        7,
+        "textDocument/semanticTokens/full",
+        &format!(r#"{{"textDocument":{{"uri":"{comp_uri}"}}}}"#),
+    );
+    assert!(sem.contains(r#""data":["#), "语义高亮响应缺少 data：{sem}");
+    assert!(
+        sem.len() > 80 && sem.matches(',').count() >= 10,
+        "语义高亮数据应非空：{sem}"
+    );
+
+    let _ = lsp.request(8, "shutdown", "null");
+    lsp.notify("exit", "null");
+    let _ = lsp.child.wait();
 }

@@ -114,3 +114,34 @@ b
     let bad = run_repl(&["--gc=bogus"], "1\n");
     assert_eq!(bad.status.code(), Some(2), "未知 GC 策略应退出 2");
 }
+
+#[test]
+fn repl_multiline_history_complete_and_load() {
+    let dir = std::env::temp_dir();
+    let lib = dir.join(format!("linx_repl_load_{}.linx", std::process::id()));
+    std::fs::write(
+        &lib,
+        "fn add(\n    a: i64,\n    b: i64,\n) -> i64 {\n    return a + b\n}\nlet base = 10\n",
+    )
+    .unwrap();
+    let input = format!(
+        "let x = (1 +\n2)\nx * 3\n:history\n:complete ba\n:load {}\nadd(base, 5)\n:complete ba\n:q\n",
+        lib.to_string_lossy()
+    );
+    let out = run_repl(&[], &input);
+    let _ = std::fs::remove_file(&lib);
+    assert!(out.status.success(), "{:?}", out);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    for needle in [
+        "x = 3",
+        "9",
+        "1  let x = (1 + 2)",
+        "loaded ",
+        "defined: add",
+        "base = 10",
+        "15",
+        "base",
+    ] {
+        assert!(stdout.contains(needle), "REPL 多行/加载输出缺少 `{needle}`：\n{stdout}");
+    }
+}

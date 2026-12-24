@@ -15,5 +15,8 @@ pub mod deps;
 pub mod ty;
 
 pub use borrow::check_borrow;
-pub use check::{check_module, check_module_with_deps, Checker, TypeDiag};
+pub use check::{
+    check_module, check_module_with_deps, infer_binding_hints, infer_binding_hints_with_deps, Checker,
+    TypeDiag,
+};
 pub use deps::{resolve_imports, DepModule};

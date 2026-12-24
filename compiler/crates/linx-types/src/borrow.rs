@@ -21,7 +21,11 @@
 //! - 引用 `&T`/`&mut T` 视为 `Copy`（借用仍绑定到作用域，因此不会漏报冲突）；
 //! - 只做变量级移动，不做字段级部分移动；`match` 模式绑定默认按 `Copy` 宽松处理；
 //! - 字符串插值 `"{x}"` 内部的变量引用不在 AST 中，不计入使用点；
-//! - 生命周期参数、跨函数借用逃逸与 `proved` 证明义务尚未检查。
+//! - 生命周期检查为最小近似：函数返回引用时拒绝逃逸的局部借用（`E-BORROW-ESCAPE`），
+//!   检查返回生命周期参数已声明（`E-LIFETIME-UNDECLARED`）、由输入引用绑定
+//!   （`E-LIFETIME-UNBOUND`）且与来源一致（`E-LIFETIME-MISMATCH`）；跨函数经调用
+//!   返回值传播一次来源（`f(&x)` 的结果视为借用 `x`）；不做区域约束求解；
+//! - `proved` 证明义务尚未检查。
 
 use std::collections::{HashMap, HashSet};
 
@@ -40,6 +44,17 @@ struct VarState {
     struct_name: Option<String>,
     /// 已按字段移动的字段 `(字段名, 行号)`。
     moved_fields: Vec<(String, u32)>,
+}
+
+/// 引用值的来源（用于返回逃逸与生命周期检查）。
+#[derive(Clone)]
+struct Origin {
+    /// 被借用的基变量名（`&self.x` 记作 `self`）。
+    place: String,
+    /// 借用的是局部绑定（函数返回后会悬垂）。
+    local: bool,
+    /// 已知来源引用的生命周期名（不含 `'`）。
+    lifetime: Option<String>,
 }
 
 #[derive(Clone)]
@@ -73,11 +88,23 @@ pub struct BorrowChecker<'m> {
     fns: HashMap<String, (Vec<Type>, Type)>,
     /// 本模块方法（按名字）：接收者种类 + 返回类型。
     methods: HashMap<String, (RecvKind, Type)>,
+    /// 本模块函数/方法（按名字）：参数类型（不含接收者）+ 返回类型。
+    method_sigs: HashMap<String, (Vec<Type>, Type)>,
     scopes: Vec<HashMap<String, VarState>>,
     borrows: Vec<BorrowRec>,
     scope_depth: usize,
     /// 变量在函数内的最后使用行（`u32::MAX` = 逃逸，不提前释放）。
     last_use: HashMap<String, u32>,
+    /// 当前函数的生命周期参数（不含 `'`）。
+    fn_lifetimes: HashSet<String>,
+    /// 当前函数的参数类型（含接收者 `self`）。
+    param_types: HashMap<String, Type>,
+    /// 当前函数返回类型（用于返回引用检查）。
+    cur_ret: Option<Type>,
+    /// 持有引用/借用的变量来源（`let r = &x` / `let r = f(&x)`）。
+    var_origins: HashMap<String, Origin>,
+    /// 闭包嵌套深度：闭包内的 `return` 不归属外层函数。
+    closure_depth: u32,
     diags: Vec<TypeDiag>,
     cur_label: String,
     cur_line: u32,
@@ -101,10 +128,16 @@ impl<'m> BorrowChecker<'m> {
             consts: HashMap::new(),
             fns: HashMap::new(),
             methods: HashMap::new(),
+            method_sigs: HashMap::new(),
             scopes: vec![HashMap::new()],
             borrows: Vec::new(),
             scope_depth: 0,
             last_use: HashMap::new(),
+            fn_lifetimes: HashSet::new(),
+            param_types: HashMap::new(),
+            cur_ret: None,
+            var_origins: HashMap::new(),
+            closure_depth: 0,
             diags: Vec::new(),
             cur_label: String::new(),
             cur_line: 0,
@@ -177,7 +210,9 @@ impl<'m> BorrowChecker<'m> {
             if let ItemKind::Impl(im) = &item.kind {
                 for m in &im.methods {
                     let kind = receiver_kind(&m.f);
-                    let (_, ret) = fn_sig_types(&m.f);
+                    let (params, ret) = fn_sig_types(&m.f);
+                    self.method_sigs
+                        .insert(m.f.name.clone(), (params, ret.clone()));
                     self.methods
                         .entry(m.f.name.clone())
                         .and_modify(|(k, r)| {
@@ -580,12 +615,41 @@ impl<'m> BorrowChecker<'m> {
         self.cur_label = label;
         self.cur_line = f.line;
         self.last_use.clear();
+        self.fn_lifetimes.clear();
+        self.param_types.clear();
+        self.var_origins.clear();
+        self.closure_depth = 0;
+        self.cur_ret = f.ret.clone();
+        for g in &f.generics.params {
+            if let GenericParam::Lifetime(lt) = g {
+                self.fn_lifetimes.insert(lt.clone());
+            }
+        }
         collect_last_uses_block(&f.body, f.line, &mut self.last_use);
         for p in &f.params {
             match &p.kind {
                 ParamKind::Receiver(recv) => {
                     let mutable = recv.starts_with("mut ")
                         || (recv.starts_with('&') && recv.contains("mut"));
+                    let recv_lt = recv.find('\'').and_then(|i| {
+                        let rest = &recv[i + 1..];
+                        let name: String = rest
+                            .chars()
+                            .take_while(|c| c.is_alphanumeric() || *c == '_')
+                            .collect();
+                        if name.is_empty() { None } else { Some(name) }
+                    });
+                    self.param_types.insert(
+                        "self".to_string(),
+                        Type::Ref {
+                            lifetime: recv_lt,
+                            mutable,
+                            inner: Box::new(Type::Named {
+                                path: "Self".to_string(),
+                                args: Vec::new(),
+                            }),
+                        },
+                    );
                     self.bind_var(
                         "self".to_string(),
                         VarState {
@@ -603,6 +667,7 @@ impl<'m> BorrowChecker<'m> {
                         ty,
                         Type::Ref { mutable: true, .. } | Type::Ptr { mutable: true, .. }
                     );
+                    self.param_types.insert(name.clone(), ty.clone());
                     self.bind_var(
                         name.clone(),
                         VarState {
@@ -616,7 +681,252 @@ impl<'m> BorrowChecker<'m> {
                 }
             }
         }
+        self.check_fn_lifetimes(f);
         self.check_block(&f.body);
+        if let (Some(t), Some(line)) = (&f.body.tail, f.body.tail_line) {
+            self.cur_line = line;
+            self.check_return_expr(t, line);
+        }
+    }
+
+    /// 参数/返回类型中的生命周期必须声明；返回生命周期必须由输入引用绑定。
+    fn check_fn_lifetimes(&mut self, f: &FnItem) {
+        let line = f.line;
+        // 参数与接收者上出现的显式生命周期必须在泛型参数中声明（`'static` 除外）。
+        let mut seen: Vec<String> = Vec::new();
+        for t in self.param_types.values() {
+            collect_ref_lifetimes(t, &mut seen);
+        }
+        seen.sort();
+        seen.dedup();
+        for lt in &seen {
+            if lt != "static" && !self.fn_lifetimes.contains(lt) {
+                self.diag_at(
+                    "E-LIFETIME-UNDECLARED",
+                    line,
+                    format!("参数类型使用了未声明的生命周期 `'{lt}`；处理：在函数泛型参数中声明 `'{lt}`"),
+                );
+            }
+        }
+        let Some(ret) = &f.ret else { return };
+        let Some(Type::Ref { lifetime: Some(rl), .. }) = first_ref_type(ret) else {
+            return;
+        };
+        if rl == "static" {
+            return;
+        }
+        if !self.fn_lifetimes.contains(rl) {
+            self.diag_at(
+                "E-LIFETIME-UNDECLARED",
+                line,
+                format!("返回类型使用了未声明的生命周期 `'{rl}`；处理：在函数泛型参数中声明 `'{rl}`"),
+            );
+            return;
+        }
+        let bound = self.param_types.values().any(|t| {
+            matches!(t, Type::Ref { lifetime: Some(l), .. } if l == rl)
+        });
+        if !bound {
+            self.diag_at(
+                "E-LIFETIME-UNBOUND",
+                line,
+                format!(
+                    "返回生命周期 `'{rl}` 没有出现在任何输入引用参数上；处理：为来源参数标注 `&'{rl}` 或缩短返回生命周期"
+                ),
+            );
+        }
+    }
+
+    // --------------------- 引用来源、返回逃逸与生命周期 ---------------------
+
+    /// 基变量作为被借用位置时的来源分类。
+    fn place_origin(&self, place: &str) -> Option<Origin> {
+        if place == "self" {
+            let lt = match self.param_types.get("self") {
+                Some(Type::Ref { lifetime, .. }) => lifetime.clone(),
+                _ => None,
+            };
+            return Some(Origin {
+                place: "self".to_string(),
+                local: false,
+                lifetime: lt,
+            });
+        }
+        if let Some(pt) = self.param_types.get(place) {
+            return match pt {
+                Type::Ref { lifetime, .. } => Some(Origin {
+                    place: place.to_string(),
+                    local: false,
+                    lifetime: lifetime.clone(),
+                }),
+                _ => Some(Origin {
+                    place: place.to_string(),
+                    local: true,
+                    lifetime: None,
+                }),
+            };
+        }
+        if self.lookup_var(place).is_some() {
+            return Some(Origin {
+                place: place.to_string(),
+                local: true,
+                lifetime: None,
+            });
+        }
+        None
+    }
+
+    fn callee_sig(&self, callee: &Expr) -> Option<(Vec<Type>, Type)> {
+        let Expr::Path(p) = callee else { return None };
+        if let Some(sig) = self.method_sigs.get(p) {
+            return Some(sig.clone());
+        }
+        let base = p.rsplit("::").next().unwrap_or(p.as_str());
+        if let Some(sig) = self.fns.get(p) {
+            return Some(sig.clone());
+        }
+        if let Some(sig) = self.method_sigs.get(base) {
+            return Some(sig.clone());
+        }
+        self.fns.get(base).cloned()
+    }
+
+    /// 表达式产生的引用来源（`&x`、引用变量、返回引用的调用/方法、`Some(&x)` 等）。
+    fn expr_origin(&self, e: &Expr) -> Option<Origin> {
+        match e {
+            Expr::Unary { op, expr } if op == "&" || op == "&mut" => {
+                let base = self.place_base(expr)?;
+                self.place_origin(base)
+            }
+            Expr::Path(name) => {
+                if let Some(o) = self.var_origins.get(name) {
+                    return Some(o.clone());
+                }
+                match self.param_types.get(name) {
+                    Some(Type::Ref { lifetime, .. }) => Some(Origin {
+                        place: name.clone(),
+                        local: false,
+                        lifetime: lifetime.clone(),
+                    }),
+                    _ => None,
+                }
+            }
+            Expr::Call { callee, args } => {
+                if let Expr::Path(p) = callee.as_ref() {
+                    if matches!(p.as_str(), "Some" | "Ok" | "Err") {
+                        return args.first().and_then(|a| self.expr_origin(a));
+                    }
+                }
+                let sig = self.callee_sig(callee)?;
+                let Type::Ref { .. } = first_ref_type(&sig.1)? else {
+                    return None;
+                };
+                let idx = self.ret_source_index(&sig)?;
+                let arg = args.get(idx)?;
+                if let Some(o) = self.expr_origin(arg) {
+                    return Some(o);
+                }
+                if let Expr::Path(name) = arg {
+                    return self.place_origin(name);
+                }
+                None
+            }
+            Expr::MethodCall { recv, name, .. } => {
+                let sig = self.method_sigs.get(name)?;
+                if first_ref_type(&sig.1).is_none() {
+                    return None;
+                }
+                match recv.as_ref() {
+                    Expr::Path(name) => self.place_origin(name),
+                    _ => self.expr_origin(recv),
+                }
+            }
+            Expr::Cast { expr, .. } => self.expr_origin(expr),
+            _ => None,
+        }
+    }
+
+    /// 返回引用来自哪个输入参数下标（显式生命周期优先，其次第一个引用参数）。
+    fn ret_source_index(&self, sig: &(Vec<Type>, Type)) -> Option<usize> {
+        let Some(Type::Ref { lifetime, .. }) = first_ref_type(&sig.1) else {
+            return None;
+        };
+        if let Some(rl) = lifetime {
+            if let Some(i) = sig
+                .0
+                .iter()
+                .position(|t| matches!(t, Type::Ref { lifetime: Some(l), .. } if l == rl))
+            {
+                return Some(i);
+            }
+        }
+        sig.0
+            .iter()
+            .position(|t| matches!(t, Type::Ref { .. }))
+    }
+
+    fn bind_origin_from(&mut self, name: &str, init: Option<&Expr>) {
+        match init.and_then(|e| self.expr_origin(e)) {
+            Some(o) => {
+                self.var_origins.insert(name.to_string(), o);
+            }
+            None => {
+                self.var_origins.remove(name);
+            }
+        }
+    }
+
+    /// 检查 `return e` / 尾表达式 `e`：局部借用不能逃逸，生命周期要与来源一致。
+    fn check_return_expr(&mut self, e: &Expr, line: u32) {
+        if self.closure_depth > 0 {
+            return;
+        }
+        let Some(ret) = self.cur_ret.clone() else { return };
+        let Some(Type::Ref { lifetime: ret_lt, .. }) = first_ref_type(&ret) else {
+            return;
+        };
+        let origin = self.expr_origin(e);
+        if let Some(o) = &origin {
+            if o.local {
+                self.diag_at(
+                    "E-BORROW-ESCAPE",
+                    line,
+                    format!(
+                        "返回了对局部变量 `{}` 的引用，函数返回后引用会悬垂；处理：返回拥有所有权的值或让调用方传入引用",
+                        o.place
+                    ),
+                );
+                return;
+            }
+        } else if matches!(e, Expr::Unary { op, .. } if op == "&" || op == "&mut") {
+            self.diag_at(
+                "E-BORROW-ESCAPE",
+                line,
+                "返回了对临时值的引用，函数返回后引用会悬垂；处理：把值绑定到调用方持有的变量",
+            );
+            return;
+        }
+        if let Some(rl) = ret_lt {
+            if rl != "static" && self.fn_lifetimes.contains(rl) {
+                if let Some(o) = &origin {
+                    if o.lifetime.as_deref() != Some(rl.as_str()) {
+                        let shown = o
+                            .lifetime
+                            .as_ref()
+                            .map(|l| format!("'{l}"))
+                            .unwrap_or_else(|| "（未标注）".to_string());
+                        self.diag_at(
+                            "E-LIFETIME-MISMATCH",
+                            line,
+                            format!(
+                                "返回引用的生命周期 `'{rl}` 与来源 `{}` 的借用 {shown} 不一致；处理：为来源参数标注 `'{rl}` 或调整返回生命周期",
+                                o.place
+                            ),
+                        );
+                    }
+                }
+            }
+        }
     }
 
     // ------------------------------ 语句与块 ------------------------------
@@ -727,6 +1037,7 @@ impl<'m> BorrowChecker<'m> {
                         moved_fields: Vec::new(),
                     },
                 );
+                self.bind_origin_from(name, init);
                 return;
             }
         }
@@ -761,6 +1072,9 @@ impl<'m> BorrowChecker<'m> {
             if let Some(vs) = self.lookup_var_mut(name) {
                 vs.struct_name = Some(sn);
             }
+        }
+        if let Pattern::Ident(name) = pat {
+            self.bind_origin_from(name, init);
         }
     }
 
@@ -830,6 +1144,7 @@ impl<'m> BorrowChecker<'m> {
                                 vs.moved = None;
                                 vs.moved_fields.clear();
                             }
+                            self.bind_origin_from(name, Some(value));
                             return;
                         }
                     }
@@ -838,6 +1153,7 @@ impl<'m> BorrowChecker<'m> {
                         vs.moved = None;
                         vs.moved_fields.clear();
                     }
+                    self.bind_origin_from(name, Some(value));
                 } else {
                     self.check_expr(value);
                 }
@@ -1255,6 +1571,7 @@ impl<'m> BorrowChecker<'m> {
             Expr::Quant { .. } => {}
             Expr::Closure { params, body } => {
                 self.push_scope();
+                self.closure_depth += 1;
                 for (name, ty) in params {
                     let copy = ty.as_ref().map_or(true, |t| self.type_is_copy(t));
                     let struct_name = ty.as_ref().and_then(type_struct_name);
@@ -1272,10 +1589,12 @@ impl<'m> BorrowChecker<'m> {
                 self.check_expr(body);
                 self.end_of_stmt();
                 self.pop_scope();
+                self.closure_depth -= 1;
             }
             Expr::Return(opt) => {
                 if let Some(e) = opt {
                     self.check_value_expr(e);
+                    self.check_return_expr(e, line);
                 }
             }
             Expr::Break | Expr::Continue => {}
@@ -1679,5 +1998,48 @@ fn type_struct_name(t: &Type) -> Option<String> {
     match t {
         Type::Named { path, .. } => Some(path.clone()),
         _ => None,
+    }
+}
+
+fn first_ref_type(t: &Type) -> Option<&Type> {
+    match t {
+        Type::Ref { .. } => Some(t),
+        Type::Tuple(ts) => ts.iter().find_map(first_ref_type),
+        Type::Array(inner, _) | Type::Slice(inner) => first_ref_type(inner),
+        Type::Named { args, .. } => args.iter().find_map(first_ref_type),
+        Type::Fn { ret, .. } => ret.as_deref().and_then(first_ref_type),
+        _ => None,
+    }
+}
+
+fn collect_ref_lifetimes(t: &Type, out: &mut Vec<String>) {
+    match t {
+        Type::Ref { lifetime, inner, .. } => {
+            if let Some(lt) = lifetime {
+                out.push(lt.clone());
+            }
+            collect_ref_lifetimes(inner, out);
+        }
+        Type::Ptr { inner, .. } => collect_ref_lifetimes(inner, out),
+        Type::Slice(inner) | Type::Array(inner, _) => collect_ref_lifetimes(inner, out),
+        Type::Tuple(ts) => {
+            for t in ts {
+                collect_ref_lifetimes(t, out);
+            }
+        }
+        Type::Named { args, .. } => {
+            for a in args {
+                collect_ref_lifetimes(a, out);
+            }
+        }
+        Type::Fn { params, ret, .. } => {
+            for p in params {
+                collect_ref_lifetimes(p, out);
+            }
+            if let Some(r) = ret {
+                collect_ref_lifetimes(r, out);
+            }
+        }
+        _ => {}
     }
 }

@@ -4,10 +4,13 @@ use std::process::ExitCode;
 use linx_syntax::ast::{AttrArg, ItemKind, Module};
 use linx_syntax::parse;
 
+mod config;
+mod dap;
 mod debug;
 mod json;
 mod lsp;
 mod repl;
+mod tui;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -28,6 +31,7 @@ fn main() -> ExitCode {
         "debug" => debug::cmd_debug(&args[1..]),
         "repl" => repl::cmd_repl(&args[1..]),
         "lsp" => lsp::cmd_lsp(&args[1..]),
+        "dap" => dap::cmd_dap(&args[1..]),
         other => {
             eprintln!("error: 未知子命令 `{other}`");
             print_help();
@@ -52,7 +56,8 @@ fn print_help() {
              [--stop-on-entry] [--trace-events] [--gc=<strategy>]
              [--keep-going] [--allow-call] <文件.lin|.linx>
                                            CLI 调试器（断点/单步/print/locals/bt/list，支持脚本与 NDJSON 事件）
-  linx lsp [--stdio]                        独立 LSP 服务器（stdio JSON-RPC：诊断/pull 诊断/符号/引用/跳转/hover；不依赖扩展）
+  linx lsp [--stdio]                        独立 LSP 服务器（stdio JSON-RPC：诊断/pull 诊断/符号/引用/跳转/hover/补全/语义高亮；不依赖扩展）
+  linx dap [--gc=...] [<文件.lin|.linx>]     最小 Debug Adapter Protocol 适配器（stdio；断点/调用栈/变量/求值/单步）
   linx version                              版本
 
 说明:
@@ -105,9 +110,11 @@ fn cmd_run(args: &[String]) -> ExitCode {
                 failed = true;
                 continue;
             }
-            "off"
+            "off".to_string()
+        } else if gc_explicit {
+            gc.clone()
         } else {
-            gc.as_str()
+            config::gc_default(file).unwrap_or_else(|| gc.clone())
         };
         let ok = match run_check(file) {
             Ok(diags) => {
@@ -120,7 +127,7 @@ fn cmd_run(args: &[String]) -> ExitCode {
             failed = true;
             continue;
         }
-        match linx_eval::Interp::run_file_with(Path::new(file), policy) {
+        match linx_eval::Interp::run_file_with(Path::new(file), &policy) {
             Ok(outcome) => {
                 print!("{}", outcome.stdout);
                 eprint!("{}", outcome.stderr);

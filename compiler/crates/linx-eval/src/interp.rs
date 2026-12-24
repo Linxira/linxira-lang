@@ -1177,6 +1177,24 @@ impl Interp {
         Ok(vals)
     }
 
+    /// 解析枚举变体路径：`Enum::Variant` 或 `mod::Enum::Variant`（依赖模块枚举按最后
+    /// 两段定位已登记的枚举名与变体名）。
+    fn resolve_enum_variant(&self, path: &str) -> Option<(String, String)> {
+        let (prefix, variant) = path.rsplit_once("::")?;
+        if let Some(vars) = self.enums.get(prefix) {
+            if vars.contains_key(variant) {
+                return Some((prefix.to_string(), variant.to_string()));
+            }
+        }
+        let enum_name = prefix.rsplit("::").next().unwrap_or(prefix);
+        if let Some(vars) = self.enums.get(enum_name) {
+            if vars.contains_key(variant) {
+                return Some((enum_name.to_string(), variant.to_string()));
+            }
+        }
+        None
+    }
+
     fn eval_path(&mut self, path: &str, env: &Env) -> EvalResult<Value> {
         if let Some(v) = env.get(path) {
             return Ok(v);
@@ -1184,13 +1202,11 @@ impl Interp {
         if path == "None" {
             return Ok(self.mk_none());
         }
-        // 枚举单元变体，如 `Shape::Dot`
+        // 枚举单元变体，如 `Shape::Dot` / `mod::Shape::Dot`
+        if let Some((ename, vname)) = self.resolve_enum_variant(path) {
+            return Ok(self.mk_unit_enum(&ename, &vname));
+        }
         if let Some((ename, vname)) = path.split_once("::") {
-            if let Some(vars) = self.enums.get(ename) {
-                if vars.contains_key(vname) {
-                    return Ok(self.mk_unit_enum(ename, vname));
-                }
-            }
             if let Some(c) = self
                 .consts
                 .get(&(ename.to_string(), vname.to_string()))
@@ -1233,8 +1249,8 @@ impl Interp {
                 self.temps.push(v.clone());
                 vals.push((name.clone(), v));
             }
-            if let Some((ename, vname)) = path.split_once("::") {
-                if let Some(vf) = self.enums.get(ename).and_then(|m| m.get(vname)).cloned() {
+            if let Some((ename, vname)) = self.resolve_enum_variant(path) {
+                if let Some(vf) = self.enums.get(&ename).and_then(|m| m.get(&vname)).cloned() {
                     let payload = match vf {
                         VariantFields::Struct(_) => Payload::Struct(vals),
                         VariantFields::Tuple(_) => {
@@ -1242,7 +1258,7 @@ impl Interp {
                         }
                         VariantFields::Unit => Payload::Unit,
                     };
-                    return Ok(self.mk_enum(ename, vname, payload));
+                    return Ok(self.mk_enum(&ename, &vname, payload));
                 }
             }
             if let Some(order) = self.structs.get(path).cloned() {
@@ -1370,21 +1386,23 @@ impl Interp {
             _ => {}
         }
 
-        if let Some((prefix, name)) = path.split_once("::") {
-            // 枚举元组变体构造，如 `Shape::Circle(1)`
-            if let Some(vf) = self
+        // 枚举变体构造，如 `Shape::Circle(1)` / `mod::Shape::Circle(1)`
+        if let Some((ename, vname)) = self.resolve_enum_variant(path) {
+            let vf = self
                 .enums
-                .get(prefix)
-                .and_then(|vars| vars.get(name))
-                .cloned()
-            {
+                .get(&ename)
+                .and_then(|vars| vars.get(&vname))
+                .cloned();
+            if let Some(vf) = vf {
                 let payload = match vf {
                     VariantFields::Tuple(_) => Payload::Tuple(args),
                     VariantFields::Unit => Payload::Unit,
                     VariantFields::Struct(_) => Payload::Tuple(args),
                 };
-                return Ok(self.mk_enum(prefix, name, payload));
+                return Ok(self.mk_enum(&ename, &vname, payload));
             }
+        }
+        if let Some((prefix, name)) = path.split_once("::") {
             if let Some(f) = self
                 .fns
                 .get(&(prefix.to_string(), name.to_string()))

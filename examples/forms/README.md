@@ -33,6 +33,6 @@ cargo test --test forms   # 成对运行 11 对并比对期望输出
 
 ## 边界
 
-- `.lin` 目前执行的是**基本语言子集**：`linx check` 做规则 + 类型检查（含跨模块签名解析）+ 最小所有权/借用检查（移动/借用冲突/可变性/循环内移动、NLL 近似最后使用点释放、结构体字段级部分移动；完整生命周期参数与跨函数借用逃逸尚未检查）；`.lin` 运行固定 `--gc=off`，`--gc=mark-sweep`/`--gc=generational` 会被 `E-RUN-GC-POLICY` 拒绝。
+- `.lin` 目前执行的是**基本语言子集**：`linx check` 做规则 + 类型检查（含跨模块签名解析）+ 最小所有权/借用检查（移动/借用冲突/可变性/循环内移动、NLL 近似最后使用点释放、结构体字段级部分移动、生命周期参数声明/绑定检查与返回借用逃逸/来源传播；不做完整区域约束求解）；`.lin` 运行固定 `--gc=off`，`--gc=mark-sweep`/`--gc=generational` 会被 `E-RUN-GC-POLICY` 拒绝。
 - `loop` 暂不支持 `break expr` 与循环标签；模式暂不支持或模式 `A | B` 与 `@` 绑定；字符串插值内嵌格式说明已支持、Unicode `\u{}` 转义待补。
 - `proved`（数学验证）尚未开工；`tour/proved.lin`、`insert_sort.lin` 仍只验证语法与类型。

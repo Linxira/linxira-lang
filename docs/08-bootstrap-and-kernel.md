@@ -21,7 +21,7 @@ Stage 2（M4）     Stage 1 编译自身源码 → stage1 二进制编译 stage2
 
 ### A.2 Bootstrap 子集（B 子集）
 
-从 `.linx`/`base` 选取**最小可用**特性，**冻结后只加不改**（变更需 RFC 并同步 Stage 0 与 Stage 1）：
+从 `.linx`/`base` 选取**最小可用**特性，**冻结后只加不改**（变更需 RFC 并同步 Stage 0 与 Stage 1）；规范见 [RFC 0004](../rfcs/0004-bootstrap-subset.md)（review 冻结候选）：
 
 | 类别 | 允许 | 明确不允许 |
 |---|---|---|

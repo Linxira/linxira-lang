@@ -391,3 +391,80 @@ fn main() {
         "E-MOVE-USE",
     );
 }
+
+#[test]
+fn returning_reference_to_local_is_rejected() {
+    assert_has(
+        r#"module m @safe
+fn bad() -> &i64 {
+    let v = 1
+    return &v
+}
+"#,
+        "E-BORROW-ESCAPE",
+    );
+    assert_has(
+        r#"module m @safe
+fn bad() -> Option<&i64> {
+    let v = 1
+    return Some(&v)
+}
+"#,
+        "E-BORROW-ESCAPE",
+    );
+}
+
+#[test]
+fn returning_borrow_through_call_is_tracked() {
+    assert_has(
+        r#"module m @safe
+fn id<'a>(x: &'a i64) -> &'a i64 {
+    return x
+}
+fn bad() -> &i64 {
+    let v = 1
+    let r = id(&v)
+    return r
+}
+"#,
+        "E-BORROW-ESCAPE",
+    );
+}
+
+#[test]
+fn lifetime_parameters_are_checked() {
+    assert_ok(
+        r#"module m @safe
+fn pick<'a>(x: &'a i64, y: &'a i64) -> &'a i64 {
+    return x
+}
+fn forward<'a>(x: &'a i64) -> &'a i64 {
+    x
+}
+"#,
+    );
+    assert_has(
+        r#"module m @safe
+fn bad(x: &'a i64) -> &'a i64 {
+    return x
+}
+"#,
+        "E-LIFETIME-UNDECLARED",
+    );
+    assert_has(
+        r#"module m @safe
+fn bad<'a>(x: &i64) -> &'a i64 {
+    return x
+}
+"#,
+        "E-LIFETIME-UNBOUND",
+    );
+    assert_has(
+        r#"module m @safe
+fn bad<'a, 'b>(x: &'b i64) -> &'a i64 {
+    return x
+}
+"#,
+        "E-LIFETIME-MISMATCH",
+    );
+}

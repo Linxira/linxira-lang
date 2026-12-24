@@ -122,6 +122,12 @@ pub fn check_module(module: &Module) -> Vec<TypeDiag> {
 pub fn check_module_with_deps(module: &Module, deps: &[crate::deps::DepModule]) -> Vec<TypeDiag> {
     let mut c = Checker::new(module);
     c.collect();
+    attach_deps(&mut c, deps);
+    c.check_items();
+    c.diags
+}
+
+fn attach_deps(c: &mut Checker, deps: &[crate::deps::DepModule]) {
     for dep in deps {
         let ex = collect_dep_exports(dep);
         for (name, si) in &ex.structs {
@@ -132,8 +138,37 @@ pub fn check_module_with_deps(module: &Module, deps: &[crate::deps::DepModule]) 
         }
         c.deps.insert(dep.name.clone(), ex);
     }
+}
+
+/// 推断未标注类型的 `let`/`var` 简单绑定（供 LSP inlay hints）：`(行号 1 起算, 变量名, 类型显示)`。
+///
+/// 跳过 `Any`/推断变量/`()` 与模式绑定；整数/浮点显示为 `i64`/`f64`。
+pub fn infer_binding_hints_with_deps(
+    module: &Module,
+    deps: &[crate::deps::DepModule],
+) -> Vec<(u32, String, String)> {
+    let mut c = Checker::new(module);
+    c.collect();
+    attach_deps(&mut c, deps);
     c.check_items();
-    c.diags
+    let hints = std::mem::take(&mut c.hints);
+    hints
+        .into_iter()
+        .filter_map(|(line, name, ty)| {
+            let t = c.infer.resolve(&ty);
+            match t {
+                Ty::Any | Ty::Var(_) | Ty::Unit => None,
+                Ty::Int => Some((line, name, "i64".to_string())),
+                Ty::Float => Some((line, name, "f64".to_string())),
+                other => Some((line, name, other.to_string())),
+            }
+        })
+        .collect()
+}
+
+/// 单模块版本的 [`infer_binding_hints_with_deps`]。
+pub fn infer_binding_hints(module: &Module) -> Vec<(u32, String, String)> {
+    infer_binding_hints_with_deps(module, &[])
 }
 
 /// 从依赖模块收集 `pub` 导出：函数、常量/静态量、结构体、枚举，并把其中引用的
@@ -285,6 +320,8 @@ pub struct Checker {
     diags: Vec<TypeDiag>,
     cur: Option<FnCtx>,
     cur_line: u32,
+    /// 未标注类型的简单绑定推断结果 `(行号 1 起算, 名字, 类型)`。
+    hints: Vec<(u32, String, Ty)>,
 }
 
 impl Checker {
@@ -302,6 +339,7 @@ impl Checker {
             diags: Vec::new(),
             cur: None,
             cur_line: 0,
+            hints: Vec::new(),
         }
     }
 
@@ -748,6 +786,14 @@ impl Checker {
                     }
                     None => init_ty,
                 };
+                if ty.is_none() {
+                    if let Pattern::Ident(name) = pat {
+                        if name != "_" {
+                            let t = self.infer.resolve(&bind_ty);
+                            self.hints.push((self.cur_line, name.clone(), t));
+                        }
+                    }
+                }
                 self.bind_pattern(pat, &bind_ty, false, env);
             }
             Stmt::Var { pat, ty, init, .. } => {
@@ -777,6 +823,14 @@ impl Checker {
                         None => Ty::Any,
                     },
                 };
+                if ty.is_none() {
+                    if let Pattern::Ident(name) = pat {
+                        if name != "_" {
+                            let t = self.infer.resolve(&bind_ty);
+                            self.hints.push((self.cur_line, name.clone(), t));
+                        }
+                    }
+                }
                 self.bind_pattern(pat, &bind_ty, true, env);
             }
             Stmt::Assign { target, op, value } => {
@@ -1060,15 +1114,15 @@ impl Checker {
                 }
             }
             _ => {
-                if let Some((enum_name, variant)) = path.split_once("::") {
+                if let Some((enum_name, variant)) = self.split_enum_variant(path) {
                     let existing = match self.infer.resolve(ty) {
                         Ty::Named(n, args) if n == enum_name => Some(args),
                         _ => None,
                     };
-                    match self.instantiate_variant_with(enum_name, variant, existing.as_deref()) {
+                    match self.instantiate_variant_with(&enum_name, &variant, existing.as_deref()) {
                         Ok((kind, evars)) => {
                             if existing.is_none() {
-                                let enum_ty = Ty::Named(enum_name.to_string(), evars);
+                                let enum_ty = Ty::Named(enum_name.clone(), evars);
                                 let _ = self.infer.unify(ty, &enum_ty);
                             }
                             match kind {
@@ -1129,12 +1183,12 @@ impl Checker {
         mutable: bool,
         env: &mut Env,
     ) {
-        if let Some((enum_name, variant)) = path.split_once("::") {
+        if let Some((enum_name, variant)) = self.split_enum_variant(path) {
             let existing = match self.infer.resolve(ty) {
                 Ty::Named(n, args) if n == enum_name => Some(args),
                 _ => None,
             };
-            match self.instantiate_variant_with(enum_name, variant, existing.as_deref()) {
+            match self.instantiate_variant_with(&enum_name, &variant, existing.as_deref()) {
                 Ok((VariantKind::Struct(fs), _)) => {
                     for (fname, sub) in fields {
                         let fty = match fs.iter().find(|(n, _)| n == fname) {
@@ -1199,6 +1253,17 @@ impl Checker {
                 Some(p) => self.bind_pattern(p, &fty, mutable, env),
                 None => self.bind_pattern(&Pattern::Ident(fname.clone()), &fty, mutable, env),
             }
+        }
+    }
+
+    /// 把 `Enum::Variant` 或 `mod::Enum::Variant` 解析为登记的枚举键（本模块为
+    /// `Enum`，依赖模块为 `mod::Enum`）与变体名。
+    fn split_enum_variant(&self, path: &str) -> Option<(String, String)> {
+        let (prefix, variant) = path.rsplit_once("::")?;
+        if self.enums.contains_key(prefix) {
+            Some((prefix.to_string(), variant.to_string()))
+        } else {
+            None
         }
     }
 
@@ -1595,8 +1660,8 @@ impl Checker {
         if let Some(sinfo) = self.structs.get(path).cloned() {
             return self.infer_named_struct_lit(path, &sinfo, fields, env);
         }
-        if let Some((enum_name, variant)) = path.split_once("::") {
-            match self.instantiate_variant_with(enum_name, variant, None) {
+        if let Some((enum_name, variant)) = self.split_enum_variant(path) {
+            match self.instantiate_variant_with(&enum_name, &variant, None) {
                 Ok((VariantKind::Struct(fs), evars)) => {
                     let mut provided: HashSet<String> = HashSet::new();
                     for (fname, val) in fields {
@@ -1622,7 +1687,7 @@ impl Checker {
                             self.diag("E-STRUCT-MISSING", format!("`{path}` 缺少字段 `{fname}`"));
                         }
                     }
-                    return Ty::Named(enum_name.to_string(), evars);
+                    return Ty::Named(enum_name, evars);
                 }
                 Ok(_) => {
                     self.diag("E-STRUCT-FIELD", format!("`{path}` 不是结构体变体"));
@@ -1710,12 +1775,12 @@ impl Checker {
             _ => {}
         }
         let clean = strip_turbofish(name);
-        if let Some((enum_name, variant)) = clean.split_once("::") {
-            if let Some(e) = self.enums.get(enum_name).cloned() {
-                if let Some((_, kind)) = e.variants.iter().find(|(n, _)| n == variant) {
+        if let Some((enum_name, variant)) = self.split_enum_variant(&clean) {
+            if let Some(e) = self.enums.get(&enum_name).cloned() {
+                if let Some((_, kind)) = e.variants.iter().find(|(n, _)| *n == variant) {
                     if matches!(kind, VariantKind::Unit) {
                         let vars = self.fresh_vars(e.generics.len());
-                        return Ty::Named(enum_name.to_string(), vars);
+                        return Ty::Named(enum_name, vars);
                     }
                     // 元组变体作为值：暂按 Any 宽松处理
                     return Ty::Any;
@@ -1726,6 +1791,8 @@ impl Checker {
                 );
                 return Ty::Any;
             }
+        }
+        if let Some((enum_name, variant)) = clean.split_once("::") {
             // 依赖模块的导出常量（`mod::CONST`）
             if let Some(dep) = self.deps.get(enum_name) {
                 if let Some(t) = dep.consts.get(variant) {
@@ -1857,36 +1924,37 @@ impl Checker {
             }
             _ => {}
         }
-        // 2) 枚举变体构造 / 模块限定调用
-        if let Some((enum_name, variant)) = clean.split_once("::") {
-            if self.enums.contains_key(enum_name) {
-                let arg_tys = self.infer_args(args, env);
-                return match self.instantiate_variant_with(enum_name, variant, None) {
-                    Ok((kind, evars)) => {
-                        match kind {
-                            VariantKind::Unit => {
-                                if !arg_tys.is_empty() {
-                                    self.diag("E-ARITY", format!("单元变体 `{clean}` 不接受参数"));
-                                }
-                            }
-                            VariantKind::Tuple(ts) => {
-                                self.check_call_args(&clean, &ts, &arg_tys);
-                            }
-                            VariantKind::Struct(_) => {
-                                self.diag(
-                                    "E-ARITY",
-                                    format!("结构体变体 `{clean}` 需要用 `{clean} {{ ... }}` 构造"),
-                                );
+        // 2) 枚举变体构造（本模块 `E::V` 或依赖 `mod::E::V`）
+        if let Some((enum_name, variant)) = self.split_enum_variant(&clean) {
+            let arg_tys = self.infer_args(args, env);
+            return match self.instantiate_variant_with(&enum_name, &variant, None) {
+                Ok((kind, evars)) => {
+                    match kind {
+                        VariantKind::Unit => {
+                            if !arg_tys.is_empty() {
+                                self.diag("E-ARITY", format!("单元变体 `{clean}` 不接受参数"));
                             }
                         }
-                        Ty::Named(enum_name.to_string(), evars)
+                        VariantKind::Tuple(ts) => {
+                            self.check_call_args(&clean, &ts, &arg_tys);
+                        }
+                        VariantKind::Struct(_) => {
+                            self.diag(
+                                "E-ARITY",
+                                format!("结构体变体 `{clean}` 需要用 `{clean} {{ ... }}` 构造"),
+                            );
+                        }
                     }
-                    Err(msg) => {
-                        self.diag("E-ENUM-VARIANT", msg);
-                        Ty::Any
-                    }
-                };
-            }
+                    Ty::Named(enum_name, evars)
+                }
+                Err(msg) => {
+                    self.diag("E-ENUM-VARIANT", msg);
+                    Ty::Any
+                }
+            };
+        }
+        // 3) 模块限定调用（关联函数 / 依赖导出函数）
+        if let Some((enum_name, variant)) = clean.split_once("::") {
             // 关联函数（无 self 接收者的 impl 方法），如 `Pair::new(1, "one")`
             if let Some(m) = self
                 .methods

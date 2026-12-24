@@ -196,3 +196,25 @@ fn resolve_imports_reads_files_aliases_and_reports_errors() {
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cross_module_enum_variant_paths_are_checked() {
+    let m = dep(
+        "emod",
+        r#"module emod @safe
+pub enum Color { Red, Rgb(i64, i64, i64) }
+"#,
+    );
+    let caller = r#"module euse @safe
+import "emod.lin"
+fn main() {
+    let c = emod::Color::Rgb(1, 2, 3)
+    match c {
+        emod::Color::Red => println("red"),
+        emod::Color::Rgb(a, b, d) => println("{a} {b} {d}"),
+    }
+}
+"#;
+    let c = codes_with_deps(caller, &[m]);
+    assert!(c.is_empty(), "跨模块枚举构造与模式不应有诊断：{c:?}");
+}

@@ -1,0 +1,101 @@
+// 第一次自举编译器试验（stage0）：用 Linxira base 子集写的最小表达式→C 编译器。
+// 注意：这是"用 Linxira 写编译器"的可行性试验，不是编译器自建（不编译自身）。
+// 运行：linx run bootstrap/stage0/tiny_compiler.linx
+module tiny_compiler
+
+struct R {
+    code: string,
+    pos: i64,
+}
+
+fn ch(s: string, i: i64) -> string {
+    if i < 0 || i >= s.len() {
+        return ""
+    }
+    return s.slice(i, i + 1)
+}
+
+fn is_digit(c: string) -> bool {
+    return c == "0" || c == "1" || c == "2" || c == "3" || c == "4"
+        || c == "5" || c == "6" || c == "7" || c == "8" || c == "9"
+}
+
+fn skip_ws(s: string, pos: i64) -> i64 {
+    var p = pos
+    while p < s.len() {
+        let c = ch(s, p)
+        if c != " " && c != "\t" && c != "\n" && c != "\r" {
+            break
+        }
+        p += 1
+    }
+    return p
+}
+
+fn parse_factor(s: string, pos: i64) -> R {
+    var p = skip_ws(s, pos)
+    let c = ch(s, p)
+    if c == "(" {
+        let inner = parse_expr(s, p + 1)
+        let q = skip_ws(s, inner.pos)
+        return R { code: "(" + inner.code + ")", pos: q + 1 }
+    }
+    let start = p
+    while p < s.len() && is_digit(ch(s, p)) {
+        p += 1
+    }
+    if p == start {
+        return R { code: "0", pos: p }
+    }
+    return R { code: s.slice(start, p), pos: p }
+}
+
+fn parse_term(s: string, pos: i64) -> R {
+    var r = parse_factor(s, pos)
+    var code = r.code
+    var p = r.pos
+    while true {
+        p = skip_ws(s, p)
+        let c = ch(s, p)
+        if c != "*" && c != "/" {
+            break
+        }
+        let rhs = parse_factor(s, p + 1)
+        code = "(" + code + " " + c + " " + rhs.code + ")"
+        p = rhs.pos
+    }
+    return R { code: code, pos: p }
+}
+
+fn parse_expr(s: string, pos: i64) -> R {
+    var r = parse_term(s, pos)
+    var code = r.code
+    var p = r.pos
+    while true {
+        p = skip_ws(s, p)
+        let c = ch(s, p)
+        if c != "+" && c != "-" {
+            break
+        }
+        let rhs = parse_term(s, p + 1)
+        code = "(" + code + " " + c + " " + rhs.code + ")"
+        p = rhs.pos
+    }
+    return R { code: code, pos: p }
+}
+
+fn main() {
+    // 待编译的表达式（真编译器后续从源码文件读取；stage0 先用内嵌样例验证链路）
+    let src = "1 + 2 * (3 - 1)"
+    let r = parse_expr(src, 0)
+    let rest = skip_ws(src, r.pos)
+    if rest != src.len() {
+        println("error: trailing input at {rest}")
+        return
+    }
+    println("#include <stdio.h>")
+    println("int main(void) {{")
+    println("    printf(\"%lld\\n\", (long long)({r.code}));")
+    println("    return 0;")
+    println("}}")
+}

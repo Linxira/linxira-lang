@@ -126,4 +126,4 @@
 5. ~~起 `linx lsp` 最小版（诊断 + hover 生效层级 + 跳转）~~ → 已完成并收尾挂载形态（独立进程/stdio、零扩展依赖、对 Agent 友好：pull 诊断、`documentSymbol`、`references`、`workspace/symbol`、`linx check --format=json`、挂载文档与协议测试）；VS Code 扩展仅作可选薄壳、延后
 6. 建 `bench/compile/` 数据集与脚本；建诊断快照测试骨架（CLI 与 LSP 共用）
 7. 选一个外部 C 库（如 zlib/crc32）补全 `examples/interop/crc32.lin` 的绑定实现，演练所有权四选一
-8. ~~起草 RFC 0004（B 子集与内核档硬指标）~~ → 已起草（review）；开研究笔记：LinxCore 的量词/效果/区域三合一是否有一致性障碍（Q1）
+8. ~~起草 RFC 0004（B 子集与内核档硬指标）~~ → 已起草（review）；第一次自举编译器试验（非自建）已落地 `bootstrap/stage0/tiny_compiler.linx`（Linxira base 子集实现的表达式→C 微型编译器）；开研究笔记：LinxCore 的量词/效果/区域三合一是否有一致性障碍（Q1）

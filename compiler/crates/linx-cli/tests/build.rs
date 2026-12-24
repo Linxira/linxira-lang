@@ -144,3 +144,29 @@ fn build_supports_println_integer_interpolation() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn build_supports_for_range_loop_break_continue() {
+    let dir = std::env::temp_dir().join(format!("linx_build_for_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("build_for.linx");
+    std::fs::write(
+        &src,
+        "module build_for\n\nfn main() {\n    var sum = 0\n    for i in 0..4 {\n        if i == 2 {\n            continue\n        }\n        sum += i\n    }\n    println(\"sum={sum}\")\n}\n",
+    )
+    .unwrap();
+    let out = Command::new(bin())
+        .args(["build", "--emit=c", src.to_string_lossy().as_ref()])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(stdout.contains("int64_t __end0 = 4;"), "{stdout}");
+    assert!(
+        stdout.contains("for (int64_t i = 0; i < __end0; i++) {"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("continue;"), "{stdout}");
+    assert!(stdout.contains("sum += i;"), "{stdout}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

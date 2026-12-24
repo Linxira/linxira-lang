@@ -116,6 +116,7 @@ fn c_escape(s: &str) -> String {
 struct Gen {
     fns: HashMap<String, bool>, // 函数名 → 是否返回 int
     locals: HashMap<String, bool>,
+    next_temp: usize,
 }
 
 pub(crate) fn generate_c(module: &Module) -> Result<String, String> {
@@ -198,6 +199,7 @@ pub(crate) fn generate_c(module: &Module) -> Result<String, String> {
     let mut g = Gen {
         fns: sigs,
         locals: HashMap::new(),
+        next_temp: 0,
     };
     let _ = gen_block(&mut g, &main.body, 1, &mut body, false)?;
     body.push_str("    return 0;\n}\n");
@@ -239,6 +241,7 @@ fn gen_fn(f: &FnItem, sigs: &HashMap<String, bool>) -> Result<String, String> {
     let mut g = Gen {
         fns: sigs.clone(),
         locals: HashMap::new(),
+        next_temp: 0,
     };
     // 参数登记为 int 局部
     for p in &f.params {
@@ -267,7 +270,7 @@ fn gen_block(
             t.as_ref(),
             Expr::Call { callee, .. } if matches!(callee.as_ref(), Expr::Path(n) if n == "println")
         );
-        if matches!(t.as_ref(), Expr::Return(_) | Expr::If { .. }) || is_println {
+        if matches!(t.as_ref(), Expr::Return(_) | Expr::If { .. } | Expr::Loop(_) | Expr::Break | Expr::Continue) || is_println {
             gen_expr_stmt(g, t, indent, out)?;
         } else {
             let v = gen_expr(g, t)?;
@@ -322,6 +325,34 @@ fn gen_stmt(g: &mut Gen, stmt: &Stmt, indent: usize, out: &mut String) -> Result
             gen_block(g, body, indent + 1, out, false)?;
             out.push_str(&format!("{pad}}}\n"));
         }
+        Stmt::ForIn { pat, iter, body } => {
+            let Pattern::Ident(name) = pat else {
+                return Err("C 后端 for-in 仅支持标识符循环变量".to_string());
+            };
+            let Expr::Binary { op, lhs, rhs } = iter else {
+                return Err("C 后端 for-in 仅支持 `a..b` / `a..=b` 范围".to_string());
+            };
+            if op != ".." && op != "..=" {
+                return Err(format!("C 后端 for-in 不支持迭代 `{op}` 表达式"));
+            }
+            let start = gen_expr(g, lhs)?;
+            let end = gen_expr(g, rhs)?;
+            let tmp = format!("__end{}", g.next_temp);
+            g.next_temp += 1;
+            let cmp = if op == "..=" { "<=" } else { "<" };
+            out.push_str(&format!("{pad}int64_t {tmp} = {end};\n"));
+            out.push_str(&format!(
+                "{pad}for (int64_t {name} = {start}; {name} {cmp} {tmp}; {name}++) {{\n"
+            ));
+            g.locals.insert(name.clone(), true);
+            gen_block(g, body, indent + 1, out, false)?;
+            out.push_str(&format!("{pad}}}\n"));
+        }
+        Stmt::Expr(Expr::Loop(body)) => {
+            out.push_str(&format!("{pad}for (;;) {{\n"));
+            gen_block(g, body, indent + 1, out, false)?;
+            out.push_str(&format!("{pad}}}\n"));
+        }
         Stmt::Expr(e) => {
             gen_expr_stmt(g, e, indent, out)?;
         }
@@ -361,11 +392,21 @@ fn gen_expr_stmt(g: &mut Gen, e: &Expr, indent: usize, out: &mut String) -> Resu
             Ok(())
         }
         Expr::Return(opt) => {
-            let v = match opt {
-                Some(e) => gen_expr(g, e)?,
-                None => "0".to_string(),
-            };
-            out.push_str(&format!("{pad}return {v};\n"));
+            match opt {
+                Some(e) => {
+                    let v = gen_expr(g, e)?;
+                    out.push_str(&format!("{pad}return {v};\n"));
+                }
+                None => out.push_str(&format!("{pad}return;\n")),
+            }
+            Ok(())
+        }
+        Expr::Break => {
+            out.push_str(&format!("{pad}break;\n"));
+            Ok(())
+        }
+        Expr::Continue => {
+            out.push_str(&format!("{pad}continue;\n"));
             Ok(())
         }
         Expr::Call { callee, args } => {
@@ -536,6 +577,7 @@ fn gen_expr(g: &mut Gen, e: &Expr) -> Result<String, String> {
             let mut local_g = Gen {
                 fns: g.fns.clone(),
                 locals: g.locals.clone(),
+                next_temp: g.next_temp,
             };
             gen_block(&mut local_g, b, 0, &mut tmp, true)?;
             Err(format!("C 后端暂不支持块表达式：{tmp}"))

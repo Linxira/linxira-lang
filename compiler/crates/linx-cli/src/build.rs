@@ -1,9 +1,10 @@
-//! `linx build --emit=c`：最小 C 后端（base 子集标量/控制流/函数/println）。
+//! `linx build --emit=c`：最小 C 后端（base 子集标量/字符串/结构体/控制流/函数/println）。
 //!
 //! 目的：打通"语法/类型检查 → 本机可编译 C 产物"的最小构建链路，作为后续
-//! 真实后端（C/LLVM/自举）的骨架。仅支持标量 `i64`/`void` 函数与
-//! `let/var`、赋值、`while`、`return`、用户函数调用和 `println(整数表达式|字符串字面量)`；
-//! 其它构造返回 `E-BUILD-UNSUPPORTED`，不会静默生成错误代码。
+//! 真实后端（C/LLVM/自举）的骨架。支持标量 `i64`/`string`/`struct` 值类型与
+//! `void` 函数、`let/var`、赋值（含字段）、`while`/`if`/`for`/`loop`/`return`、
+//! 用户函数调用、结构体字面量与字段访问、字符串拼接/比较/`.len()` 与
+//! `println(整数|字符串|插值|字段)`；其它构造返回 `E-BUILD-UNSUPPORTED`，不会静默生成错误代码。
 
 use std::collections::HashMap;
 use std::fs;
@@ -53,10 +54,7 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
     let module = match parse(&src) {
         Ok(m) => m,
         Err(d) => {
-            eprintln!(
-                "error[E-PARSE] {file}:{}:{}: {}",
-                d.line, d.col, d.message
-            );
+            eprintln!("error[E-PARSE] {file}:{}:{}: {}", d.line, d.col, d.message);
             return ExitCode::from(1);
         }
     };
@@ -94,10 +92,6 @@ fn usage(msg: &str) -> ExitCode {
     ExitCode::from(2)
 }
 
-fn is_int_ty(t: &Type) -> bool {
-    matches!(t, Type::Named { path, args, .. } if args.is_empty() && matches!(path.as_str(), "i64" | "i32" | "isize" | "int"))
-}
-
 fn c_escape(s: &str) -> String {
     let mut out = String::new();
     for ch in s.chars() {
@@ -113,27 +107,152 @@ fn c_escape(s: &str) -> String {
     out
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum CType {
     Int,
     Str,
+    Struct(String),
 }
 
+#[derive(Clone)]
+struct StructInfo {
+    fields: Vec<(String, CType)>,
+}
+
+impl StructInfo {
+    fn field(&self, name: &str) -> Option<&CType> {
+        self.fields.iter().find(|(n, _)| n == name).map(|(_, t)| t)
+    }
+}
+
+fn c_type(t: &CType) -> String {
+    match t {
+        CType::Int => "int64_t".to_string(),
+        CType::Str => "const char*".to_string(),
+        CType::Struct(name) => name.clone(),
+    }
+}
+
+fn resolve_type(t: &Type, structs: &HashMap<String, StructInfo>) -> Result<CType, String> {
+    match t {
+        Type::Named { path, args } if args.is_empty() => {
+            if matches!(path.as_str(), "i64" | "i32" | "isize" | "int") {
+                Ok(CType::Int)
+            } else if matches!(path.as_str(), "string" | "String") {
+                Ok(CType::Str)
+            } else if structs.contains_key(path) {
+                Ok(CType::Struct(path.clone()))
+            } else {
+                Err(format!("C 后端暂不支持类型 `{path}`（仅 i64/string/struct）"))
+            }
+        }
+        other => Err(format!("C 后端暂不支持类型 {other:?}")),
+    }
+}
+
+/// 收集 `struct` 定义（字段先解析为 C 类型；只支持标量/字符串/其它已声明结构体）。
+fn collect_structs(module: &Module) -> Result<HashMap<String, StructInfo>, String> {
+    let mut raw: Vec<(&str, &Vec<Field>)> = Vec::new();
+    for item in &module.items {
+        if let ItemKind::Struct(s) = &item.kind {
+            raw.push((s.name.as_str(), &s.fields));
+        }
+    }
+    let mut structs: HashMap<String, StructInfo> = HashMap::new();
+    for (name, _) in &raw {
+        structs.insert((*name).to_string(), StructInfo { fields: Vec::new() });
+    }
+    // 可能需要多轮才能解析前向结构体引用；限制轮数避免自引用死循环。
+    let mut pending = raw;
+    for _ in 0..64 {
+        if pending.is_empty() {
+            break;
+        }
+        let mut next_pending = Vec::new();
+        let mut progressed = false;
+        for (name, fields) in pending {
+            let mut resolved = Vec::new();
+            let mut ok = true;
+            for f in fields {
+                match resolve_type(&f.ty, &structs) {
+                    Ok(t) => resolved.push((f.name.clone(), t)),
+                    Err(_) => {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            if ok {
+                structs.insert(name.to_string(), StructInfo { fields: resolved });
+                progressed = true;
+            } else {
+                next_pending.push((name, fields));
+            }
+        }
+        if !progressed {
+            let (name, fields) = &next_pending[0];
+            let mut msg = format!("结构体 `{name}` 含 C 后端不支持或递归的字段类型：");
+            for f in fields.iter() {
+                msg.push_str(&format!("{}:{:?} ", f.name, f.ty));
+            }
+            return Err(msg);
+        }
+        pending = next_pending;
+    }
+    if !pending.is_empty() {
+        return Err("结构体字段类型解析未收敛".to_string());
+    }
+    Ok(structs)
+}
+
+/// 函数返回类型：None = void。
+type FnRet = Option<CType>;
+
 struct Gen {
-    fns: HashMap<String, bool>, // 函数名 → 是否返回 int
+    fns: HashMap<String, FnRet>,
+    structs: HashMap<String, StructInfo>,
     locals: HashMap<String, CType>,
     next_temp: usize,
 }
 
+fn param_list(
+    f: &FnItem,
+    structs: &HashMap<String, StructInfo>,
+) -> Result<Vec<(String, CType)>, String> {
+    let mut out = Vec::new();
+    for p in &f.params {
+        match &p.kind {
+            ParamKind::Normal { name, ty } => out.push((name.clone(), resolve_type(ty, structs)?)),
+            ParamKind::Receiver(_) => {
+                return Err(format!("方法 `{}` 含接收者，C 后端暂不支持", f.name))
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn render_params(params: &[(String, CType)]) -> String {
+    if params.is_empty() {
+        "void".to_string()
+    } else {
+        params
+            .iter()
+            .map(|(n, t)| format!("{} {n}", c_type(t)))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
 pub(crate) fn generate_c(module: &Module) -> Result<String, String> {
+    let structs = collect_structs(module)?;
     let mut fns: Vec<&FnItem> = Vec::new();
     for item in &module.items {
         match &item.kind {
             ItemKind::Fn(f) => fns.push(f),
-            ItemKind::Const(_) | ItemKind::Static(_) | ItemKind::TypeAlias(_) => {}
+            ItemKind::Struct(_) | ItemKind::Const(_) | ItemKind::Static(_) | ItemKind::TypeAlias(_) => {}
             other => {
                 return Err(format!(
-                    "C 后端当前只支持函数/常量/类型别名，遇到 {}",
+                    "C 后端当前只支持函数/结构体/常量/类型别名，遇到 {}",
                     item_kind_name(other)
                 ))
             }
@@ -149,51 +268,37 @@ pub(crate) fn generate_c(module: &Module) -> Result<String, String> {
     proto.push_str("    memcpy(out + la, b, lb + 1);\n");
     proto.push_str("    return out;\n");
     proto.push_str("}\n\n");
-    let mut sigs: HashMap<String, bool> = HashMap::new();
-    for f in &fns {
-        for p in &f.params {
-            match &p.kind {
-                ParamKind::Normal { ty, .. } => {
-                    if !is_int_ty(ty) {
-                        return Err(format!(
-                            "函数 `{}` 的参数类型仅支持 i64（当前 C 后端原型）",
-                            f.name
-                        ));
-                    }
-                }
-                ParamKind::Receiver(_) => {
-                    return Err(format!("方法 `{}` 含接收者，C 后端暂不支持", f.name))
-                }
-            }
+    // 结构体 typedef 必须先于函数原型（按名字排序保证输出稳定）。
+    let mut struct_names: Vec<&String> = structs.keys().collect();
+    struct_names.sort();
+    for name in &struct_names {
+        let info = &structs[*name];
+        if info.fields.is_empty() {
+            return Err(format!("结构体 `{name}` 为空或字段无法解析"));
         }
-        let ret_int = match &f.ret {
-            None => false,
-            Some(t) if is_int_ty(t) => true,
-            Some(_) => {
-                return Err(format!(
-                    "函数 `{}` 的返回类型仅支持 i64/void（当前 C 后端原型）",
-                    f.name
-                ))
-            }
+        proto.push_str(&format!("typedef struct {name} {{\n"));
+        for (fname, fty) in &info.fields {
+            proto.push_str(&format!("    {} {fname};\n", c_type(fty)));
+        }
+        proto.push_str(&format!("}} {name};\n\n"));
+    }
+    let mut sigs: HashMap<String, FnRet> = HashMap::new();
+    for f in &fns {
+        let params = param_list(f, &structs)?;
+        let ret = match &f.ret {
+            None => None,
+            Some(t) => Some(resolve_type(t, &structs)?),
         };
-        sigs.insert(f.name.clone(), ret_int);
+        sigs.insert(f.name.clone(), ret.clone());
         if f.name == "main" {
             main_fn = Some(f);
             continue;
         }
-        let params: Vec<String> = f
-            .params
-            .iter()
-            .filter_map(|p| match &p.kind {
-                ParamKind::Normal { name, .. } => Some(format!("int64_t {name}")),
-                _ => None,
-            })
-            .collect();
+        let ret_c = ret.as_ref().map(c_type).unwrap_or_else(|| "void".to_string());
         proto.push_str(&format!(
-            "static {} {}({});\n",
-            if ret_int { "int64_t" } else { "void" },
+            "static {ret_c} {}({});\n",
             f.name,
-            if params.is_empty() { "void".to_string() } else { params.join(", ") }
+            render_params(&params)
         ));
     }
     proto.push('\n');
@@ -202,19 +307,23 @@ pub(crate) fn generate_c(module: &Module) -> Result<String, String> {
         if f.name == "main" {
             continue;
         }
-        body.push_str(&gen_fn(f, &sigs)?);
+        body.push_str(&gen_fn(f, &sigs, &structs)?);
         body.push('\n');
     }
     let Some(main) = main_fn else {
         return Err("缺少 `fn main`".to_string());
     };
+    if !main.params.is_empty() {
+        return Err("C 后端 main 暂不支持参数".to_string());
+    }
     body.push_str("int main(void) {\n");
     let mut g = Gen {
         fns: sigs,
+        structs,
         locals: HashMap::new(),
         next_temp: 0,
     };
-    let _ = gen_block(&mut g, &main.body, 1, &mut body, false)?;
+    let _ = gen_block(&mut g, &main.body, 1, &mut body, &None)?;
     body.push_str("    return 0;\n}\n");
     Ok(format!("{proto}{body}"))
 }
@@ -232,58 +341,56 @@ fn item_kind_name(k: &ItemKind) -> &'static str {
     }
 }
 
-fn gen_fn(f: &FnItem, sigs: &HashMap<String, bool>) -> Result<String, String> {
-    let ret_int = sigs.get(&f.name).copied().unwrap_or(false);
-    let params: Vec<String> = f
-        .params
-        .iter()
-        .filter_map(|p| match &p.kind {
-            ParamKind::Normal { name, ty } => {
-                let _ = ty;
-                Some(format!("int64_t {name}"))
-            }
-            _ => None,
-        })
-        .collect();
+fn gen_fn(
+    f: &FnItem,
+    sigs: &HashMap<String, FnRet>,
+    structs: &HashMap<String, StructInfo>,
+) -> Result<String, String> {
+    let ret = sigs.get(&f.name).cloned().unwrap_or(None);
+    let params = param_list(f, structs)?;
+    let ret_c = ret.as_ref().map(c_type).unwrap_or_else(|| "void".to_string());
     let mut out = format!(
-        "static {} {}({}) {{\n",
-        if ret_int { "int64_t" } else { "void" },
+        "static {ret_c} {}({}) {{\n",
         f.name,
-        if params.is_empty() { "void".to_string() } else { params.join(", ") }
+        render_params(&params)
     );
     let mut g = Gen {
         fns: sigs.clone(),
+        structs: structs.clone(),
         locals: HashMap::new(),
         next_temp: 0,
     };
-    // 参数登记为 int 局部
-    for p in &f.params {
-        if let ParamKind::Normal { name, .. } = &p.kind {
-            g.locals.insert(name.clone(), CType::Int);
-        }
+    for (name, ty) in &params {
+        g.locals.insert(name.clone(), ty.clone());
     }
-    gen_block(&mut g, &f.body, 1, &mut out, ret_int)?;
+    gen_block(&mut g, &f.body, 1, &mut out, &ret)?;
     out.push_str("}\n");
     Ok(out)
 }
 
-// 用独立生命周期包装避免把 module 引用塞进 gen_fn 签名（仅生成阶段不需要 module）。
 fn gen_block(
     g: &mut Gen,
     b: &Block,
     indent: usize,
     out: &mut String,
-    _ret_int: bool,
+    ret: &FnRet,
 ) -> Result<(), String> {
     for s in &b.stmts {
         gen_stmt(g, &s.stmt, indent, out)?;
     }
     if let Some(t) = &b.tail {
-        let is_println = matches!(
+        let is_stmt = matches!(
+            t.as_ref(),
+            Expr::Return(_)
+                | Expr::If { .. }
+                | Expr::Loop(_)
+                | Expr::Break
+                | Expr::Continue
+        ) || matches!(
             t.as_ref(),
             Expr::Call { callee, .. } if matches!(callee.as_ref(), Expr::Path(n) if n == "println")
         );
-        if matches!(t.as_ref(), Expr::Return(_) | Expr::If { .. } | Expr::Loop(_) | Expr::Break | Expr::Continue) || is_println {
+        if is_stmt || ret.is_none() {
             gen_expr_stmt(g, t, indent, out)?;
         } else {
             let v = gen_expr(g, t)?;
@@ -293,72 +400,145 @@ fn gen_block(
     Ok(())
 }
 
-fn expr_is_str(g: &Gen, e: &Expr) -> bool {
+/// 表达式静态类型推断（仅用于 C 代码生成；语义检查已由同源分析完成）。
+fn expr_ctype(g: &Gen, e: &Expr) -> Option<CType> {
     match e {
-        Expr::Str(_) => true,
-        Expr::Binary { op, lhs, rhs } if op == "+" => expr_is_str(g, lhs) || expr_is_str(g, rhs),
-        Expr::Path(name) => g.locals.get(name) == Some(&CType::Str),
-        _ => false,
+        Expr::Int(_) | Expr::Bool(_) | Expr::Char(_) => Some(CType::Int),
+        Expr::Str(_) => Some(CType::Str),
+        Expr::Path(name) => g.locals.get(name).cloned(),
+        Expr::Unary { .. } => Some(CType::Int),
+        Expr::Binary { op, lhs, rhs } => {
+            if op == "+" && (expr_ctype(g, lhs) == Some(CType::Str) || expr_ctype(g, rhs) == Some(CType::Str)) {
+                Some(CType::Str)
+            } else {
+                Some(CType::Int)
+            }
+        }
+        Expr::Cast { ty, .. } => resolve_type(ty, &g.structs).ok(),
+        Expr::Call { callee, .. } => match callee.as_ref() {
+            Expr::Path(name) => {
+                if name == "println" {
+                    None
+                } else {
+                    g.fns.get(name).and_then(|r| r.clone())
+                }
+            }
+            _ => None,
+        },
+        Expr::MethodCall { name, .. } if name == "len" => Some(CType::Int),
+        Expr::Field { recv, name } => match expr_ctype(g, recv)? {
+            CType::Struct(s) => g.structs.get(&s)?.field(name).cloned(),
+            _ => None,
+        },
+        Expr::StructLit { path, .. } => {
+            if g.structs.contains_key(path) {
+                Some(CType::Struct(path.clone()))
+            } else {
+                None
+            }
+        }
+        _ => None,
     }
 }
 
 fn emit_binding(
     g: &mut Gen,
     name: &str,
+    ty_ann: Option<&Type>,
     init: Option<&Expr>,
     indent: usize,
     out: &mut String,
 ) -> Result<(), String> {
     let pad = "    ".repeat(indent);
-    let kind = init.map_or(CType::Int, |e| {
-        if expr_is_str(g, e) {
-            CType::Str
-        } else {
-            CType::Int
+    let kind = if let Some(t) = ty_ann {
+        resolve_type(t, &g.structs)?
+    } else if let Some(e) = init {
+        expr_ctype(g, e).unwrap_or(CType::Int)
+    } else {
+        CType::Int
+    };
+    g.locals.insert(name.to_string(), kind.clone());
+    let decl = c_type(&kind);
+    match init {
+        Some(e) => {
+            let expr = gen_expr(g, e)?;
+            if let Some(actual) = expr_ctype(g, e) {
+                if actual != kind {
+                    return Err(format!(
+                        "C 后端绑定 `{name}` 的初始化类型与声明不一致（{} vs {}）",
+                        c_type(&actual),
+                        c_type(&kind)
+                    ));
+                }
+            }
+            out.push_str(&format!("{pad}{decl} {name} = {expr};\n"));
         }
-    });
-    g.locals.insert(name.to_string(), kind);
-    match kind {
-        CType::Int => {
-            let expr = match init {
-                Some(e) => gen_expr(g, e)?,
-                None => "0".to_string(),
-            };
-            out.push_str(&format!("{pad}int64_t {name} = {expr};\n"));
-        }
-        CType::Str => {
-            let Some(expr) = init else {
-                return Err("C 后端字符串变量需要初始化表达式".to_string());
-            };
-            let v = gen_expr(g, expr)?;
-            out.push_str(&format!("{pad}const char* {name} = {v};\n"));
-        }
+        None => match kind {
+            CType::Int => out.push_str(&format!("{pad}int64_t {name} = 0;\n")),
+            CType::Str => return Err("C 后端字符串变量需要初始化表达式".to_string()),
+            CType::Struct(_) => {
+                out.push_str(&format!("{pad}{decl} {name} = {{0}};\n"))
+            }
+        },
     }
     Ok(())
+}
+
+/// 生成赋值的左值表达式（变量或字段访问）。
+fn gen_lvalue(g: &mut Gen, target: &Expr) -> Result<String, String> {
+    match target {
+        Expr::Path(name) => {
+            if !g.locals.contains_key(name) {
+                return Err(format!("赋值目标 `{name}` 不是已声明局部变量"));
+            }
+            Ok(name.clone())
+        }
+        Expr::Field { recv, name } => {
+            let t = expr_ctype(g, recv)
+                .ok_or_else(|| format!("无法推断字段访问 `.{name}` 的接收者类型"))?;
+            match t {
+                CType::Struct(s) => {
+                    let info = g
+                        .structs
+                        .get(&s)
+                        .ok_or_else(|| format!("未知结构体 `{s}`"))?;
+                    if info.field(name).is_none() {
+                        return Err(format!("结构体 `{s}` 没有字段 `{name}`"));
+                    }
+                    let base = gen_expr(g, recv)?;
+                    Ok(format!("(({base}).{name})"))
+                }
+                other => Err(format!(
+                    "只能对结构体字段赋值，得到 {}",
+                    c_type(&other)
+                )),
+            }
+        }
+        _ => Err("C 后端赋值目标仅支持变量或结构体字段".to_string()),
+    }
 }
 
 fn gen_stmt(g: &mut Gen, stmt: &Stmt, indent: usize, out: &mut String) -> Result<(), String> {
     let pad = "    ".repeat(indent);
     match stmt {
-        Stmt::Let { pat, init, .. } => {
+        Stmt::Let {
+            pat, ty, init, ..
+        } => {
             let Pattern::Ident(name) = pat else {
                 return Err("C 后端仅支持标识符绑定的 let".to_string());
             };
-            emit_binding(g, name, Some(init), indent, out)?;
+            emit_binding(g, name, ty.as_ref(), Some(init), indent, out)?;
         }
-        Stmt::Var { pat, init, .. } => {
+        Stmt::Var {
+            pat, ty, init, ..
+        } => {
             let Pattern::Ident(name) = pat else {
                 return Err("C 后端仅支持标识符绑定的 var".to_string());
             };
-            emit_binding(g, name, init.as_ref(), indent, out)?;
+            emit_binding(g, name, ty.as_ref(), init.as_ref(), indent, out)?;
         }
         Stmt::Assign { target, op, value } => {
-            let Expr::Path(name) = target else {
-                return Err("C 后端赋值目标仅支持变量".to_string());
-            };
-            if !g.locals.contains_key(name) {
-                return Err(format!("赋值目标 `{name}` 不是已声明局部变量"));
-            }
+            let lv = gen_lvalue(g, target)?;
             let val = gen_expr(g, value)?;
             let cop = match op.as_str() {
                 "=" => "=",
@@ -367,12 +547,12 @@ fn gen_stmt(g: &mut Gen, stmt: &Stmt, indent: usize, out: &mut String) -> Result
                 "*=" => "*=",
                 _ => return Err(format!("C 后端不支持赋值运算符 `{op}`")),
             };
-            out.push_str(&format!("{pad}{name} {cop} {val};\n"));
+            out.push_str(&format!("{pad}{lv} {cop} {val};\n"));
         }
         Stmt::While { cond, body, .. } => {
             let c = gen_expr(g, cond)?;
             out.push_str(&format!("{pad}while ({c}) {{\n"));
-            gen_block(g, body, indent + 1, out, false)?;
+            gen_block(g, body, indent + 1, out, &None)?;
             out.push_str(&format!("{pad}}}\n"));
         }
         Stmt::ForIn { pat, iter, body } => {
@@ -390,23 +570,32 @@ fn gen_stmt(g: &mut Gen, stmt: &Stmt, indent: usize, out: &mut String) -> Result
             let tmp = format!("__end{}", g.next_temp);
             g.next_temp += 1;
             let cmp = if op == "..=" { "<=" } else { "<" };
+            // 循环变量只在循环体内可见：保存旧绑定并在结束后恢复。
+            let prev = g.locals.insert(name.clone(), CType::Int);
             out.push_str(&format!("{pad}int64_t {tmp} = {end};\n"));
             out.push_str(&format!(
                 "{pad}for (int64_t {name} = {start}; {name} {cmp} {tmp}; {name}++) {{\n"
             ));
-            g.locals.insert(name.clone(), CType::Int);
-            gen_block(g, body, indent + 1, out, false)?;
+            gen_block(g, body, indent + 1, out, &None)?;
             out.push_str(&format!("{pad}}}\n"));
+            match prev {
+                Some(old) => {
+                    g.locals.insert(name.clone(), old);
+                }
+                None => {
+                    g.locals.remove(name);
+                }
+            }
         }
         Stmt::Expr(Expr::Loop(body)) => {
             out.push_str(&format!("{pad}for (;;) {{\n"));
-            gen_block(g, body, indent + 1, out, false)?;
+            gen_block(g, body, indent + 1, out, &None)?;
             out.push_str(&format!("{pad}}}\n"));
         }
         Stmt::Expr(e) => {
             gen_expr_stmt(g, e, indent, out)?;
         }
-        _ => return Err("C 后端当前只支持 let/var/赋值/while/表达式语句".to_string()),
+        _ => return Err("C 后端当前只支持 let/var/赋值/while/for/loop/表达式语句".to_string()),
     }
     Ok(())
 }
@@ -417,13 +606,13 @@ fn gen_expr_stmt(g: &mut Gen, e: &Expr, indent: usize, out: &mut String) -> Resu
         Expr::If { cond, then, else_ } => {
             let c = gen_expr(g, cond)?;
             out.push_str(&format!("{pad}if ({c}) {{\n"));
-            gen_block(g, then, indent + 1, out, false)?;
+            gen_block(g, then, indent + 1, out, &None)?;
             match else_ {
                 None => out.push_str(&format!("{pad}}}\n")),
                 Some(el) => match el.as_ref() {
                     Expr::Block(b) => {
                         out.push_str(&format!("{pad}}} else {{\n"));
-                        gen_block(g, b, indent + 1, out, false)?;
+                        gen_block(g, b, indent + 1, out, &None)?;
                         out.push_str(&format!("{pad}}}\n"));
                     }
                     Expr::If { .. } => {
@@ -472,21 +661,31 @@ fn gen_expr_stmt(g: &mut Gen, e: &Expr, indent: usize, out: &mut String) -> Resu
                         Expr::Str(s) => {
                             return gen_println_str(g, s, indent, out);
                         }
-                        Expr::Path(name) if g.locals.get(name) == Some(&CType::Str) => {
-                            out.push_str(&format!("{pad}puts({name});\n"));
-                            return Ok(());
-                        }
-                        other if expr_is_str(g, other) => {
-                            let v = gen_expr(g, other)?;
-                            out.push_str(&format!("{pad}printf(\"%s\\n\", {v});\n"));
-                            return Ok(());
-                        }
                         other => {
-                            let v = gen_expr(g, other)?;
-                            out.push_str(&format!(
-                                "{pad}printf(\"%lld\\n\", (long long)({v}));\n"
-                            ));
-                            return Ok(());
+                            match expr_ctype(g, other) {
+                                Some(CType::Str) => {
+                                    let v = gen_expr(g, other)?;
+                                    out.push_str(&format!("{pad}printf(\"%s\\n\", {v});\n"));
+                                    return Ok(());
+                                }
+                                Some(CType::Int) => {
+                                    let v = gen_expr(g, other)?;
+                                    out.push_str(&format!(
+                                        "{pad}printf(\"%lld\\n\", (long long)({v}));\n"
+                                    ));
+                                    return Ok(());
+                                }
+                                Some(CType::Struct(s)) => {
+                                    return Err(format!(
+                                        "C 后端 println 不支持直接打印结构体 `{s}`（请打印其字段）"
+                                    ))
+                                }
+                                None => {
+                                    return Err(format!(
+                                        "C 后端无法推断 println 参数类型：{other:?}"
+                                    ))
+                                }
+                            }
                         }
                     }
                 }
@@ -503,9 +702,8 @@ fn gen_expr_stmt(g: &mut Gen, e: &Expr, indent: usize, out: &mut String) -> Resu
     }
 }
 
-
-/// `println("literal {var} ...")`：仅支持 `{ident}` 形式的整数局部变量插值，
-/// 生成单条 `printf`（字面量中的 `%` 转义为 `%%`，变量用 `%lld`）。
+/// `println("literal {var} ...")`：支持 `{ident}` 与 `{ident.field}` 形式的插值，
+/// 生成单条 `printf`（字面量中的 `%` 转义为 `%%`，整数/字符串分别用 `%lld`/`%s`）。
 fn gen_println_str(g: &Gen, s: &str, indent: usize, out: &mut String) -> Result<(), String> {
     let pad = "    ".repeat(indent);
     if !s.contains('{') && !s.contains('}') {
@@ -526,26 +724,62 @@ fn gen_println_str(g: &Gen, s: &str, indent: usize, out: &mut String) -> Result<
             }
             let start = i + 1;
             let mut j = start;
-            while j < chars.len() && (chars[j].is_alphanumeric() || chars[j] == '_') {
+            while j < chars.len()
+                && (chars[j].is_alphanumeric() || chars[j] == '_' || chars[j] == '.')
+            {
                 j += 1;
             }
             if j >= chars.len() || chars[j] != '}' || j == start {
                 return Err(format!("C 后端仅支持 `{{ident}}` 插值：\"{s}\""));
             }
             let name: String = chars[start..j].iter().collect();
-            match g.locals.get(&name) {
-                Some(CType::Int) => {
-                    fmt.push_str("%lld");
-                    args.push(format!("(long long)({name})"));
-                }
-                Some(CType::Str) => {
-                    fmt.push_str("%s");
-                    args.push(name.clone());
-                }
+            // 解析 `ident` 或 `ident.field(.field)*` 的局部变量/字段路径。
+            let mut parts = name.split('.');
+            let root = parts.next().unwrap_or("");
+            let mut ty = match g.locals.get(root) {
+                Some(t) => t.clone(),
                 None => {
                     return Err(format!(
-                        "C 后端插值变量 `{name}` 未声明（仅支持局部变量）"
-                    ));
+                        "C 后端插值变量 `{root}` 未声明（仅支持局部变量/字段）"
+                    ))
+                }
+            };
+            let mut path_expr = root.to_string();
+            for seg in parts {
+                match &ty {
+                    CType::Struct(sn) => {
+                        let info = g
+                            .structs
+                            .get(sn)
+                            .ok_or_else(|| format!("未知结构体 `{sn}`"))?;
+                        let ft = info
+                            .field(seg)
+                            .ok_or_else(|| format!("结构体 `{sn}` 没有字段 `{seg}`"))?;
+                        ty = ft.clone();
+                        path_expr = format!("(({path_expr}).{seg})");
+                    }
+                    other => {
+                        return Err(format!(
+                            "插值 `{name}` 中 `.{}` 作用于非结构体 {}",
+                            seg,
+                            c_type(other)
+                        ))
+                    }
+                }
+            }
+            match ty {
+                CType::Int => {
+                    fmt.push_str("%lld");
+                    args.push(format!("(long long)({path_expr})"));
+                }
+                CType::Str => {
+                    fmt.push_str("%s");
+                    args.push(path_expr);
+                }
+                CType::Struct(sn) => {
+                    return Err(format!(
+                        "C 后端插值不支持直接打印结构体 `{sn}`（请插值其字段）"
+                    ))
                 }
             }
             i = j + 1;
@@ -597,15 +831,26 @@ fn gen_expr(g: &mut Gen, e: &Expr) -> Result<String, String> {
             let cop = match op.as_str() {
                 "-" => "-",
                 "!" => "!",
+                "+" => "+",
                 _ => return Err(format!("C 后端不支持一元运算 `{op}`")),
             };
             Ok(format!("{cop}({v})"))
         }
         Expr::Binary { op, lhs, rhs } => {
-            if op == "+" && (expr_is_str(g, lhs) || expr_is_str(g, rhs)) {
+            let lt = expr_ctype(g, lhs);
+            let rt = expr_ctype(g, rhs);
+            if op == "+" && (lt == Some(CType::Str) || rt == Some(CType::Str)) {
                 let a = gen_expr(g, lhs)?;
                 let b = gen_expr(g, rhs)?;
                 return Ok(format!("linx_concat({a}, {b})"));
+            }
+            if (op == "==" || op == "!=") && lt == Some(CType::Str) && rt == Some(CType::Str) {
+                let a = gen_expr(g, lhs)?;
+                let b = gen_expr(g, rhs)?;
+                return Ok(format!(
+                    "(strcmp({a}, {b}) {} 0)",
+                    if op == "==" { "==" } else { "!=" }
+                ));
             }
             let a = gen_expr(g, lhs)?;
             let b = gen_expr(g, rhs)?;
@@ -627,6 +872,62 @@ fn gen_expr(g: &mut Gen, e: &Expr) -> Result<String, String> {
             };
             Ok(format!("(({a}) {cop} ({b}))"))
         }
+        Expr::Cast { expr, ty } => {
+            let target = resolve_type(ty, &g.structs)?;
+            if target != CType::Int {
+                return Err(format!("C 后端不支持转换为 {}", c_type(&target)));
+            }
+            let v = gen_expr(g, expr)?;
+            Ok(format!("((int64_t)({v}))"))
+        }
+        Expr::Field { recv, name } => {
+            let t = expr_ctype(g, recv)
+                .ok_or_else(|| format!("无法推断字段访问 `.{name}` 的接收者类型"))?;
+            match t {
+                CType::Struct(s) => {
+                    let info = g
+                        .structs
+                        .get(&s)
+                        .ok_or_else(|| format!("未知结构体 `{s}`"))?;
+                    if info.field(name).is_none() {
+                        return Err(format!("结构体 `{s}` 没有字段 `{name}`"));
+                    }
+                    let base = gen_expr(g, recv)?;
+                    Ok(format!("(({base}).{name})"))
+                }
+                other => Err(format!(
+                    "字段访问 `.{name}` 的接收者不是结构体（{}）",
+                    c_type(&other)
+                )),
+            }
+        }
+        Expr::StructLit { path, fields } => {
+            let Some(info) = g.structs.get(path).cloned() else {
+                return Err(format!("C 后端结构体字面量引用了未知结构体 `{path}`"));
+            };
+            if fields.is_empty() {
+                return Ok(format!("({path}){{0}}"));
+            }
+            let mut parts = Vec::new();
+            for (fname, opt) in fields {
+                if info.field(fname).is_none() {
+                    return Err(format!("结构体 `{path}` 没有字段 `{fname}`"));
+                }
+                let val = match opt {
+                    Some(e) => gen_expr(g, e)?,
+                    None => {
+                        if !g.locals.contains_key(fname) {
+                            return Err(format!(
+                                "结构体字面量简写 `{fname}` 需要同名局部变量"
+                            ));
+                        }
+                        fname.clone()
+                    }
+                };
+                parts.push(format!(".{fname} = {val}"));
+            }
+            Ok(format!("({path}){{ {} }}", parts.join(", ")))
+        }
         Expr::Call { callee, args } => {
             let Expr::Path(name) = callee.as_ref() else {
                 return Err("C 后端仅支持直接函数调用".to_string());
@@ -641,7 +942,7 @@ fn gen_expr(g: &mut Gen, e: &Expr) -> Result<String, String> {
             Ok(format!("{name}({})", parts.join(", ")))
         }
         Expr::MethodCall { recv, name, args } if name == "len" && args.is_empty() => {
-            if expr_is_str(g, recv) {
+            if expr_ctype(g, recv) == Some(CType::Str) {
                 let v = gen_expr(g, recv)?;
                 return Ok(format!("((int64_t)strlen({v}))"));
             }
@@ -651,14 +952,14 @@ fn gen_expr(g: &mut Gen, e: &Expr) -> Result<String, String> {
             return Err("C 后端暂不支持 if 表达式（可用 while/条件运算替代）".to_string());
         }
         Expr::Block(b) => {
-            // 简化：块尾表达式或首条语句
             let mut tmp = String::new();
             let mut local_g = Gen {
                 fns: g.fns.clone(),
+                structs: g.structs.clone(),
                 locals: g.locals.clone(),
                 next_temp: g.next_temp,
             };
-            gen_block(&mut local_g, b, 0, &mut tmp, true)?;
+            gen_block(&mut local_g, b, 0, &mut tmp, &Some(CType::Int))?;
             Err(format!("C 后端暂不支持块表达式：{tmp}"))
         }
         other => Err(format!("C 后端暂不支持的表达式：{other:?}")),

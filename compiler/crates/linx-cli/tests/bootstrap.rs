@@ -55,3 +55,100 @@ fn stage0_compiler_reads_source_file_from_args() {
     assert!(stdout.contains("((1 + (2 * 3)))"), "{stdout}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn stage0_compiles_functions_control_flow_and_expressions() {
+    let dir = std::env::temp_dir().join(format!("linx_stage0_ctrl_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let prog = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../bootstrap/stage0/tiny_compiler.linx");
+    let src = dir.join("prog.linx");
+    std::fs::write(
+        &src,
+        r#"fn fib(n: i64) -> i64 {
+    if n <= 1 {
+        return n
+    }
+    return fib(n - 1) + fib(n - 2)
+}
+
+fn sign(x: i64) -> i64 {
+    if x < 0 {
+        return -1
+    } else if x == 0 {
+        return 0
+    } else {
+        return 1
+    }
+}
+
+fn main() {
+    var i = 0
+    var sum = 0
+    while i < 10 {
+        sum += fib(i)
+        i += 1
+    }
+    var acc = 0
+    for k in 0..4 {
+        if k == 2 {
+            continue
+        }
+        acc += sign(k - 2)
+    }
+    print sum + acc * 100
+}
+"#,
+    )
+    .unwrap();
+    let c_path = dir.join("prog.c");
+    let out = Command::new(env!("CARGO_BIN_EXE_linx"))
+        .args([
+            "run",
+            prog.to_string_lossy().as_ref(),
+            "--",
+            src.to_string_lossy().as_ref(),
+        ])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    std::fs::write(&c_path, stdout.as_ref()).unwrap();
+    for needle in [
+        "#include <stdint.h>",
+        "static int64_t fib(int64_t n);",
+        "static int64_t sign(int64_t x);",
+        "return (fib((n - 1)) + fib((n - 2)));",
+        "} else {",
+        "for (int64_t k = 0; k < 4; k++) {",
+        "continue;",
+        "sum += fib(i);",
+    ] {
+        assert!(stdout.contains(needle), "缺少 `{needle}`：\n{stdout}");
+    }
+    // 有 C 编译器时用 gcc 实测语义：fib 前 10 项和 = 88；sign(k-2) 在 k=0,1,3 为 -1,-1,+1 => acc=-1
+    if let Ok(v) = Command::new("gcc").arg("--version").output() {
+        if v.status.success() {
+            let exe = dir.join(if cfg!(windows) { "prog.exe" } else { "prog" });
+            let cc = Command::new("gcc")
+                .args([
+                    "-std=c11",
+                    "-O0",
+                    c_path.to_string_lossy().as_ref(),
+                    "-o",
+                    exe.to_string_lossy().as_ref(),
+                ])
+                .output()
+                .unwrap();
+            assert!(
+                cc.status.success(),
+                "gcc 编译失败：{}",
+                String::from_utf8_lossy(&cc.stderr)
+            );
+            let run = Command::new(&exe).output().unwrap();
+            assert!(run.status.success());
+            assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "-12");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

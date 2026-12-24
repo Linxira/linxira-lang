@@ -34,6 +34,12 @@ Stage 2（M4）     Stage 1 编译自身源码 → stage1 二进制编译 stage2
 | std（`.linx`） | 文件 I/O、命令行参数、进程、时间（供编译器/测试/构建脚本） | 网络、GUI、线程高级 API |
 | 诊断 | 源码位置 + 错误码 + 多标签诊断 | — |
 
+**当前实现进度（第一次自举编译器试验，非自建）**：
+
+- `bootstrap/stage0/tiny_compiler.linx` 已从"整数表达式 + `let`/`print`"扩展到：完整优先级表达式（一元/乘除模/加减/关系/相等/逻辑）、`let`/`var`/赋值与复合赋值、`if/else if/else`/`while`/`for..in`/`loop`/`break`/`continue`/`return`、顶层 `fn`（`i64`/`string` 参数、`i64`/`void`/字符串返回）与函数调用、`print`/`println`（整数）与字符串字面量打印；输出 C 并自动前置原型。
+- `compiler/crates/linx-cli/tests/bootstrap.rs`（3 个测试）与 `tests/build.rs`（7 个测试，含结构体聚合的 C 后端与本机 gcc 可选实测）覆盖；`bootstrap/README.md` 记录范围与局限。
+- 尚未覆盖（Stage 1 之前的剩余工作）：结构体/枚举/match/闭包/泛型/完整字符串插值的 stage0 编译、类型检查与跨模块 import、B 子集全量语法、C 后端的 enum/Vec 聚合与 GC 运行时对接。
+
 **core 与 std 的分界**：`core`（无分配、无运行时）始终可用；`alloc` 需分配器能力；`std` 仅 `.linx` 可用（GC 运行时、文件/进程/线程）。编译器写 `.linx` 所以能用完整 `std`；运行时写 `.lin` 所以只用 `core` + 显式分配器。
 
 ### A.3 编译器自身的双档分工（dogfooding）

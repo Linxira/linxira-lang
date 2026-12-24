@@ -36,7 +36,7 @@
 - 交付（剩余）：
   - `proved` 层接入与完整区域约束求解/`unsafe[pre:, post:]` 契约检查
   - LSP 错误恢复 CST/CST 级红绿增量/编辑器挂载样例（诊断缓存 + 依赖反向失效与新增测试已完成）；VS Code 扩展仅作为可选薄壳、延后
-  - 最小构建链路 `linx build --emit=c` 已落地（构建前复用 `analyze_source` 同源检查，错误报 `E-BUILD-CHECK`；标量 `i64`/`while`/`if-else`/函数/`println`，不支持项 `E-BUILD-UNSUPPORTED`）；完整 C 后端/聚合与运行时对接待补、`linx.toml` 已联动 GC 策略、B 子集已写入 RFC 0004（review）；`spawn` 真并发/`Chan` 容量/GC safepoint
+  - 最小构建链路 `linx build --emit=c` 已落地（构建前复用 `analyze_source` 同源检查，错误报 `E-BUILD-CHECK`；标量 `i64`/字符串/结构体聚合/`while`/`for`/`if-else`/函数/`println`，不支持项 `E-BUILD-UNSUPPORTED`）；enum/Vec 等聚合、方法/泛型与运行时对接待补、`linx.toml` 已联动 GC 策略、B 子集已写入 RFC 0004（review）；`spawn` 真并发/`Chan` 挂起唤醒/GC safepoint
 - **退出判据**：`linx run examples/hello.linx` 可运行；规则错误码的黄金测试全绿；`linx debug --script` 在 `examples/hello.linx` 命中指定断点并断言变量值；LSP 能对打开的文件发布诊断并响应 hover/goto；单文件冷启动解析+检查 < 50ms。
 
 ## M2 · LinxCore 落地 + `base` 完善 + LSP 基础 + B 子集冻结
@@ -126,4 +126,4 @@
 5. ~~起 `linx lsp` 最小版（诊断 + hover 生效层级 + 跳转）~~ → 已完成并收尾挂载形态（独立进程/stdio、零扩展依赖、对 Agent 友好：pull 诊断、`documentSymbol`、`references`、`workspace/symbol`、`linx check --format=json`、挂载文档与协议测试）；VS Code 扩展仅作可选薄壳、延后
 6. 建 `bench/compile/` 数据集与脚本；建诊断快照测试骨架（CLI 与 LSP 共用）
 7. 选一个外部 C 库（如 zlib/crc32）补全 `examples/interop/crc32.lin` 的绑定实现，演练所有权四选一
-8. ~~起草 RFC 0004（B 子集与内核档硬指标）~~ → 已起草（review）；第一次自举编译器试验（非自建）已落地 `bootstrap/stage0/tiny_compiler.linx`（Linxira base 子集实现的表达式→C 微型编译器）；开研究笔记：LinxCore 的量词/效果/区域三合一是否有一致性障碍（Q1）
+8. ~~起草 RFC 0004（B 子集与内核档硬指标）~~ → 已起草（review）；第一次自举编译器试验（非自建）已落地 `bootstrap/stage0/tiny_compiler.linx`（Linxira base 子集实现的 C 编译器子集：表达式/赋值/控制流/函数，已扩展到 `if/while/for/loop/fn`）；开研究笔记：LinxCore 的量词/效果/区域三合一是否有一致性障碍（Q1）

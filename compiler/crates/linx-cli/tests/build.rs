@@ -69,7 +69,7 @@ fn build_emits_c_for_scalar_subset() {
 
     // 不支持的构造给出明确错误（不静默生成错误代码）
     let bad = dir.join("build_bad.linx");
-    std::fs::write(&bad, "module build_bad\nstruct P { x: i64 }\nfn main() {}\n").unwrap();
+    std::fs::write(&bad, "module build_bad\nenum E { A }\nfn main() {}\n").unwrap();
     let out3 = Command::new(bin())
         .args(["build", "--emit=c", bad.to_string_lossy().as_ref()])
         .output()
@@ -188,7 +188,7 @@ fn build_supports_string_locals_and_interpolation() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     assert!(stdout.contains("const char* s = \"hello\";"), "{stdout}");
-    assert!(stdout.contains("puts(s);"), "{stdout}");
+    assert!(stdout.contains(r#"printf("%s\n", s);"#), "{stdout}");
     assert!(stdout.contains(r#"printf("say %s\n", s);"#), "{stdout}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -211,7 +211,92 @@ fn build_supports_string_concat_and_len() {
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     assert!(stdout.contains("static char* linx_concat("), "{stdout}");
     assert!(stdout.contains("const char* c = linx_concat(a, b);"), "{stdout}");
-    assert!(stdout.contains("puts(c);"), "{stdout}");
+    assert!(stdout.contains(r#"printf("%s\n", c);"#), "{stdout}");
     assert!(stdout.contains("int64_t n = ((int64_t)strlen(c));"), "{stdout}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn build_supports_structs_fields_literals_and_returns() {
+    let dir = std::env::temp_dir().join(format!("linx_build_struct_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("build_struct.linx");
+    std::fs::write(
+        &src,
+        r#"module build_struct
+
+struct Point { x: i64, y: i64 }
+
+fn addp(a: Point, b: Point) -> Point {
+    Point { x: a.x + b.x, y: a.y + b.y }
+}
+
+fn norm2(p: Point) -> i64 {
+    p.x * p.x + p.y * p.y
+}
+
+fn main() {
+    let a = Point { x: 1, y: 2 }
+    var p = addp(a, Point { x: 3, y: 4 })
+    p.x = p.x + 10
+    let n = norm2(p)
+    println("p={p.x},{p.y} norm={n}")
+}
+"#,
+    )
+    .unwrap();
+    let c_path = dir.join("out.c");
+    let out = Command::new(bin())
+        .args([
+            "build",
+            "--emit=c",
+            "-o",
+            c_path.to_string_lossy().as_ref(),
+            src.to_string_lossy().as_ref(),
+        ])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout={stdout} stderr={stderr}");
+    let c = std::fs::read_to_string(&c_path).unwrap();
+    for needle in [
+        "typedef struct Point {",
+        "int64_t x;",
+        "int64_t y;",
+        "} Point;",
+        "static Point addp(Point a, Point b);",
+        "static int64_t norm2(Point p);",
+        "(Point){ .x = ((((a).x)) + (((b).x))), .y = ((((a).y)) + (((b).y))) }",
+        "((p).x) = ((((p).x)) + (10));",
+        r#"printf("p=%lld,%lld norm=%lld\n", (long long)(((p).x)), (long long)(((p).y)), (long long)(n));"#,
+    ] {
+        assert!(c.contains(needle), "缺少 `{needle}`：\n{c}");
+    }
+
+    // 如果本机有 C 编译器，实际编译运行验证生成代码语义。
+    if let Ok(v) = Command::new("gcc").arg("--version").output() {
+        if v.status.success() {
+            let exe = dir.join(if cfg!(windows) { "prog.exe" } else { "prog" });
+            let cc = Command::new("gcc")
+                .args([
+                    "-std=c11",
+                    "-O0",
+                    c_path.to_string_lossy().as_ref(),
+                    "-o",
+                    exe.to_string_lossy().as_ref(),
+                ])
+                .output()
+                .unwrap();
+            assert!(
+                cc.status.success(),
+                "gcc 编译失败：{}",
+                String::from_utf8_lossy(&cc.stderr)
+            );
+            let run = Command::new(&exe).output().unwrap();
+            assert!(run.status.success(), "运行失败");
+            assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "p=14,6 norm=232");
+        }
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

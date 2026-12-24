@@ -1,10 +1,20 @@
-// 第一次自举编译器试验（stage0）：用 Linxira base 子集写的最小表达式→C 编译器。
+// 第一次自举编译器试验（stage0）：用 Linxira base 子集写的 C 编译器子集。
 // 注意：这是"用 Linxira 写编译器"的可行性试验，不是编译器自建（不编译自身）。
-// 运行：linx run bootstrap/stage0/tiny_compiler.linx
+//
+// 支持：顶层 fn（i64 参数/返回或 void）、函数调用、let/var、赋值与复合赋值、
+//       if/else（含 else if）、while、for..in 范围、loop、break/continue/return、
+//       整数算术/比较/逻辑/一元表达式、print/println(整数) 与 print "字符串字面量"。
+// 运行：linx run bootstrap/stage0/tiny_compiler.linx [-- 源文件]
 module tiny_compiler
 
 struct R {
     code: string,
+    pos: i64,
+}
+
+struct F {
+    proto: string,
+    def: string,
     pos: i64,
 }
 
@@ -24,103 +34,545 @@ fn is_alpha(c: string) -> bool {
     return c == "_" || (c >= "a" && c <= "z") || (c >= "A" && c <= "Z")
 }
 
+fn pad(n: i64) -> string {
+    return "    ".repeat(n)
+}
+
 fn skip_ws(s: string, pos: i64) -> i64 {
     var p = pos
     while p < s.len() {
         let c = ch(s, p)
-        if c != " " && c != "\t" && c != "\n" && c != "\r" {
-            break
+        if c == " " || c == "\t" || c == "\n" || c == "\r" {
+            p += 1
+            continue
         }
-        p += 1
+        if c == "/" && ch(s, p + 1) == "/" {
+            while p < s.len() && ch(s, p) != "\n" {
+                p += 1
+            }
+            continue
+        }
+        break
     }
     return p
 }
 
-fn parse_factor(s: string, pos: i64) -> R {
-    var p = skip_ws(s, pos)
+// 匹配关键字；成功返回关键字之后的偏移，失败返回 -1。
+fn eat_kw(s: string, pos: i64, kw: string) -> i64 {
+    let p = skip_ws(s, pos)
+    if p + kw.len() > s.len() {
+        return -1
+    }
+    if s.slice(p, p + kw.len()) != kw {
+        return -1
+    }
+    let after = ch(s, p + kw.len())
+    if after != "" && (is_alpha(after) || is_digit(after)) {
+        return -1
+    }
+    return p + kw.len()
+}
+
+fn parse_ident(s: string, pos: i64) -> R {
+    let p = skip_ws(s, pos)
+    if !is_alpha(ch(s, p)) {
+        return R { code: "", pos: p }
+    }
+    var q = p + 1
+    while q < s.len() && (is_alpha(ch(s, q)) || is_digit(ch(s, q))) {
+        q += 1
+    }
+    return R { code: s.slice(p, q), pos: q }
+}
+
+fn parse_primary(s: string, pos: i64) -> R {
+    let p = skip_ws(s, pos)
     let c = ch(s, p)
     if c == "(" {
         let inner = parse_expr(s, p + 1)
-        let q = skip_ws(s, inner.pos)
-        return R { code: "(" + inner.code + ")", pos: q + 1 }
-    }
-    let start = p
-    if is_alpha(ch(s, p)) {
-        while p < s.len() && (is_alpha(ch(s, p)) || is_digit(ch(s, p))) {
-            p += 1
+        var q = skip_ws(s, inner.pos)
+        if ch(s, q) == ")" {
+            q += 1
         }
-        return R { code: s.slice(start, p), pos: p }
+        return R { code: "(" + inner.code + ")", pos: q }
     }
-    while p < s.len() && is_digit(ch(s, p)) {
-        p += 1
+    if c == "\"" {
+        var q = p + 1
+        while q < s.len() {
+            let cc = ch(s, q)
+            if cc == "\\" {
+                q += 2
+                continue
+            }
+            if cc == "\"" {
+                q += 1
+                break
+            }
+            q += 1
+        }
+        return R { code: s.slice(p, q), pos: q }
     }
-    if p == start {
-        return R { code: "0", pos: p }
+    if is_alpha(c) {
+        let id = parse_ident(s, p)
+        let q = skip_ws(s, id.pos)
+        if ch(s, q) == "(" {
+            var args = ""
+            var apos = q + 1
+            apos = skip_ws(s, apos)
+            if ch(s, apos) == ")" {
+                return R { code: id.code + "()", pos: apos + 1 }
+            }
+            var count = 0
+            while true {
+                let a = parse_expr(s, apos)
+                if count > 0 {
+                    args = args + ", "
+                }
+                args = args + a.code
+                count += 1
+                let sep = skip_ws(s, a.pos)
+                if ch(s, sep) == "," {
+                    apos = sep + 1
+                    continue
+                }
+                if ch(s, sep) == ")" {
+                    apos = sep + 1
+                    break
+                }
+                apos = sep
+                break
+            }
+            return R { code: id.code + "(" + args + ")", pos: apos }
+        }
+        return R { code: id.code, pos: id.pos }
     }
-    return R { code: s.slice(start, p), pos: p }
+    if is_digit(c) {
+        var q = p
+        while q < s.len() && is_digit(ch(s, q)) {
+            q += 1
+        }
+        return R { code: s.slice(p, q), pos: q }
+    }
+    return R { code: "0", pos: p }
 }
 
-fn parse_term(s: string, pos: i64) -> R {
-    var r = parse_factor(s, pos)
-    var code = r.code
-    var p = r.pos
+fn parse_unary(s: string, pos: i64) -> R {
+    let p = skip_ws(s, pos)
+    let c = ch(s, p)
+    if c == "-" || c == "!" || c == "+" {
+        let inner = parse_unary(s, p + 1)
+        return R { code: "(" + c + inner.code + ")", pos: inner.pos }
+    }
+    return parse_primary(s, p)
+}
+
+fn parse_mul(s: string, pos: i64) -> R {
+    var r = parse_unary(s, pos)
     while true {
-        p = skip_ws(s, p)
+        let p = skip_ws(s, r.pos)
         let c = ch(s, p)
-        if c != "*" && c != "/" {
+        if c != "*" && c != "/" && c != "%" {
             break
         }
-        let rhs = parse_factor(s, p + 1)
-        code = "(" + code + " " + c + " " + rhs.code + ")"
-        p = rhs.pos
+        let rhs = parse_unary(s, p + 1)
+        r = R { code: "(" + r.code + " " + c + " " + rhs.code + ")", pos: rhs.pos }
     }
-    return R { code: code, pos: p }
+    return r
 }
 
-fn parse_expr(s: string, pos: i64) -> R {
-    var r = parse_term(s, pos)
-    var code = r.code
-    var p = r.pos
+fn parse_add(s: string, pos: i64) -> R {
+    var r = parse_mul(s, pos)
     while true {
-        p = skip_ws(s, p)
+        let p = skip_ws(s, r.pos)
         let c = ch(s, p)
         if c != "+" && c != "-" {
             break
         }
-        let rhs = parse_term(s, p + 1)
-        code = "(" + code + " " + c + " " + rhs.code + ")"
-        p = rhs.pos
+        let rhs = parse_mul(s, p + 1)
+        r = R { code: "(" + r.code + " " + c + " " + rhs.code + ")", pos: rhs.pos }
     }
-    return R { code: code, pos: p }
+    return r
 }
 
-fn compile_let(t: string) -> string {
-    let rest = t.slice(4, t.len()).trim()
-    let eq = rest.find("=")
-    if eq.is_none() {
-        return "// error: bad let"
+fn parse_rel(s: string, pos: i64) -> R {
+    var r = parse_add(s, pos)
+    while true {
+        let p = skip_ws(s, r.pos)
+        let c = ch(s, p)
+        var op = ""
+        var step = 0
+        if (c == "<" || c == ">") && ch(s, p + 1) == "=" {
+            op = c + "="
+            step = 2
+        } else if c == "<" || c == ">" {
+            op = c
+            step = 1
+        }
+        if step == 0 {
+            break
+        }
+        // 避免把 `a..b` 中的第一个点误当运算符（这里只认 < >，不会冲突）。
+        let rhs = parse_add(s, p + step)
+        r = R { code: "(" + r.code + " " + op + " " + rhs.code + ")", pos: rhs.pos }
     }
-    let pos = eq.unwrap()
-    let name = rest.slice(0, pos).trim()
-    let ex = rest.slice(pos + 1, rest.len()).trim()
-    let pe = parse_expr(ex, 0)
-    if skip_ws(ex, pe.pos) != ex.len() {
-        return "// error: trailing input in `" + ex + "`"
-    }
-    return "int64_t " + name + " = " + pe.code + ";"
+    return r
 }
 
-fn compile_print(t: string) -> string {
-    let ex = t.slice(6, t.len()).trim()
-    let pe = parse_expr(ex, 0)
-    if skip_ws(ex, pe.pos) != ex.len() {
-        return "// error: trailing input in `" + ex + "`"
+fn parse_eq(s: string, pos: i64) -> R {
+    var r = parse_rel(s, pos)
+    while true {
+        let p = skip_ws(s, r.pos)
+        let c = ch(s, p)
+        if c == "=" && ch(s, p + 1) == "=" {
+            let rhs = parse_rel(s, p + 2)
+            r = R { code: "(" + r.code + " == " + rhs.code + ")", pos: rhs.pos }
+            continue
+        }
+        if c == "!" && ch(s, p + 1) == "=" {
+            let rhs = parse_rel(s, p + 2)
+            r = R { code: "(" + r.code + " != " + rhs.code + ")", pos: rhs.pos }
+            continue
+        }
+        break
     }
-    return "printf(\"%lld\\n\", (long long)(" + pe.code + "));"
+    return r
+}
+
+fn parse_and(s: string, pos: i64) -> R {
+    var r = parse_eq(s, pos)
+    while true {
+        let p = skip_ws(s, r.pos)
+        if ch(s, p) == "&" && ch(s, p + 1) == "&" {
+            let rhs = parse_eq(s, p + 2)
+            r = R { code: "(" + r.code + " && " + rhs.code + ")", pos: rhs.pos }
+            continue
+        }
+        break
+    }
+    return r
+}
+
+fn parse_expr(s: string, pos: i64) -> R {
+    var r = parse_and(s, pos)
+    while true {
+        let p = skip_ws(s, r.pos)
+        if ch(s, p) == "|" && ch(s, p + 1) == "|" {
+            let rhs = parse_and(s, p + 2)
+            r = R { code: "(" + r.code + " || " + rhs.code + ")", pos: rhs.pos }
+            continue
+        }
+        break
+    }
+    return r
+}
+
+fn parse_block(s: string, pos: i64, indent: i64) -> R {
+    let p = skip_ws(s, pos)
+    if ch(s, p) != "{{" {
+        return R { code: "{{\n" + pad(indent) + "}", pos: p }
+    }
+    var q = p + 1
+    var body = ""
+    while true {
+        q = skip_ws(s, q)
+        if q >= s.len() {
+            break
+        }
+        if ch(s, q) == "}" {
+            q += 1
+            break
+        }
+        let st = parse_stmt(s, q, indent + 1)
+        if st.pos <= q {
+            println("// error: cannot parse statement at offset {q}")
+            q += 1
+            continue
+        }
+        body = body + st.code + "\n"
+        q = st.pos
+    }
+    return R { code: "{{\n" + body + pad(indent) + "}", pos: q }
+}
+
+fn parse_if(s: string, pos: i64, indent: i64) -> R {
+    let p = eat_kw(s, pos, "if")
+    let cond = parse_expr(s, p)
+    let q = skip_ws(s, cond.pos)
+    let then_b = parse_block(s, q, indent)
+    var code = pad(indent) + "if (" + cond.code + ") " + then_b.code
+    var r = then_b.pos
+    let pe = eat_kw(s, r, "else")
+    if pe >= 0 {
+        let nxt = skip_ws(s, pe)
+        if eat_kw(s, nxt, "if") >= 0 {
+            let sub = parse_if(s, nxt, indent + 1)
+            code = code + " else {{\n" + sub.code + "\n" + pad(indent) + "}"
+            r = sub.pos
+        } else {
+            let eb = parse_block(s, nxt, indent)
+            code = code + " else " + eb.code
+            r = eb.pos
+        }
+    }
+    return R { code: code, pos: r }
+}
+
+fn parse_while(s: string, pos: i64, indent: i64) -> R {
+    let p = eat_kw(s, pos, "while")
+    let cond = parse_expr(s, p)
+    let q = skip_ws(s, cond.pos)
+    let blk = parse_block(s, q, indent)
+    return R { code: pad(indent) + "while (" + cond.code + ") " + blk.code, pos: blk.pos }
+}
+
+fn parse_loop(s: string, pos: i64, indent: i64) -> R {
+    let p = eat_kw(s, pos, "loop")
+    let blk = parse_block(s, p, indent)
+    return R { code: pad(indent) + "for (;;) " + blk.code, pos: blk.pos }
+}
+
+fn parse_for(s: string, pos: i64, indent: i64) -> R {
+    let p = eat_kw(s, pos, "for")
+    let id = parse_ident(s, p)
+    let pin = eat_kw(s, id.pos, "in")
+    let start = parse_expr(s, pin)
+    var q = skip_ws(s, start.pos)
+    var cmp = "<"
+    if ch(s, q) == "." && ch(s, q + 1) == "." {
+        q += 2
+        if ch(s, q) == "=" {
+            cmp = "<="
+            q += 1
+        }
+    }
+    let end = parse_expr(s, q)
+    let bq = skip_ws(s, end.pos)
+    let blk = parse_block(s, bq, indent)
+    let head = pad(indent) + "for (int64_t " + id.code + " = " + start.code + "; "
+        + id.code + " " + cmp + " " + end.code + "; " + id.code + "++) "
+    return R { code: head + blk.code, pos: blk.pos }
+}
+
+fn parse_binding(s: string, pos: i64, indent: i64, is_let: bool) -> R {
+    var p = 0
+    if is_let {
+        p = eat_kw(s, pos, "let")
+    } else {
+        p = eat_kw(s, pos, "var")
+    }
+    let id = parse_ident(s, p)
+    var q = skip_ws(s, id.pos)
+    var ty = "int64_t"
+    if ch(s, q) == ":" {
+        let t = parse_ident(s, q + 1)
+        if t.code == "string" || t.code == "String" {
+            ty = "const char*"
+        }
+        q = skip_ws(s, t.pos)
+    }
+    var init = "0"
+    if ch(s, q) == "=" && ch(s, q + 1) != "=" {
+        let e = parse_expr(s, q + 1)
+        init = e.code
+        q = e.pos
+        if ty == "int64_t" && init.starts_with("\"") {
+            ty = "const char*"
+        }
+    } else if ty == "const char*" {
+        init = "\"\""
+    }
+    let line = pad(indent) + ty + " " + id.code + " = " + init + ";"
+    return R { code: line, pos: q }
+}
+
+fn parse_return(s: string, pos: i64, indent: i64) -> R {
+    let p = eat_kw(s, pos, "return")
+    let q = skip_ws(s, p)
+    if q >= s.len() || ch(s, q) == "}" {
+        return R { code: pad(indent) + "return;", pos: q }
+    }
+    let e = parse_expr(s, q)
+    return R { code: pad(indent) + "return " + e.code + ";", pos: e.pos }
+}
+
+fn parse_print(s: string, pos: i64, indent: i64) -> R {
+    let p = eat_kw(s, pos, "print")
+    let e = parse_expr(s, p)
+    var line = ""
+    if e.code.starts_with("\"") {
+        line = pad(indent) + "printf(\"%s\\n\", " + e.code + ");"
+    } else {
+        line = pad(indent) + "printf(\"%lld\\n\", (long long)(" + e.code + "));"
+    }
+    return R { code: line, pos: e.pos }
+}
+
+fn parse_stmt(s: string, pos: i64, indent: i64) -> R {
+    let p = skip_ws(s, pos)
+    if p >= s.len() {
+        return R { code: "", pos: p }
+    }
+    if eat_kw(s, p, "let") >= 0 {
+        return parse_binding(s, p, indent, true)
+    }
+    if eat_kw(s, p, "var") >= 0 {
+        return parse_binding(s, p, indent, false)
+    }
+    if eat_kw(s, p, "if") >= 0 {
+        return parse_if(s, p, indent)
+    }
+    if eat_kw(s, p, "while") >= 0 {
+        return parse_while(s, p, indent)
+    }
+    if eat_kw(s, p, "for") >= 0 {
+        return parse_for(s, p, indent)
+    }
+    if eat_kw(s, p, "loop") >= 0 {
+        return parse_loop(s, p, indent)
+    }
+    if eat_kw(s, p, "return") >= 0 {
+        return parse_return(s, p, indent)
+    }
+    if eat_kw(s, p, "break") >= 0 {
+        let e = eat_kw(s, p, "break")
+        return R { code: pad(indent) + "break;", pos: e }
+    }
+    if eat_kw(s, p, "continue") >= 0 {
+        let e = eat_kw(s, p, "continue")
+        return R { code: pad(indent) + "continue;", pos: e }
+    }
+    if eat_kw(s, p, "print") >= 0 {
+        return parse_print(s, p, indent)
+    }
+    // println(expr)：等价于 print expr。
+    let kwp = eat_kw(s, p, "println")
+    if kwp >= 0 {
+        let q = skip_ws(s, kwp)
+        if ch(s, q) == "(" {
+            let e = parse_expr(s, q + 1)
+            let r = skip_ws(s, e.pos)
+            var endp = r
+            if ch(s, r) == ")" {
+                endp = r + 1
+            }
+            let body = pad(indent) + "printf(\"%lld\\n\", (long long)(" + e.code + "));"
+            return R { code: body, pos: endp }
+        }
+    }
+    // 赋值 / 复合赋值
+    let id = parse_ident(s, p)
+    let q = skip_ws(s, id.pos)
+    var op = ""
+    var rhs_at = q
+    let c = ch(s, q)
+    if c == "=" && ch(s, q + 1) != "=" {
+        op = "="
+        rhs_at = q + 1
+    } else if (c == "+" || c == "-" || c == "*" || c == "/" || c == "%") && ch(s, q + 1) == "=" {
+        op = c + "="
+        rhs_at = q + 2
+    }
+    if op != "" {
+        let val = parse_expr(s, rhs_at)
+        let line = pad(indent) + id.code + " " + op + " " + val.code + ";"
+        return R { code: line, pos: val.pos }
+    }
+    // 表达式语句（如函数调用）
+    let e = parse_expr(s, p)
+    if e.pos <= p {
+        return R { code: pad(indent) + "// unsupported", pos: p + 1 }
+    }
+    return R { code: pad(indent) + e.code + ";", pos: e.pos }
+}
+
+fn parse_fn(s: string, pos: i64) -> F {
+    let p = eat_kw(s, pos, "fn")
+    let id = parse_ident(s, p)
+    var q = skip_ws(s, id.pos)
+    if ch(s, q) != "(" {
+        return F { proto: "", def: "", pos: q }
+    }
+    q += 1
+    var params = ""
+    var count = 0
+    q = skip_ws(s, q)
+    if ch(s, q) != ")" {
+        while true {
+            let pn = parse_ident(s, q)
+            let c = skip_ws(s, pn.pos)
+            var pty = "int64_t"
+            var after = c
+            if ch(s, c) == ":" {
+                let t = parse_ident(s, c + 1)
+                if t.code == "string" || t.code == "String" {
+                    pty = "const char*"
+                }
+                after = skip_ws(s, t.pos)
+            }
+            if count > 0 {
+                params = params + ", "
+            }
+            params = params + pty + " " + pn.code
+            count += 1
+            let sep = skip_ws(s, after)
+            if ch(s, sep) == "," {
+                q = sep + 1
+                continue
+            }
+            if ch(s, sep) == ")" {
+                q = sep + 1
+                break
+            }
+            q = sep
+            break
+        }
+    } else {
+        q += 1
+    }
+    var ret = "void"
+    let arrow = skip_ws(s, q)
+    if ch(s, arrow) == "-" && ch(s, arrow + 1) == ">" {
+        let rt = parse_ident(s, arrow + 2)
+        if rt.code != "" && rt.code != "void" {
+            if rt.code == "string" || rt.code == "String" {
+                ret = "const char*"
+            } else {
+                ret = "int64_t"
+            }
+        }
+        q = rt.pos
+    }
+    let blk = parse_block(s, q, 0)
+    var pstr = params
+    if pstr.len() == 0 {
+        pstr = "void"
+    }
+    if id.code == "main" {
+        let def = "int main(void) " + blk.code + "\n"
+        return F { proto: "", def: def, pos: blk.pos }
+    }
+    let proto = "static " + ret + " " + id.code + "(" + pstr + ");"
+    let def = "static " + ret + " " + id.code + "(" + pstr + ") " + blk.code + "\n"
+    return F { proto: proto, def: def, pos: blk.pos }
+}
+
+fn compile_expr_mode(input: string) -> bool {
+    let r = parse_expr(input, 0)
+    if skip_ws(input, r.pos) != input.len() {
+        println("error: trailing input")
+        return false
+    }
+    println("#include <stdio.h>")
+    println("#include <stdint.h>")
+    println("int main(void) {{")
+    println("    printf(\"%lld\\n\", (long long)({r.code}));")
+    println("    return 0;")
+    println("}")
+    return true
 }
 
 fn main() {
-    // 默认内嵌程序；若命令行给了文件（`linx run tiny_compiler.linx -- prog.txt`）则读取该文件。
+    // 默认内嵌程序；若命令行给了文件（`linx run tiny_compiler.linx -- prog.linx`）则读取该文件。
     var src = "let a = 2\nlet b = 3\nprint a + b * 2"
     let argv = args()
     if argv.len() > 0 {
@@ -133,38 +585,76 @@ fn main() {
         }
     }
     let input = src.trim()
-    if input.find("\n").is_none() && input.slice(0, 4) != "let " && input.slice(0, 6) != "print " {
-        // 单表达式模式：输出只含 printf 的 C main
-        let r = parse_expr(input, 0)
-        if skip_ws(input, r.pos) != input.len() {
-            println("error: trailing input")
-            return
-        }
-        println("#include <stdio.h>")
-        println("int main(void) {{")
-        println("    printf(\"%lld\\n\", (long long)({r.code}));")
-        println("    return 0;")
-        println("}}")
+    var program = input.find("\n").is_some()
+    if input.starts_with("let ") || input.starts_with("var ") || input.starts_with("print ")
+        || input.starts_with("println(") || input.starts_with("if ") || input.starts_with("while ")
+        || input.starts_with("for ") || input.starts_with("loop") || input.starts_with("return")
+        || input.starts_with("fn ") || input.starts_with("break") || input.starts_with("continue")
+    {
+        program = true
+    }
+    if !program {
+        compile_expr_mode(input)
         return
     }
-    // 语句模式：每行 `let NAME = EXPR` 或 `print EXPR` → C 语句
-    var body = ""
-    for line in input.lines() {
-        let t = line.trim()
-        if t.len() == 0 {
+    var protos = ""
+    var defs = ""
+    var main_body = ""
+    var has_main = false
+    var q = 0
+    var guard = 0
+    while true {
+        q = skip_ws(input, q)
+        if q >= input.len() {
+            break
+        }
+        guard += 1
+        if guard > 100000 {
+            println("// error: parser guard limit")
+            break
+        }
+        if eat_kw(input, q, "fn") >= 0 {
+            let f = parse_fn(input, q)
+            if f.def.len() == 0 {
+                println("error: bad function definition")
+                return
+            }
+            if f.proto.len() > 0 {
+                protos = protos + f.proto + "\n"
+            } else {
+                has_main = true
+            }
+            defs = defs + f.def + "\n"
+            q = f.pos
             continue
         }
-        if t.len() >= 4 && t.slice(0, 4) == "let " {
-            body = body + "    " + compile_let(t) + "\n"
-        } else if t.len() >= 6 && t.slice(0, 6) == "print " {
-            body = body + "    " + compile_print(t) + "\n"
-        } else {
-            body = body + "    // unsupported line: " + t + "\n"
+        let st = parse_stmt(input, q, 1)
+        if st.pos <= q {
+            println("error: cannot parse at offset {q}")
+            return
         }
+        main_body = main_body + st.code + "\n"
+        q = st.pos
     }
     println("#include <stdio.h>")
+    println("#include <stdint.h>")
+    println("")
+    if protos.len() > 0 {
+        print(protos)
+        println("")
+    }
+    if defs.len() > 0 {
+        print(defs)
+        println("")
+    }
+    if has_main {
+        if main_body.len() > 0 {
+            println("// error: top-level statements mixed with fn main")
+        }
+        return
+    }
     println("int main(void) {{")
-    print(body)
+    print(main_body)
     println("    return 0;")
-    println("}}")
+    println("}")
 }

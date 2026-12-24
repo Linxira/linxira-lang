@@ -47,6 +47,15 @@ impl Env {
         }
     }
 
+    /// 遍历当前环境链中所有绑定值（供 GC 标记根集合使用）。
+    pub fn for_each_value(&self, f: &mut dyn FnMut(&Value)) {
+        for scope in &self.scopes {
+            for b in scope.borrow().values() {
+                f(&b.value);
+            }
+        }
+    }
+
     pub fn get(&self, name: &str) -> Option<Value> {
         for scope in self.scopes.iter().rev() {
             if let Some(b) = scope.borrow().get(name) {

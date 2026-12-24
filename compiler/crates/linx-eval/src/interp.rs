@@ -3,21 +3,26 @@
 //! 目标：让 `.linx` 的 Go 态样例先跑起来（变量/控制流/函数/结构体/枚举/
 //! 匹配/闭包/字符串插值/Result+?/简单并发原语），验证语法与诊断体验。
 //!
-//! 原型边界（后续迭代替换）：
-//! - 不实现 GC / 所有权检查：共享用 `Rc<RefCell<...>>`；
-//! - `spawn` 同步执行，`Chan` 为无界队列；
+//! 运行时内存模型（M1）：
+//! - 聚合对象放在托管堆 [`crate::heap::Heap`] 中，由 `ObjId` 引用；
+//! - GC 是**可插拔策略**：缺省 `mark-sweep`（非移动，`ObjId` 稳定），可切 `off` 对照；
+//! - 根集合 = 活跃环境栈 `env_stack` + 求值临时值 `temps`；所有分配点通过
+//!   `alloc_obj` 把正在构造的值临时入根；
+//! - 尚未实现：`.lin` 借用检查/区域纪律、GC 暂停时间约束、并发调度器。
+//!
+//! 原型边界：
+//! - `spawn` 同步执行，`Chan` 无界队列；
 //! - `unsafe` 契约、规格子句、`proved` 层在运行时忽略。
 
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 
 use linx_syntax::ast::*;
 use linx_syntax::parse;
 
 use crate::env::Env;
+use crate::heap::{empty_chan, GcPolicy, Heap, MarkSweep, NoGc, Obj, ObjId, Roots};
 use crate::value::*;
 
 pub enum Signal {
@@ -39,9 +44,27 @@ struct MethodEntry {
     f: FnItem,
 }
 
+/// GC 运行统计（供 CLI `--gc-stats` 与调试器 `gc-stats` 使用）。
+#[derive(Debug, Clone, Default)]
+pub struct GcCounters {
+    pub policy: String,
+    /// 已执行的回收轮数。
+    pub collections: u64,
+    /// 累计回收的对象数。
+    pub collected: u64,
+    /// 当前存活对象数。
+    pub live_objects: usize,
+    /// 当前存活字节估算。
+    pub bytes_live: usize,
+    /// 累计分配对象数。
+    pub total_allocs: u64,
+}
+
+#[derive(Debug)]
 pub struct RunOutcome {
     pub stdout: String,
     pub stderr: String,
+    pub gc: GcCounters,
 }
 
 pub struct Interp {
@@ -53,6 +76,15 @@ pub struct Interp {
     module_paths: HashMap<PathBuf, String>,
     stdout: String,
     stderr: String,
+    // ---- 运行时与 GC ----
+    heap: Heap,
+    gc: Box<dyn GcPolicy>,
+    /// 活跃环境栈：每进入一个块/闭包/模式分支就压入，GC 沿它标记根。
+    env_stack: Vec<Env>,
+    /// 求值临时值：跨子表达式求值期间需要保活的值。
+    temps: Vec<Value>,
+    collections: u64,
+    collected_total: u64,
 }
 
 impl Default for Interp {
@@ -63,7 +95,17 @@ impl Default for Interp {
 
 impl Interp {
     pub fn new() -> Self {
-        Self {
+        Self::with_gc("mark-sweep").expect("缺省 GC 策略 mark-sweep 必须存在")
+    }
+
+    /// 按策略名构造解释器：`mark-sweep`（缺省）或 `off`（关闭回收，对照用）。
+    pub fn with_gc(gc: &str) -> Result<Self, String> {
+        let policy: Box<dyn GcPolicy> = match gc {
+            "mark-sweep" => Box::new(MarkSweep),
+            "off" => Box::new(NoGc),
+            other => return Err(format!("未知 GC 策略 `{other}`（支持 mark-sweep / off）")),
+        };
+        Ok(Self {
             fns: HashMap::new(),
             methods: HashMap::new(),
             consts: HashMap::new(),
@@ -72,20 +114,149 @@ impl Interp {
             module_paths: HashMap::new(),
             stdout: String::new(),
             stderr: String::new(),
+            heap: Heap::new(),
+            gc: policy,
+            env_stack: Vec::new(),
+            temps: Vec::new(),
+            collections: 0,
+            collected_total: 0,
+        })
+    }
+
+    pub fn gc_counters(&self) -> GcCounters {
+        GcCounters {
+            policy: self.gc.name().to_string(),
+            collections: self.collections,
+            collected: self.collected_total,
+            live_objects: self.heap.live,
+            bytes_live: self.heap.bytes_live,
+            total_allocs: self.heap.total_allocs,
         }
     }
 
     pub fn run_file(path: &Path) -> Result<RunOutcome, String> {
+        Self::run_file_with(path, "mark-sweep")
+    }
+
+    pub fn run_file_with(path: &Path, gc: &str) -> Result<RunOutcome, String> {
         let canon =
             fs::canonicalize(path).map_err(|e| format!("无法读取 {}: {e}", path.display()))?;
-        let mut interp = Interp::new();
+        let mut interp = Interp::with_gc(gc)?;
         let main_module = interp.load_file(&canon)?;
         interp.run_main(&main_module)?;
+        let gc_stats = interp.gc_counters();
         Ok(RunOutcome {
             stdout: interp.stdout,
             stderr: interp.stderr,
+            gc: gc_stats,
         })
     }
+
+    // ----------------------------- 堆与 GC 辅助 -----------------------------
+
+    fn maybe_collect(&mut self) {
+        if !self.gc.due(&self.heap) {
+            return;
+        }
+        self.collect_now();
+    }
+
+    /// 主动执行一次回收（调试器命令 / 观察用）。
+    pub fn collect_now(&mut self) {
+        let roots = Roots {
+            envs: &self.env_stack,
+            values: &self.temps,
+        };
+        let stats = self.gc.collect(&mut self.heap, &roots);
+        self.collections += 1;
+        self.collected_total += stats.collected as u64;
+    }
+
+    /// 分配堆对象：先把正在构造的关联值入根，必要时回收，再分配。
+    fn alloc_obj(&mut self, obj: Obj, extra_roots: &[Value]) -> ObjId {
+        let base = self.temps.len();
+        for v in extra_roots {
+            self.temps.push(v.clone());
+        }
+        self.maybe_collect();
+        let id = self.heap.alloc(obj);
+        self.temps.truncate(base);
+        id
+    }
+
+    fn alloc_payload(&mut self, p: Payload) -> ObjId {
+        let roots: Vec<Value> = match &p {
+            Payload::Unit => Vec::new(),
+            Payload::Tuple(items) => items.clone(),
+            Payload::Struct(fs) => fs.iter().map(|(_, v)| v.clone()).collect(),
+        };
+        self.alloc_obj(Obj::Payload(p), &roots)
+    }
+
+    fn mk_array(&mut self, items: Vec<Value>) -> Value {
+        let roots = items.clone();
+        let id = self.alloc_obj(Obj::Array(items), &roots);
+        Value::Array(id)
+    }
+
+    fn mk_vec(&mut self, items: Vec<Value>) -> Value {
+        let roots = items.clone();
+        let id = self.alloc_obj(Obj::Array(items), &roots);
+        Value::Vec(id)
+    }
+
+    fn mk_struct(&mut self, name: &str, fields: Vec<(String, Value)>) -> Value {
+        let roots: Vec<Value> = fields.iter().map(|(_, v)| v.clone()).collect();
+        let id = self.alloc_obj(Obj::Fields(fields), &roots);
+        Value::Struct {
+            name: name.to_string(),
+            fields: id,
+        }
+    }
+
+    fn mk_enum(&mut self, name: &str, variant: &str, payload: Payload) -> Value {
+        let pid = self.alloc_payload(payload);
+        Value::Enum {
+            name: name.to_string(),
+            variant: variant.to_string(),
+            payload: pid,
+        }
+    }
+
+    fn mk_unit_enum(&mut self, name: &str, variant: &str) -> Value {
+        self.mk_enum(name, variant, Payload::Unit)
+    }
+
+    fn mk_some(&mut self, v: Value) -> Value {
+        self.mk_enum("Option", "Some", Payload::Tuple(vec![v]))
+    }
+
+    fn mk_none(&mut self) -> Value {
+        self.mk_unit_enum("Option", "None")
+    }
+
+    fn mk_ok(&mut self, v: Value) -> Value {
+        self.mk_enum("Result", "Ok", Payload::Tuple(vec![v]))
+    }
+
+    fn mk_err(&mut self, v: Value) -> Value {
+        self.mk_enum("Result", "Err", Payload::Tuple(vec![v]))
+    }
+
+    fn mk_chan(&mut self, cap: usize) -> Value {
+        let id = self.alloc_obj(Obj::Chan(empty_chan(cap)), &[]);
+        Value::Chan(id)
+    }
+
+    fn mk_closure(&mut self, params: Vec<(String, Option<Type>)>, body: Expr, env: Env) -> Value {
+        // 捕获环境在分配期间必须是根（一般已在 env_stack 上，这里再压一次兜底）。
+        self.env_stack.push(env.clone());
+        let id = self.alloc_obj(Obj::Closure(ClosureObj { params, body, env }), &[]);
+        self.env_stack.pop();
+        Value::Closure(id)
+    }
+
+    // ----------------------------- 模块加载 -----------------------------
 
     fn load_file(&mut self, path: &Path) -> Result<String, String> {
         if let Some(name) = self.module_paths.get(path) {
@@ -264,11 +435,18 @@ impl Interp {
 
     fn eval_block(&mut self, block: &Block, parent: &Env) -> EvalResult<Value> {
         let env = parent.child();
+        self.env_stack.push(env.clone());
+        let result = self.eval_block_inner(block, &env);
+        self.env_stack.pop();
+        result
+    }
+
+    fn eval_block_inner(&mut self, block: &Block, env: &Env) -> EvalResult<Value> {
         for stmt in &block.stmts {
-            self.eval_stmt(stmt, &env)?;
+            self.eval_stmt(stmt, env)?;
         }
         if let Some(tail) = &block.tail {
-            self.eval_expr(tail, &env)
+            self.eval_expr(tail, env)
         } else {
             Ok(Value::Unit)
         }
@@ -288,8 +466,13 @@ impl Interp {
                 self.bind_pattern_into(env, pat, v, true)
             }
             Stmt::Assign { target, op, value } => {
+                let base = self.temps.len();
                 let rhs = self.eval_expr(value, env)?;
-                self.assign_place(target, op, rhs, env)
+                // 赋值目标里可能含调用（如 `a[f()] = x`），右侧值在求目标期间必须保活。
+                self.temps.push(rhs.clone());
+                let r = self.assign_place(target, op, rhs, env);
+                self.temps.truncate(base);
+                r
             }
             Stmt::While { cond, body, .. } => {
                 loop {
@@ -307,19 +490,30 @@ impl Interp {
                 Ok(())
             }
             Stmt::ForIn { pat, iter, body } => {
+                let base = self.temps.len();
                 let iterable = self.eval_expr(iter, env)?;
                 let items = self.iter_values(iterable)?;
-                for item in items {
+                // 整个迭代序列在循环期间都必须保活（循环体可能触发 GC）。
+                self.temps.extend(items.iter().cloned());
+                let mut result: EvalResult<()> = Ok(());
+                for item in &items {
                     let loop_env = env.child();
-                    self.bind_pattern_into(&loop_env, pat, item, true)?;
+                    if let Err(e) = self.bind_pattern_into(&loop_env, pat, item.clone(), true) {
+                        result = Err(e);
+                        break;
+                    }
                     match self.eval_block(body, &loop_env) {
                         Ok(_) => {}
                         Err(Signal::Break) => break,
                         Err(Signal::Continue) => continue,
-                        Err(other) => return Err(other),
+                        Err(other) => {
+                            result = Err(other);
+                            break;
+                        }
                     }
                 }
-                Ok(())
+                self.temps.truncate(base);
+                result
             }
             Stmt::ForC {
                 init_name,
@@ -333,29 +527,34 @@ impl Interp {
                 let loop_env = env.child();
                 let init_val = self.eval_expr(init, env)?;
                 loop_env.define(init_name, init_val, true);
-                loop {
-                    let c = self.eval_expr(cond, &loop_env)?;
-                    if !as_bool(&c).map_err(Signal::Error)? {
-                        break;
+                self.env_stack.push(loop_env.clone());
+                let result = (|| -> EvalResult<()> {
+                    loop {
+                        let c = self.eval_expr(cond, &loop_env)?;
+                        if !as_bool(&c).map_err(Signal::Error)? {
+                            break;
+                        }
+                        match self.eval_block(body, &loop_env) {
+                            Ok(_) => {}
+                            Err(Signal::Break) => break,
+                            Err(Signal::Continue) => {}
+                            Err(other) => return Err(other),
+                        }
+                        let cur = loop_env.get(step_name).ok_or_else(|| {
+                            Signal::Error(format!("未定义的循环变量 `{step_name}`"))
+                        })?;
+                        let rhs = self.eval_expr(step, &loop_env)?;
+                        let new = if step_op == "=" {
+                            rhs
+                        } else {
+                            self.apply_binary_op(&step_op[..step_op.len() - 1], cur, rhs)?
+                        };
+                        loop_env.assign(step_name, new).map_err(Signal::Error)?;
                     }
-                    match self.eval_block(body, &loop_env) {
-                        Ok(_) => {}
-                        Err(Signal::Break) => break,
-                        Err(Signal::Continue) => {}
-                        Err(other) => return Err(other),
-                    }
-                    let cur = loop_env
-                        .get(step_name)
-                        .ok_or_else(|| Signal::Error(format!("未定义的循环变量 `{step_name}`")))?;
-                    let rhs = self.eval_expr(step, &loop_env)?;
-                    let new = if step_op == "=" {
-                        rhs
-                    } else {
-                        self.apply_binary_op(&step_op[..step_op.len() - 1], cur, rhs)?
-                    };
-                    loop_env.assign(step_name, new).map_err(Signal::Error)?;
-                }
-                Ok(())
+                    Ok(())
+                })();
+                self.env_stack.pop();
+                result
             }
             Stmt::Expr(e) => {
                 self.eval_expr(e, env)?;
@@ -366,7 +565,7 @@ impl Interp {
 
     fn iter_values(&mut self, v: Value) -> EvalResult<Vec<Value>> {
         match v {
-            Value::Array(items) | Value::Vec(items) => Ok(items.borrow().clone()),
+            Value::Array(id) | Value::Vec(id) => Ok(self.heap.seq_items(id).clone()),
             Value::Range {
                 start,
                 end,
@@ -384,8 +583,8 @@ impl Interp {
                 }
                 Ok(out)
             }
-            Value::Chan(ch) => {
-                let mut st = ch.state.borrow_mut();
+            Value::Chan(id) => {
+                let st = self.heap.chan_mut(id);
                 let mut out = Vec::new();
                 while let Some(item) = st.queue.pop_front() {
                     out.push(item);
@@ -452,18 +651,24 @@ impl Interp {
                     let r = self.eval_expr(rhs, env)?;
                     return Ok(Value::Bool(as_bool(&r).map_err(Signal::Error)?));
                 }
+                let base = self.temps.len();
                 let l = self.eval_expr(lhs, env)?;
+                // 求右侧前先保活左侧值。
+                self.temps.push(l.clone());
                 let r = self.eval_expr(rhs, env)?;
-                if op == ".." || op == "..=" {
+                let out = if op == ".." || op == "..=" {
                     let start = as_int(&l).map_err(Signal::Error)?;
                     let end = as_int(&r).map_err(Signal::Error)?;
-                    return Ok(Value::Range {
+                    Ok(Value::Range {
                         start,
                         end,
                         inclusive: op == "..=",
-                    });
-                }
-                self.apply_binary_op(op, l, r)
+                    })
+                } else {
+                    self.apply_binary_op(op, l, r)
+                };
+                self.temps.truncate(base);
+                out
             }
             Expr::Cast { expr, ty } => {
                 let v = self.eval_expr(expr, env)?;
@@ -482,22 +687,28 @@ impl Interp {
                 Ok(v)
             }
             Expr::Call { callee, args } => {
+                let base = self.temps.len();
+                // `eval_args` 会把每个实参压入 temps，直到本次调用结束。
                 let arg_vals = self.eval_args(args, env)?;
-                match &**callee {
+                let r = match &**callee {
                     Expr::Path(path) => self.call_path(path, arg_vals, env),
-                    other => {
-                        let f = self.eval_expr(other, env)?;
-                        match f {
-                            Value::Closure(c) => self.call_closure(&c, &arg_vals),
-                            v => err(format!("不可调用的值 {}", v.type_name())),
-                        }
-                    }
-                }
+                    other => match self.eval_expr(other, env) {
+                        Ok(Value::Closure(cid)) => self.call_closure(cid, &arg_vals),
+                        Ok(v) => err(format!("不可调用的值 {}", v.type_name())),
+                        Err(e) => Err(e),
+                    },
+                };
+                self.temps.truncate(base);
+                r
             }
             Expr::MethodCall { recv, name, args } => {
+                let base = self.temps.len();
                 let recv_val = self.eval_expr(recv, env)?;
+                self.temps.push(recv_val.clone());
                 let arg_vals = self.eval_args(args, env)?;
-                self.call_method(recv_val, name, &arg_vals)
+                let r = self.call_method(recv_val, name, &arg_vals);
+                self.temps.truncate(base);
+                r
             }
             Expr::Field { recv, name } => {
                 let base = self.eval_expr(recv, env)?;
@@ -517,9 +728,13 @@ impl Interp {
                 }
             }
             Expr::Index { recv, index } => {
-                let base = self.eval_expr(recv, env)?;
+                let base = self.temps.len();
+                let base_val = self.eval_expr(recv, env)?;
+                self.temps.push(base_val.clone());
                 let idx = self.eval_expr(index, env)?;
-                self.index_value(&base, &idx)
+                let r = self.index_value(&base_val, &idx);
+                self.temps.truncate(base);
+                r
             }
             Expr::Try(inner) => {
                 let v = self.eval_expr(inner, env)?;
@@ -530,7 +745,7 @@ impl Interp {
                         payload,
                     } if name == "Result" || name == "Option" => {
                         if variant == "Ok" || variant == "Some" {
-                            if let Payload::Tuple(items) = &**payload {
+                            if let Payload::Tuple(items) = self.heap.payload(*payload) {
                                 if let Some(first) = items.first() {
                                     return Ok(first.clone());
                                 }
@@ -565,7 +780,7 @@ impl Interp {
             } => {
                 let v = self.eval_expr(value, env)?;
                 let mut binds = HashMap::new();
-                if match_pattern(pat, &v, &mut binds) {
+                if match_pattern(pat, &v, &self.heap, &mut binds) {
                     let bound = env.child();
                     for (k, val) in binds {
                         bound.define(&k, val, false);
@@ -578,46 +793,47 @@ impl Interp {
                 }
             }
             Expr::Match { scrutinee, arms } => {
+                let base = self.temps.len();
                 let v = self.eval_expr(scrutinee, env)?;
-                for arm in arms {
-                    let mut binds = HashMap::new();
-                    if !match_pattern(&arm.pat, &v, &mut binds) {
-                        continue;
-                    }
-                    let arm_env = env.child();
-                    for (k, val) in binds {
-                        arm_env.define(&k, val, false);
-                    }
-                    if let Some(g) = &arm.guard {
-                        let gv = self.eval_expr(g, &arm_env)?;
-                        if !as_bool(&gv).map_err(Signal::Error)? {
-                            continue;
-                        }
-                    }
-                    return self.eval_expr(&arm.body, &arm_env);
-                }
-                err(format!("match 没有匹配的分支（值：{}）", debug_value(&v)))
+                self.temps.push(v.clone());
+                let r = self.eval_match(&v, arms, env);
+                self.temps.truncate(base);
+                r
             }
             Expr::Array(elems) => {
+                let base = self.temps.len();
                 let mut vals = Vec::with_capacity(elems.len());
                 for e in elems {
-                    vals.push(self.eval_expr(e, env)?);
+                    let v = self.eval_expr(e, env)?;
+                    self.temps.push(v.clone());
+                    vals.push(v);
                 }
-                Ok(Value::array(vals))
+                let arr = self.mk_array(vals);
+                self.temps.truncate(base);
+                Ok(arr)
             }
             Expr::ArrayRepeat { value, len } => {
+                let base = self.temps.len();
                 let v = self.eval_expr(value, env)?;
+                self.temps.push(v.clone());
                 let n = as_int(&self.eval_expr(len, env)?).map_err(Signal::Error)?;
                 if n < 0 {
+                    self.temps.truncate(base);
                     return err("数组重复长度不能为负");
                 }
-                Ok(Value::array(vec![v; n as usize]))
+                let arr = self.mk_array(vec![v; n as usize]);
+                self.temps.truncate(base);
+                Ok(arr)
             }
             Expr::Tuple(elems) => {
+                let base = self.temps.len();
                 let mut vals = Vec::with_capacity(elems.len());
                 for e in elems {
-                    vals.push(self.eval_expr(e, env)?);
+                    let v = self.eval_expr(e, env)?;
+                    self.temps.push(v.clone());
+                    vals.push(v);
                 }
+                self.temps.truncate(base);
                 Ok(Value::Tuple(vals))
             }
             Expr::StructLit { path, fields } => self.eval_struct_lit(path, fields, env),
@@ -629,11 +845,9 @@ impl Interp {
                 Ok(Value::Unit)
             }
             Expr::Quant { kind, .. } => err(format!("`{kind}` 是规格表达式，不能直接求值")),
-            Expr::Closure { params, body } => Ok(Value::Closure(Rc::new(ClosureObj {
-                params: params.clone(),
-                body: (**body).clone(),
-                env: env.clone(),
-            }))),
+            Expr::Closure { params, body } => {
+                Ok(self.mk_closure(params.clone(), (**body).clone(), env.clone()))
+            }
             Expr::Return(v) => {
                 let val = match v {
                     Some(e) => self.eval_expr(e, env)?,
@@ -646,10 +860,46 @@ impl Interp {
         }
     }
 
+    fn eval_match(&mut self, v: &Value, arms: &[MatchArm], env: &Env) -> EvalResult<Value> {
+        for arm in arms {
+            let mut binds = HashMap::new();
+            if !match_pattern(&arm.pat, v, &self.heap, &mut binds) {
+                continue;
+            }
+            let arm_env = env.child();
+            for (k, val) in binds {
+                arm_env.define(&k, val, false);
+            }
+            self.env_stack.push(arm_env.clone());
+            let outcome = (|| -> Result<Option<Value>, Signal> {
+                if let Some(g) = &arm.guard {
+                    let gv = self.eval_expr(g, &arm_env)?;
+                    if !as_bool(&gv).map_err(Signal::Error)? {
+                        return Ok(None);
+                    }
+                }
+                self.eval_expr(&arm.body, &arm_env).map(Some)
+            })();
+            self.env_stack.pop();
+            match outcome {
+                Ok(Some(val)) => return Ok(val),
+                Ok(None) => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        err(format!(
+            "match 没有匹配的分支（值：{}）",
+            debug_value(&self.heap, v)
+        ))
+    }
+
+    /// 求值实参列表；每个实参结果都会压入 `temps`（保活到调用方截断）。
     fn eval_args(&mut self, args: &[Expr], env: &Env) -> EvalResult<Vec<Value>> {
         let mut vals = Vec::with_capacity(args.len());
         for a in args {
-            vals.push(self.eval_expr(a, env)?);
+            let v = self.eval_expr(a, env)?;
+            self.temps.push(v.clone());
+            vals.push(v);
         }
         Ok(vals)
     }
@@ -659,17 +909,13 @@ impl Interp {
             return Ok(v);
         }
         if path == "None" {
-            return Ok(Value::option_none());
+            return Ok(self.mk_none());
         }
         // 枚举单元变体，如 `Shape::Dot`
         if let Some((ename, vname)) = path.split_once("::") {
             if let Some(vars) = self.enums.get(ename) {
                 if vars.contains_key(vname) {
-                    return Ok(Value::Enum {
-                        name: ename.to_string(),
-                        variant: vname.to_string(),
-                        payload: Rc::new(Payload::Unit),
-                    });
+                    return Ok(self.mk_unit_enum(ename, vname));
                 }
             }
             if let Some(c) = self
@@ -701,19 +947,21 @@ impl Interp {
         fields: &[(String, Option<Expr>)],
         env: &Env,
     ) -> EvalResult<Value> {
-        let mut vals = Vec::with_capacity(fields.len());
-        for (name, opt) in fields {
-            let v = match opt {
-                Some(e) => self.eval_expr(e, env)?,
-                None => env
-                    .get(name)
-                    .ok_or_else(|| Signal::Error(format!("字段简写 `{name}` 未找到同名变量")))?,
-            };
-            vals.push((name.clone(), v));
-        }
-        if let Some((ename, vname)) = path.split_once("::") {
-            if let Some(vars) = self.enums.get(ename) {
-                if let Some(vf) = vars.get(vname) {
+        let base = self.temps.len();
+        let mut vals: Vec<(String, Value)> = Vec::with_capacity(fields.len());
+        let result = (|| -> EvalResult<Value> {
+            for (name, opt) in fields {
+                let v = match opt {
+                    Some(e) => self.eval_expr(e, env)?,
+                    None => env.get(name).ok_or_else(|| {
+                        Signal::Error(format!("字段简写 `{name}` 未找到同名变量"))
+                    })?,
+                };
+                self.temps.push(v.clone());
+                vals.push((name.clone(), v));
+            }
+            if let Some((ename, vname)) = path.split_once("::") {
+                if let Some(vf) = self.enums.get(ename).and_then(|m| m.get(vname)).cloned() {
                     let payload = match vf {
                         VariantFields::Struct(_) => Payload::Struct(vals),
                         VariantFields::Tuple(_) => {
@@ -721,40 +969,32 @@ impl Interp {
                         }
                         VariantFields::Unit => Payload::Unit,
                     };
-                    return Ok(Value::Enum {
-                        name: ename.to_string(),
-                        variant: vname.to_string(),
-                        payload: Rc::new(payload),
-                    });
+                    return Ok(self.mk_enum(ename, vname, payload));
                 }
             }
-        }
-        if let Some(order) = self.structs.get(path).cloned() {
-            let mut ordered = Vec::new();
-            for fname in order {
-                if let Some((_, v)) = vals.iter().find(|(n, _)| n == &fname) {
-                    ordered.push((fname, v.clone()));
+            if let Some(order) = self.structs.get(path).cloned() {
+                let mut ordered = Vec::new();
+                for fname in order {
+                    if let Some((_, v)) = vals.iter().find(|(n, _)| n == &fname) {
+                        ordered.push((fname, v.clone()));
+                    }
                 }
-            }
-            for (n, v) in vals {
-                if !ordered.iter().any(|(on, _)| on == &n) {
-                    ordered.push((n, v));
+                for (n, v) in vals {
+                    if !ordered.iter().any(|(on, _)| on == &n) {
+                        ordered.push((n, v));
+                    }
                 }
+                return Ok(self.mk_struct(path, ordered));
             }
-            return Ok(Value::Struct {
-                name: path.to_string(),
-                fields: Rc::new(RefCell::new(ordered)),
-            });
-        }
-        Ok(Value::Struct {
-            name: path.to_string(),
-            fields: Rc::new(RefCell::new(vals)),
-        })
+            Ok(self.mk_struct(path, vals))
+        })();
+        self.temps.truncate(base);
+        result
     }
 
     fn call_path(&mut self, path: &str, args: Vec<Value>, env: &Env) -> EvalResult<Value> {
-        if let Some(Value::Closure(c)) = env.get(path) {
-            return self.call_closure(&c, &args);
+        if let Some(Value::Closure(cid)) = env.get(path) {
+            return self.call_closure(cid, &args);
         }
         match path {
             "println" | "print" | "eprintln" => {
@@ -763,7 +1003,7 @@ impl Interp {
                     if i > 0 {
                         s.push(' ');
                     }
-                    s.push_str(&display_value(v));
+                    s.push_str(&display_value(&self.heap, v));
                 }
                 if path == "eprintln" {
                     self.stderr.push_str(&s);
@@ -779,7 +1019,7 @@ impl Interp {
             "panic" => {
                 let msg = args
                     .first()
-                    .map(display_value)
+                    .map(|v| display_value(&self.heap, v))
                     .unwrap_or_else(|| "panic".to_string());
                 return Err(Signal::Error(format!("panic: {msg}")));
             }
@@ -796,16 +1036,15 @@ impl Interp {
                 return Ok(Value::Unit);
             }
             "Some" => {
-                return Ok(Value::option_some(
-                    args.into_iter().next().unwrap_or(Value::Unit),
-                ));
+                let v = args.into_iter().next().unwrap_or(Value::Unit);
+                return Ok(self.mk_some(v));
             }
             "Ok" | "Err" => {
                 let v = args.into_iter().next().unwrap_or(Value::Unit);
                 return Ok(if path == "Ok" {
-                    Value::result_ok(v)
+                    self.mk_ok(v)
                 } else {
-                    Value::result_err(v)
+                    self.mk_err(v)
                 });
             }
             "Chan::new" => {
@@ -814,16 +1053,11 @@ impl Interp {
                     .map(as_int)
                     .transpose()
                     .map_err(Signal::Error)?
-                    .unwrap_or(0) as usize;
-                return Ok(Value::Chan(Rc::new(ChanObj {
-                    cap,
-                    state: RefCell::new(ChanState {
-                        queue: std::collections::VecDeque::new(),
-                        closed: false,
-                    }),
-                })));
+                    .unwrap_or(0)
+                    .max(0) as usize;
+                return Ok(self.mk_chan(cap));
             }
-            "Vec::new" => return Ok(Value::vec(Vec::new())),
+            "Vec::new" => return Ok(self.mk_vec(Vec::new())),
             "min" | "max" => {
                 let a = args
                     .first()
@@ -845,19 +1079,18 @@ impl Interp {
 
         if let Some((prefix, name)) = path.split_once("::") {
             // 枚举元组变体构造，如 `Shape::Circle(1)`
-            if let Some(vars) = self.enums.get(prefix) {
-                if let Some(vf) = vars.get(name) {
-                    let payload = match vf {
-                        VariantFields::Tuple(_) => Payload::Tuple(args),
-                        VariantFields::Unit => Payload::Unit,
-                        VariantFields::Struct(_) => Payload::Tuple(args),
-                    };
-                    return Ok(Value::Enum {
-                        name: prefix.to_string(),
-                        variant: name.to_string(),
-                        payload: Rc::new(payload),
-                    });
-                }
+            if let Some(vf) = self
+                .enums
+                .get(prefix)
+                .and_then(|vars| vars.get(name))
+                .cloned()
+            {
+                let payload = match vf {
+                    VariantFields::Tuple(_) => Payload::Tuple(args),
+                    VariantFields::Unit => Payload::Unit,
+                    VariantFields::Struct(_) => Payload::Tuple(args),
+                };
+                return Ok(self.mk_enum(prefix, name, payload));
             }
             if let Some(f) = self
                 .fns
@@ -879,23 +1112,30 @@ impl Interp {
         err(format!("未定义的函数 `{path}`"))
     }
 
-    fn call_closure(&mut self, closure: &ClosureObj, args: &[Value]) -> EvalResult<Value> {
-        if args.len() != closure.params.len() {
+    fn call_closure(&mut self, cid: ObjId, args: &[Value]) -> EvalResult<Value> {
+        let (params, body, cenv) = {
+            let c = self.heap.closure(cid);
+            (c.params.clone(), c.body.clone(), c.env.clone())
+        };
+        if args.len() != params.len() {
             return err(format!(
                 "闭包需要 {} 个参数，给了 {} 个",
-                closure.params.len(),
+                params.len(),
                 args.len()
             ));
         }
-        let env = closure.env.child();
-        for ((name, _), v) in closure.params.iter().zip(args.iter()) {
+        let env = cenv.child();
+        for ((name, _), v) in params.iter().zip(args.iter()) {
             env.define(name, v.clone(), true);
         }
-        match self.eval_expr(&closure.body, &env) {
+        self.env_stack.push(env.clone());
+        let r = match self.eval_expr(&body, &env) {
             Ok(v) => Ok(v),
             Err(Signal::Return(v)) => Ok(v),
             Err(other) => Err(other),
-        }
+        };
+        self.env_stack.pop();
+        r
     }
 
     fn call_method(&mut self, recv: Value, name: &str, args: &[Value]) -> EvalResult<Value> {
@@ -920,82 +1160,91 @@ impl Interp {
                     } else {
                         s.split(&sep).map(|p| Value::Str(p.to_string())).collect()
                     };
-                    return Ok(Value::array(parts));
+                    return Ok(self.mk_array(parts));
                 }
                 "parse_i64" => {
                     return Ok(match s.trim().parse::<i64>() {
-                        Ok(v) => Value::result_ok(Value::Int(v)),
-                        Err(e) => Value::result_err(Value::Str(format!("{e}"))),
+                        Ok(v) => self.mk_ok(Value::Int(v)),
+                        Err(e) => self.mk_err(Value::Str(format!("{e}"))),
                     });
                 }
                 "as_bytes" => {
-                    return Ok(Value::array(
-                        s.as_bytes().iter().map(|b| Value::Int(*b as i64)).collect(),
-                    ));
+                    let bytes: Vec<Value> =
+                        s.as_bytes().iter().map(|b| Value::Int(*b as i64)).collect();
+                    return Ok(self.mk_array(bytes));
                 }
                 "to_string" => return Ok(Value::Str(s.clone())),
                 _ => {}
             },
-            Value::Array(cell) | Value::Vec(cell) => match name {
-                "len" => return Ok(Value::Int(cell.borrow().len() as i64)),
-                "capacity" => return Ok(Value::Int(cell.borrow().len() as i64)),
-                "push" => {
-                    let v = args
-                        .first()
-                        .cloned()
-                        .ok_or_else(|| Signal::Error("push 缺少参数".to_string()))?;
-                    cell.borrow_mut().push(v);
-                    return Ok(Value::Unit);
-                }
-                "copy_from_slice" => {
-                    let src = args
-                        .first()
-                        .ok_or_else(|| Signal::Error("copy_from_slice 缺少参数".to_string()))?;
-                    let src_items = match src {
-                        Value::Array(c) | Value::Vec(c) => c.borrow().clone(),
-                        other => {
-                            return err(format!(
-                                "copy_from_slice 需要切片，得到 {}",
-                                other.type_name()
-                            ))
+            Value::Array(id) | Value::Vec(id) => {
+                let id = *id;
+                match name {
+                    "len" => return Ok(Value::Int(self.heap.seq_items(id).len() as i64)),
+                    "capacity" => return Ok(Value::Int(self.heap.seq_items(id).len() as i64)),
+                    "push" => {
+                        let v = args
+                            .first()
+                            .cloned()
+                            .ok_or_else(|| Signal::Error("push 缺少参数".to_string()))?;
+                        self.heap.seq_items_mut(id).push(v);
+                        return Ok(Value::Unit);
+                    }
+                    "copy_from_slice" => {
+                        let src = args
+                            .first()
+                            .ok_or_else(|| Signal::Error("copy_from_slice 缺少参数".to_string()))?;
+                        let src_items: Vec<Value> = match src {
+                            Value::Array(sid) | Value::Vec(sid) => {
+                                self.heap.seq_items(*sid).clone()
+                            }
+                            other => {
+                                return err(format!(
+                                    "copy_from_slice 需要切片，得到 {}",
+                                    other.type_name()
+                                ))
+                            }
+                        };
+                        let dst = self.heap.seq_items_mut(id);
+                        let n = dst.len().min(src_items.len());
+                        for i in 0..n {
+                            dst[i] = src_items[i].clone();
                         }
-                    };
-                    let mut dst = cell.borrow_mut();
-                    let n = dst.len().min(src_items.len());
-                    for i in 0..n {
-                        dst[i] = src_items[i].clone();
+                        return Ok(Value::Unit);
                     }
-                    return Ok(Value::Unit);
+                    "is_empty" => return Ok(Value::Bool(self.heap.seq_items(id).is_empty())),
+                    _ => {}
                 }
-                "is_empty" => return Ok(Value::Bool(cell.borrow().is_empty())),
-                _ => {}
-            },
-            Value::Chan(ch) => match name {
-                "send" => {
-                    let v = args
-                        .first()
-                        .cloned()
-                        .ok_or_else(|| Signal::Error("send 缺少参数".to_string()))?;
-                    let mut st = ch.state.borrow_mut();
-                    if st.closed {
-                        return err("向已关闭的 chan 发送");
+            }
+            Value::Chan(cid) => {
+                let cid = *cid;
+                match name {
+                    "send" => {
+                        let v = args
+                            .first()
+                            .cloned()
+                            .ok_or_else(|| Signal::Error("send 缺少参数".to_string()))?;
+                        let st = self.heap.chan_mut(cid);
+                        if st.closed {
+                            return err("向已关闭的 chan 发送");
+                        }
+                        // 原型为无界队列；正式实现应受 cap 限制并挂起发送方。
+                        st.queue.push_back(v);
+                        return Ok(Value::Unit);
                     }
-                    st.queue.push_back(v);
-                    return Ok(Value::Unit);
+                    "close" => {
+                        self.heap.chan_mut(cid).closed = true;
+                        return Ok(Value::Unit);
+                    }
+                    "recv" => {
+                        let popped = self.heap.chan_mut(cid).queue.pop_front();
+                        return Ok(match popped {
+                            Some(v) => self.mk_some(v),
+                            None => self.mk_none(),
+                        });
+                    }
+                    _ => {}
                 }
-                "close" => {
-                    ch.state.borrow_mut().closed = true;
-                    return Ok(Value::Unit);
-                }
-                "recv" => {
-                    let mut st = ch.state.borrow_mut();
-                    return Ok(match st.queue.pop_front() {
-                        Some(v) => Value::option_some(v),
-                        None => Value::option_none(),
-                    });
-                }
-                _ => {}
-            },
+            }
             _ => {}
         }
 
@@ -1012,15 +1261,16 @@ impl Interp {
 
     fn get_field(&self, base: &Value, name: &str) -> EvalResult<Value> {
         match base {
-            Value::Struct { fields, .. } => fields
-                .borrow()
+            Value::Struct { fields, .. } => self
+                .heap
+                .fields(*fields)
                 .iter()
                 .find(|(n, _)| n == name)
                 .map(|(_, v)| v.clone())
                 .ok_or_else(|| {
                     Signal::Error(format!("结构体 `{}` 没有字段 `{name}`", base.type_name()))
                 }),
-            Value::Enum { payload, .. } => match &**payload {
+            Value::Enum { payload, .. } => match self.heap.payload(*payload) {
                 Payload::Struct(fields) => fields
                     .iter()
                     .find(|(n, _)| n == name)
@@ -1032,41 +1282,45 @@ impl Interp {
         }
     }
 
-    fn index_value(&self, base: &Value, idx: &Value) -> EvalResult<Value> {
+    fn index_value(&mut self, base: &Value, idx: &Value) -> EvalResult<Value> {
         match base {
-            Value::Array(cell) | Value::Vec(cell) => match idx {
-                Value::Int(i) => {
-                    let items = cell.borrow();
-                    if *i < 0 || *i as usize >= items.len() {
-                        return err(format!("索引 {i} 越界（长度 {}）", items.len()));
+            Value::Array(id) | Value::Vec(id) => {
+                let id = *id;
+                match idx {
+                    Value::Int(i) => {
+                        let items = self.heap.seq_items(id);
+                        if *i < 0 || *i as usize >= items.len() {
+                            return err(format!("索引 {i} 越界（长度 {}）", items.len()));
+                        }
+                        Ok(items[*i as usize].clone())
                     }
-                    Ok(items[*i as usize].clone())
+                    Value::Range {
+                        start,
+                        end,
+                        inclusive,
+                    } => {
+                        let slice = {
+                            let items = self.heap.seq_items(id);
+                            let len = items.len() as i64;
+                            let s = (*start).max(0);
+                            let mut e = if *inclusive { *end + 1 } else { *end };
+                            if e > len {
+                                e = len;
+                            }
+                            if s > e || s > len {
+                                Vec::new()
+                            } else {
+                                items[s as usize..e as usize].to_vec()
+                            }
+                        };
+                        Ok(self.mk_array(slice))
+                    }
+                    other => err(format!(
+                        "数组索引必须是整数或范围，得到 {}",
+                        other.type_name()
+                    )),
                 }
-                Value::Range {
-                    start,
-                    end,
-                    inclusive,
-                } => {
-                    let items = cell.borrow();
-                    let len = items.len() as i64;
-                    let mut s = *start;
-                    let mut e = if *inclusive { *end + 1 } else { *end };
-                    if s < 0 {
-                        s = 0;
-                    }
-                    if e > len {
-                        e = len;
-                    }
-                    if s > e || s > len {
-                        return Ok(Value::array(Vec::new()));
-                    }
-                    Ok(Value::array(items[s as usize..e as usize].to_vec()))
-                }
-                other => err(format!(
-                    "数组索引必须是整数或范围，得到 {}",
-                    other.type_name()
-                )),
-            },
+            }
             Value::Str(s) => match idx {
                 Value::Int(i) => {
                     let chars: Vec<char> = s.chars().collect();
@@ -1123,45 +1377,49 @@ impl Interp {
                 let base = self.eval_expr(recv, env)?;
                 match base {
                     Value::Struct { fields, .. } => {
-                        let mut fs = fields.borrow_mut();
-                        let pos = fs
+                        let pos = self
+                            .heap
+                            .fields(fields)
                             .iter()
                             .position(|(n, _)| n == name)
                             .ok_or_else(|| Signal::Error(format!("结构体没有字段 `{name}`")))?;
                         let cur = if op == "=" {
                             None
                         } else {
-                            Some(fs[pos].1.clone())
+                            Some(self.heap.fields(fields)[pos].1.clone())
                         };
                         let v = new_value(cur, rhs, self)?;
-                        fs[pos].1 = v;
+                        self.heap.fields_mut(fields)[pos].1 = v;
                         Ok(())
                     }
-                    Value::Enum { payload, .. } => {
-                        // 仅支持可变结构体变体的字段赋值（通过共享 Rc 无法直接改 Rc<Payload>）。
-                        let _ = payload;
+                    Value::Enum { .. } => {
+                        // 原型：枚举载荷对象整体共享，不提供就地字段赋值。
                         err("枚举变体字段暂不支持赋值")
                     }
                     other => err(format!("{} 没有字段 `{name}`", other.type_name())),
                 }
             }
             Expr::Index { recv, index } => {
+                let mark = self.temps.len();
                 let base = self.eval_expr(recv, env)?;
+                self.temps.push(base.clone());
                 let idx_val = self.eval_expr(index, env)?;
+                // 索引求值期间 base 已保活；此后本分支不再分配。
+                self.temps.truncate(mark);
                 let i = as_int(&idx_val).map_err(Signal::Error)?;
                 match base {
-                    Value::Array(cell) | Value::Vec(cell) => {
-                        let mut items = cell.borrow_mut();
-                        if i < 0 || i as usize >= items.len() {
-                            return err(format!("索引 {i} 越界（长度 {}）", items.len()));
+                    Value::Array(id) | Value::Vec(id) => {
+                        let len = self.heap.seq_items(id).len();
+                        if i < 0 || i as usize >= len {
+                            return err(format!("索引 {i} 越界（长度 {len}）"));
                         }
                         let cur = if op == "=" {
                             None
                         } else {
-                            Some(items[i as usize].clone())
+                            Some(self.heap.seq_items(id)[i as usize].clone())
                         };
                         let v = new_value(cur, rhs, self)?;
-                        items[i as usize] = v;
+                        self.heap.seq_items_mut(id)[i as usize] = v;
                         Ok(())
                     }
                     other => err(format!("{} 不可按索引赋值", other.type_name())),
@@ -1174,8 +1432,8 @@ impl Interp {
 
     fn apply_binary_op(&mut self, op: &str, l: Value, r: Value) -> EvalResult<Value> {
         match op {
-            "==" => return Ok(Value::Bool(values_equal(&l, &r))),
-            "!=" => return Ok(Value::Bool(!values_equal(&l, &r))),
+            "==" => return Ok(Value::Bool(values_equal(&self.heap, &l, &r))),
+            "!=" => return Ok(Value::Bool(!values_equal(&self.heap, &l, &r))),
             "+" => {
                 if let (Value::Str(a), Value::Str(b)) = (&l, &r) {
                     return Ok(Value::Str(format!("{a}{b}")));
@@ -1298,8 +1556,11 @@ impl Interp {
         mutable: bool,
     ) -> EvalResult<()> {
         let mut binds = HashMap::new();
-        if !match_pattern(pat, &value, &mut binds) {
-            return err(format!("模式匹配失败（值：{}）", debug_value(&value)));
+        if !match_pattern(pat, &value, &self.heap, &mut binds) {
+            return err(format!(
+                "模式匹配失败（值：{}）",
+                debug_value(&self.heap, &value)
+            ));
         }
         for (k, v) in binds {
             env.define(&k, v, mutable);
@@ -1366,7 +1627,7 @@ impl Interp {
                     ))
                 })?;
                 let val = self.eval_expr(&expr, env)?;
-                out.push_str(&format_value(&val, spec.as_deref()));
+                out.push_str(&format_value(&self.heap, &val, spec.as_deref()));
                 i = close + 1;
                 continue;
             }
@@ -1384,7 +1645,12 @@ impl Interp {
 
 // ------------------------------- 模式匹配 -------------------------------
 
-fn match_pattern(pat: &Pattern, value: &Value, binds: &mut HashMap<String, Value>) -> bool {
+fn match_pattern(
+    pat: &Pattern,
+    value: &Value,
+    heap: &Heap,
+    binds: &mut HashMap<String, Value>,
+) -> bool {
     match pat {
         Pattern::Wild => true,
         Pattern::Ident(name) => {
@@ -1392,7 +1658,7 @@ fn match_pattern(pat: &Pattern, value: &Value, binds: &mut HashMap<String, Value
             true
         }
         Pattern::Lit(expr) => match pattern_lit_value(expr) {
-            Some(v) => values_equal(&v, value),
+            Some(v) => values_equal(heap, &v, value),
             None => false,
         },
         Pattern::Tuple(pats) => match value {
@@ -1402,7 +1668,7 @@ fn match_pattern(pat: &Pattern, value: &Value, binds: &mut HashMap<String, Value
                 }
                 let mut local = HashMap::new();
                 for (p, v) in pats.iter().zip(items.iter()) {
-                    if !match_pattern(p, v, &mut local) {
+                    if !match_pattern(p, v, heap, &mut local) {
                         return false;
                     }
                 }
@@ -1419,7 +1685,7 @@ fn match_pattern(pat: &Pattern, value: &Value, binds: &mut HashMap<String, Value
                 if want != variant {
                     return false;
                 }
-                match (&**payload, fields.is_empty()) {
+                match (heap.payload(*payload), fields.is_empty()) {
                     (Payload::Unit, true) => true,
                     (Payload::Tuple(items), false) => {
                         if items.len() != fields.len() {
@@ -1427,7 +1693,7 @@ fn match_pattern(pat: &Pattern, value: &Value, binds: &mut HashMap<String, Value
                         }
                         let mut local = HashMap::new();
                         for (p, v) in fields.iter().zip(items.iter()) {
-                            if !match_pattern(p, v, &mut local) {
+                            if !match_pattern(p, v, heap, &mut local) {
                                 return false;
                             }
                         }
@@ -1441,7 +1707,7 @@ fn match_pattern(pat: &Pattern, value: &Value, binds: &mut HashMap<String, Value
                         }
                         let mut local = HashMap::new();
                         for (p, (_, v)) in fields.iter().zip(fs.iter()) {
-                            if !match_pattern(p, v, &mut local) {
+                            if !match_pattern(p, v, heap, &mut local) {
                                 return false;
                             }
                         }
@@ -1456,7 +1722,7 @@ fn match_pattern(pat: &Pattern, value: &Value, binds: &mut HashMap<String, Value
         },
         Pattern::Struct { path, fields } => {
             let fs: Vec<(String, Value)> = match value {
-                Value::Struct { fields, .. } => fields.borrow().clone(),
+                Value::Struct { fields, .. } => heap.fields(*fields).clone(),
                 Value::Enum {
                     variant, payload, ..
                 } => {
@@ -1464,7 +1730,7 @@ fn match_pattern(pat: &Pattern, value: &Value, binds: &mut HashMap<String, Value
                     if want != variant {
                         return false;
                     }
-                    match &**payload {
+                    match heap.payload(*payload) {
                         Payload::Struct(fs) => fs.clone(),
                         _ => return false,
                     }
@@ -1478,7 +1744,7 @@ fn match_pattern(pat: &Pattern, value: &Value, binds: &mut HashMap<String, Value
                 };
                 match opt {
                     Some(p) => {
-                        if !match_pattern(p, fv, &mut local) {
+                        if !match_pattern(p, fv, heap, &mut local) {
                             return false;
                         }
                     }

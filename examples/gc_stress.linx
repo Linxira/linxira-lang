@@ -1,0 +1,34 @@
+// GC 压力样例：循环里不断分配临时数组（很快成为垃圾），同时 `kept` 长期存活跨多轮回收。
+// 用于验证：mark-sweep 真的在回收、活对象不被误收、`--gc=off` 语义一致只是不回收。
+module gc_stress
+
+fn step() -> i64 {
+    let scratch = [1, 2, 3, 4, 5, 6, 7, 8]
+    var sum = 0
+    for x in scratch {
+        sum += x
+    }
+    return sum
+}
+
+fn main() {
+    var kept: Vec<i64> = Vec::new()
+    var i = 0
+    while i < 2000 {
+        kept.push(step())
+        // 临时垃圾：嵌套数组、切片视图、字符串
+        let a = [i, i + 1, i + 2, i + 3]
+        let b = [a, a, a]
+        let label = "iter-{i}"
+        let _unused = b.len() + label.len()
+        i += 1
+    }
+    var total = 0
+    for v in kept {
+        total += v
+    }
+    println("kept = {kept.len()}")
+    println("total = {total}")
+    println("first = {kept[0]}")
+    println("last = {kept[kept.len() - 1]}")
+}

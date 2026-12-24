@@ -35,23 +35,38 @@ fn print_help() {
 用法:
   linx parse [--dump] <文件.lin|.linx>...   解析并校验语法
   linx check <文件.lin|.linx>...            语法 + 文件头/扩展名/导入方向规则（RFC 0002/0003）
-  linx run <文件.linx>                      运行 .linx 的 base 子集（M1 原型，暂无 GC/借用检查）
+  linx run [--gc=mark-sweep|off] [--gc-stats] <文件.linx>
+                                           运行 .linx 的 base 子集（M1 原型：托管堆 + mark-sweep GC）
   linx version                              版本
 
 说明:
-  --dump   打印 AST（调试用）
+  --dump        打印 AST（调试用）
+  --gc=...      选择 GC 策略：mark-sweep（缺省，非移动）/ off（关闭回收，对照用）
+  --gc-stats    运行结束后向 stderr 打印 GC 统计
   退出码：0 成功；1 有诊断/运行错误；2 用法错误"
     );
 }
 
 fn cmd_run(args: &[String]) -> ExitCode {
-    let files: Vec<String> = args
-        .iter()
-        .filter(|a| !a.starts_with("--"))
-        .cloned()
-        .collect();
+    let mut gc = "mark-sweep".to_string();
+    let mut gc_stats = false;
+    let mut files: Vec<String> = Vec::new();
+    for a in args {
+        if let Some(val) = a.strip_prefix("--gc=") {
+            gc = val.to_string();
+        } else if a == "--gc-stats" {
+            gc_stats = true;
+        } else if a.starts_with("--") {
+            eprintln!("error: 未知参数 `{a}`\n\n用法: linx run [--gc=mark-sweep|off] [--gc-stats] <文件.linx>");
+            return ExitCode::from(2);
+        } else {
+            files.push(a.clone());
+        }
+    }
     if files.is_empty() {
-        eprintln!("error: 缺少文件路径\n\n用法: linx run <文件.linx>");
+        eprintln!(
+            "error: 缺少文件路径\n\n用法: linx run [--gc=mark-sweep|off] [--gc-stats] <文件.linx>"
+        );
         return ExitCode::from(2);
     }
     let mut failed = false;
@@ -78,10 +93,22 @@ fn cmd_run(args: &[String]) -> ExitCode {
             failed = true;
             continue;
         }
-        match linx_eval::Interp::run_file(Path::new(file)) {
+        match linx_eval::Interp::run_file_with(Path::new(file), &gc) {
             Ok(outcome) => {
                 print!("{}", outcome.stdout);
                 eprint!("{}", outcome.stderr);
+                if gc_stats {
+                    let g = &outcome.gc;
+                    eprintln!(
+                        "[gc] policy={} collections={} collected={} live={} bytes={} allocs={}",
+                        g.policy,
+                        g.collections,
+                        g.collected,
+                        g.live_objects,
+                        g.bytes_live,
+                        g.total_allocs
+                    );
+                }
             }
             Err(e) => {
                 eprintln!("error[E-RUNTIME] {file}: {e}");

@@ -1,6 +1,6 @@
 # 示例说明
 
-本目录的所有 `.lin` / `.linx` 文件都是**可被 `linx parse` 解析的真实 v0 语法**（`cargo test` 会遍历本目录逐个解析并检查"模块名 = 文件名主干"）。`base` 子集解释器原型已能让 `.linx` 的最小例子运行（`hello.linx`、`ringbuf.linx`、`tour/base.linx`）；其余示例目前仍只验证语法与文件头规则，语义执行器随 M1 推进补齐。
+本目录的所有 `.lin` / `.linx` 文件都是**可被 `linx parse` 解析的真实 v0 语法**（`cargo test` 会遍历本目录逐个解析并检查"模块名 = 文件名主干"）。`base` 子集解释器原型已能让 `.linx` 的最小例子运行（`hello.linx`、`ringbuf.linx`、`tour/base.linx`、`mixed/app.linx`、`gc_stress.linx`）；其余示例目前仍只验证语法与文件头规则，语义执行器随 M1 推进补齐。
 
 ## 语法巡览 `tour/`（推荐先读）
 
@@ -18,6 +18,7 @@
 | `ringbuf.linx` | `.linx` · `base` | Go 态结构化并发：`scope`、`spawn`、`Chan`、`for v in ch` |
 | `buffer.lin` | `.lin` · `checked`（默认） | Rust 态：所有权/借用、`unsafe[pre:, post:]` 契约、`@safe` 模块 |
 | `insert_sort.lin` | `.lin` · `proved` | Lean/Verus 态：`spec fn`、`requires/ensures`、循环 `invariant`、`proof` 块 |
+| `gc_stress.linx` | `.linx` · `base` | 运行时 GC 压力：循环分配临时数组（嵌套数组/切片/插值字符串），同时让 `kept` 跨多轮回收存活；配合 `--gc-stats` 与 `--gc=off` 对照 |
 
 ## 混合工程 `mixed/`（双档 · 单向依赖）
 
@@ -49,4 +50,6 @@ cargo run -- check ../examples/tour/base.linx ../examples/tour/checked.lin ../ex
 cargo run -- run ../examples/hello.linx
 cargo run -- run ../examples/ringbuf.linx
 cargo run -- run ../examples/tour/base.linx
+cargo run -- run --gc-stats ../examples/gc_stress.linx
+cargo run -- run --gc=off --gc-stats ../examples/gc_stress.linx
 ```

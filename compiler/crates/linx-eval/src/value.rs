@@ -1,15 +1,15 @@
 //! 解释器运行时值。
 //!
-//! 这是 M1 原型：不实现 GC，容器与结构体用 `Rc<RefCell<...>>` 共享；
-//! 后续接入可插拔分配器 / mark-sweep 时替换这一层即可。
+//! M1 原型：值中的聚合对象（数组/Vec/结构体字段/枚举载荷/Chan/闭包）存放在
+//! [`crate::heap::Heap`] 中，由 `ObjId` 引用；GC 为可插拔策略（缺省非移动 mark-sweep）。
+//! 标量（整数/浮点/布尔/字符/字符串/元组/范围）为内联值，不占堆。
 
-use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::rc::Rc;
 
 use linx_syntax::ast::{Expr, Type};
 
 use crate::env::Env;
+use crate::heap::{Heap, ObjId};
 
 #[derive(Clone)]
 pub enum Value {
@@ -19,8 +19,9 @@ pub enum Value {
     Bool(bool),
     Char(char),
     Str(String),
-    Array(Rc<RefCell<Vec<Value>>>),
-    Vec(Rc<RefCell<Vec<Value>>>),
+    /// 与 `Vec` 共用同一堆对象种类（`Obj::Array`）。
+    Array(ObjId),
+    Vec(ObjId),
     Tuple(Vec<Value>),
     Range {
         start: i64,
@@ -29,15 +30,15 @@ pub enum Value {
     },
     Struct {
         name: String,
-        fields: Rc<RefCell<Vec<(String, Value)>>>,
+        fields: ObjId,
     },
     Enum {
         name: String,
         variant: String,
-        payload: Rc<Payload>,
+        payload: ObjId,
     },
-    Chan(Rc<ChanObj>),
-    Closure(Rc<ClosureObj>),
+    Chan(ObjId),
+    Closure(ObjId),
 }
 
 #[derive(Clone)]
@@ -47,13 +48,9 @@ pub enum Payload {
     Struct(Vec<(String, Value)>),
 }
 
-pub struct ChanObj {
-    #[allow(dead_code)]
-    pub cap: usize,
-    pub state: RefCell<ChanState>,
-}
-
+/// `Chan` 的运行时状态（存放在堆上，由 `Value::Chan(ObjId)` 共享引用）。
 pub struct ChanState {
+    pub cap: usize,
     pub queue: VecDeque<Value>,
     pub closed: bool,
 }
@@ -66,46 +63,6 @@ pub struct ClosureObj {
 }
 
 impl Value {
-    pub fn array(items: Vec<Value>) -> Value {
-        Value::Array(Rc::new(RefCell::new(items)))
-    }
-
-    pub fn vec(items: Vec<Value>) -> Value {
-        Value::Vec(Rc::new(RefCell::new(items)))
-    }
-
-    pub fn option_some(v: Value) -> Value {
-        Value::Enum {
-            name: "Option".to_string(),
-            variant: "Some".to_string(),
-            payload: Rc::new(Payload::Tuple(vec![v])),
-        }
-    }
-
-    pub fn option_none() -> Value {
-        Value::Enum {
-            name: "Option".to_string(),
-            variant: "None".to_string(),
-            payload: Rc::new(Payload::Unit),
-        }
-    }
-
-    pub fn result_ok(v: Value) -> Value {
-        Value::Enum {
-            name: "Result".to_string(),
-            variant: "Ok".to_string(),
-            payload: Rc::new(Payload::Tuple(vec![v])),
-        }
-    }
-
-    pub fn result_err(v: Value) -> Value {
-        Value::Enum {
-            name: "Result".to_string(),
-            variant: "Err".to_string(),
-            payload: Rc::new(Payload::Tuple(vec![v])),
-        }
-    }
-
     pub fn type_name(&self) -> &str {
         match self {
             Value::Unit => "()",
@@ -126,24 +83,24 @@ impl Value {
     }
 }
 
-fn debug_payload(p: &Payload) -> String {
+fn debug_payload(heap: &Heap, p: &Payload) -> String {
     match p {
         Payload::Unit => String::new(),
         Payload::Tuple(vs) => {
-            let parts: Vec<String> = vs.iter().map(debug_value).collect();
+            let parts: Vec<String> = vs.iter().map(|v| debug_value(heap, v)).collect();
             format!("({})", parts.join(", "))
         }
         Payload::Struct(fs) => {
             let parts: Vec<String> = fs
                 .iter()
-                .map(|(n, v)| format!("{n}: {}", debug_value(v)))
+                .map(|(n, v)| format!("{n}: {}", debug_value(heap, v)))
                 .collect();
             format!(" {{ {} }}", parts.join(", "))
         }
     }
 }
 
-pub fn debug_value(v: &Value) -> String {
+pub fn debug_value(heap: &Heap, v: &Value) -> String {
     match v {
         Value::Unit => "()".to_string(),
         Value::Int(i) => i.to_string(),
@@ -151,12 +108,13 @@ pub fn debug_value(v: &Value) -> String {
         Value::Bool(b) => b.to_string(),
         Value::Char(c) => format!("{c:?}"),
         Value::Str(s) => format!("{s:?}"),
-        Value::Array(items) | Value::Vec(items) => {
-            let parts: Vec<String> = items.borrow().iter().map(debug_value).collect();
+        Value::Array(id) | Value::Vec(id) => {
+            let items = heap.seq_items(*id);
+            let parts: Vec<String> = items.iter().map(|v| debug_value(heap, v)).collect();
             format!("[{}]", parts.join(", "))
         }
         Value::Tuple(items) => {
-            let parts: Vec<String> = items.iter().map(debug_value).collect();
+            let parts: Vec<String> = items.iter().map(|v| debug_value(heap, v)).collect();
             format!("({})", parts.join(", "))
         }
         Value::Range {
@@ -165,10 +123,10 @@ pub fn debug_value(v: &Value) -> String {
             inclusive,
         } => format!("{start}..{}{end}", if *inclusive { "=" } else { "" }),
         Value::Struct { name, fields } => {
-            let parts: Vec<String> = fields
-                .borrow()
+            let parts: Vec<String> = heap
+                .fields(*fields)
                 .iter()
-                .map(|(n, v)| format!("{n}: {}", debug_value(v)))
+                .map(|(n, v)| format!("{n}: {}", debug_value(heap, v)))
                 .collect();
             format!("{name} {{ {} }}", parts.join(", "))
         }
@@ -177,19 +135,17 @@ pub fn debug_value(v: &Value) -> String {
             variant,
             payload,
         } => {
-            let p = debug_payload(payload);
+            let p = debug_payload(heap, heap.payload(*payload));
             if p.is_empty() {
                 if name == "Result" || name == "Option" {
                     variant.clone()
                 } else {
                     format!("{name}::{variant}")
                 }
-            } else if matches!(**payload, Payload::Tuple(_))
+            } else if matches!(heap.payload(*payload), Payload::Tuple(_))
                 && (name == "Result" || name == "Option")
             {
                 format!("{variant}{p}")
-            } else if matches!(**payload, Payload::Tuple(_)) {
-                format!("{name}::{variant}{p}")
             } else {
                 format!("{name}::{variant}{p}")
             }
@@ -199,23 +155,23 @@ pub fn debug_value(v: &Value) -> String {
     }
 }
 
-pub fn display_value(v: &Value) -> String {
+pub fn display_value(heap: &Heap, v: &Value) -> String {
     match v {
         Value::Str(s) => s.clone(),
         Value::Char(c) => c.to_string(),
-        _ => debug_value(v),
+        _ => debug_value(heap, v),
     }
 }
 
-pub fn format_value(v: &Value, spec: Option<&str>) -> String {
+pub fn format_value(heap: &Heap, v: &Value, spec: Option<&str>) -> String {
     match spec {
-        Some("?") => debug_value(v),
+        Some("?") => debug_value(heap, v),
         Some("x") => match v {
             Value::Int(i) => format!("{i:x}"),
-            _ => display_value(v),
+            _ => display_value(heap, v),
         },
-        Some(other) if !other.is_empty() => display_value(v),
-        _ => display_value(v),
+        Some(other) if !other.is_empty() => display_value(heap, v),
+        _ => display_value(heap, v),
     }
 }
 
@@ -233,7 +189,7 @@ pub fn as_bool(v: &Value) -> Result<bool, String> {
     }
 }
 
-pub fn values_equal(a: &Value, b: &Value) -> bool {
+pub fn values_equal(heap: &Heap, a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Unit, Value::Unit) => true,
         (Value::Int(x), Value::Int(y)) => x == y,
@@ -242,12 +198,18 @@ pub fn values_equal(a: &Value, b: &Value) -> bool {
         (Value::Char(x), Value::Char(y)) => x == y,
         (Value::Str(x), Value::Str(y)) => x == y,
         (Value::Array(x), Value::Array(y)) | (Value::Vec(x), Value::Vec(y)) => {
-            let x = x.borrow();
-            let y = y.borrow();
-            x.len() == y.len() && x.iter().zip(y.iter()).all(|(a, b)| values_equal(a, b))
+            let x = heap.seq_items(*x);
+            let y = heap.seq_items(*y);
+            x.len() == y.len()
+                && x.iter()
+                    .zip(y.iter())
+                    .all(|(a, b)| values_equal(heap, a, b))
         }
         (Value::Tuple(x), Value::Tuple(y)) => {
-            x.len() == y.len() && x.iter().zip(y.iter()).all(|(a, b)| values_equal(a, b))
+            x.len() == y.len()
+                && x.iter()
+                    .zip(y.iter())
+                    .all(|(a, b)| values_equal(heap, a, b))
         }
         (
             Value::Enum {
@@ -264,17 +226,20 @@ pub fn values_equal(a: &Value, b: &Value) -> bool {
             if n1 != n2 || v1 != v2 {
                 return false;
             }
-            match (&**p1, &**p2) {
+            match (heap.payload(*p1), heap.payload(*p2)) {
                 (Payload::Unit, Payload::Unit) => true,
                 (Payload::Tuple(a), Payload::Tuple(b)) => {
-                    a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| values_equal(x, y))
+                    a.len() == b.len()
+                        && a.iter()
+                            .zip(b.iter())
+                            .all(|(x, y)| values_equal(heap, x, y))
                 }
                 (Payload::Struct(a), Payload::Struct(b)) => {
                     a.len() == b.len()
                         && a.iter().all(|(n, v)| {
                             b.iter()
                                 .find(|(bn, _)| bn == n)
-                                .map_or(false, |(_, bv)| values_equal(v, bv))
+                                .map_or(false, |(_, bv)| values_equal(heap, v, bv))
                         })
                 }
                 _ => false,
@@ -293,13 +258,13 @@ pub fn values_equal(a: &Value, b: &Value) -> bool {
             if n1 != n2 {
                 return false;
             }
-            let f1 = f1.borrow();
-            let f2 = f2.borrow();
+            let f1 = heap.fields(*f1);
+            let f2 = heap.fields(*f2);
             f1.len() == f2.len()
                 && f1.iter().all(|(n, v)| {
                     f2.iter()
                         .find(|(bn, _)| bn == n)
-                        .map_or(false, |(_, bv)| values_equal(v, bv))
+                        .map_or(false, |(_, bv)| values_equal(heap, v, bv))
                 })
         }
         _ => false,

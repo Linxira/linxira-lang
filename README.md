@@ -4,7 +4,7 @@
 >
 > 组织：`Linxira` · 仓库：`linxira-lang` · 命令行：`linx` · 核心演算：`LinxCore` · 扩展名：`.linx`（带 GC）/ `.lin`（无 GC）
 >
-> 状态：**研究原型**——语法 v0 已冻结并由 parser 验证（`linx parse` / `linx check` 可运行）；`linx run` 已能运行 `.linx` 的 `base` 子集解释器原型（暂无 GC、借用检查与 `proved` 验证）；LSP 与调试器仍是设计稿；命名已按 GitHub 组织现状核对确定为 Linxira（见 [Q11](docs/05-open-questions.md)）。
+> 状态：**研究原型**——语法 v0 已冻结并由 parser 验证（`linx parse` / `linx check` 可运行）；`linx run` 已能运行 `.linx` 的 `base` 子集，运行时使用**托管堆 + 可插拔 GC**（缺省非移动 mark-sweep，`--gc=off` 可关闭对照）；`.lin` 借用检查、`proved` 验证、LSP 与调试器仍是设计稿；命名已按 GitHub 组织现状核对确定为 Linxira（见 [Q11](docs/05-open-questions.md)）。
 
 一门"双档、保障可调"的系统级编程语言（**设计探索**）：
 
@@ -85,8 +85,12 @@ cargo run -- check ../examples/mixed/app.linx
 cargo run -- run ../examples/hello.linx
 cargo run -- run ../examples/ringbuf.linx
 cargo run -- run ../examples/tour/base.linx
+cargo run -- run --gc-stats ../examples/gc_stress.linx          # 缺省 mark-sweep：观察回收轮数与存活对象
+cargo run -- run --gc=off --gc-stats ../examples/gc_stress.linx # 关闭回收对照：语义相同、对象只增不减
 cargo run -- parse --dump ../examples/tour/base.linx | head -40
 ```
+
+运行时内存模型（M1）：聚合值（数组/Vec/结构体字段/枚举载荷/Chan/闭包）放在托管堆上、以 `ObjId` 引用，GC 是可插拔策略（[`GcPolicy`](compiler/crates/linx-eval/src/heap.rs)）；根集合是活跃环境栈 + 求值临时值；缺省 mark-sweep **不移动对象**，对应 RFC 0003“`.lin` 借用视图在 `.linx` 调用期地址稳定”的前提。
 
 > Windows 上若默认 MSVC 工具链缺少链接器，可用 `cargo +stable-x86_64-pc-windows-gnu ...`（需 MSYS2 gcc 在 PATH 中）。
 
@@ -108,7 +112,7 @@ cargo run -- parse --dump ../examples/tour/base.linx | head -40
 | 路径 | 内容 |
 |---|---|
 | [`grammar/linxira.ebnf`](grammar/linxira.ebnf) | 表面语法（规范性，v0） |
-| [`compiler/`](compiler/) | Rust workspace：`linx-syntax`（词法/解析/AST）、`linx-eval`（`base` 子集解释器原型）、`linx-cli`（`linx parse` / `check` / `run`） |
+| [`compiler/`](compiler/) | Rust workspace：`linx-syntax`（词法/解析/AST）、`linx-eval`（`base` 子集解释器：托管堆、可插拔 GC）、`linx-cli`（`linx parse` / `check` / `run`） |
 | [`examples/`](examples/) | 全部示例；`tour/` 是语法巡览，`mixed/` 是单向依赖，`interop/` 是 C ABI |
 | [`docs/`](docs/README.md) | 设计文档 00–10（入口：[docs/README.md](docs/README.md)） |
 | [`rfcs/`](rfcs/) | 规范草案：层级与契约、扩展名与导入、双档单向依赖 |
@@ -124,12 +128,12 @@ cargo run -- parse --dump ../examples/tour/base.linx | head -40
 
 ## 现状与下一步
 
-- **已完成**：设计文档 00–10、RFC 0001–0003、语法 v0（EBNF + parser + 12 个示例全部解析通过）、规则检查（`linx check`）、`base` 子集解释器原型（`linx run` 可运行 `hello.linx` / `ringbuf.linx` / `tour/base.linx`；暂无 GC、借用检查与 `proved` 验证；`spawn` 目前同步执行、`Chan` 为无界队列）。
+- **已完成**：设计文档 00–10、RFC 0001–0003、语法 v0（EBNF + parser + 全部示例解析通过）、规则检查（`linx check`）、`base` 子集解释器原型（`linx run` 可运行 `hello.linx` / `ringbuf.linx` / `tour/base.linx`）、**托管堆 + 可插拔 GC**（缺省非移动 mark-sweep；`--gc=off` 对照；`examples/gc_stress.linx` 压测：2000 次迭代分配 6001 个对象、666 轮回收、存活 7 个）。仍缺：`.lin` 借用检查、`proved` 验证、调试器/LSP；`spawn` 同步执行、`Chan` 为无界队列。
 - **下一步（M1 进行中）**：
-  1. 把解释器的临时共享模型换成可插拔分配器接口，再接入非移动 mark-sweep GC（先只做这一种）；
-  2. `linx debug` CLI 最小闭环（断点/步进/变量/调用栈，脚本模式），再接 TUI 与 `linx repl`；
-  3. `linx lsp` 最小版（诊断、跳转、hover 显示生效层级来源）；
-  4. `.lin checked` 最小所有权/借用子集与 `proved` 验证；
+  1. `linx debug` CLI 最小闭环（断点/步进/变量/调用栈/脚本模式，复用解释器与 `gc-stats`），再接 TUI 与 `linx repl`；
+  2. `linx lsp` 最小版（诊断、跳转、hover 显示生效层级来源）；
+  3. `.lin checked` 最小所有权/借用子集与 `proved` 验证；
+  4. GC 调度器整合（`spawn` 真并发、`Chan` 容量与 safepoint）与更多策略的对照实验；
   5. 语言名候选与扩展名冲突核对（[Q11](docs/05-open-questions.md)）。
 
 ## 约定

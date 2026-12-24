@@ -82,3 +82,42 @@ fn build_emits_c_for_scalar_subset() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn build_supports_if_else_and_rejects_type_errors() {
+    let dir = std::env::temp_dir().join(format!("linx_build_if_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("build_if.linx");
+    std::fs::write(
+        &src,
+        "module build_if\n\nfn main() {\n    let x = 3\n    if x > 2 {\n        println(x)\n    } else {\n        println(0)\n    }\n}\n",
+    )
+    .unwrap();
+    let out = Command::new(bin())
+        .args(["build", "--emit=c", src.to_string_lossy().as_ref()])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(stdout.contains("if (((x) > (2))) {"), "{stdout}");
+    assert!(stdout.contains("} else {"), "{stdout}");
+
+    // 类型错误在构建前被同源检查拦截
+    let bad = dir.join("build_type.linx");
+    std::fs::write(
+        &bad,
+        "module build_type\n\nfn main() {\n    let x: i64 = \"oops\"\n}\n",
+    )
+    .unwrap();
+    let out2 = Command::new(bin())
+        .args(["build", "--emit=c", bad.to_string_lossy().as_ref()])
+        .output()
+        .unwrap();
+    assert_eq!(out2.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&out2.stderr).contains("E-BUILD-CHECK"),
+        "{}",
+        String::from_utf8_lossy(&out2.stderr)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

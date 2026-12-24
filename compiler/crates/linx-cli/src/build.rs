@@ -60,6 +60,15 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    // 构建前先走与 `linx check` 同源的分析（语法/规则/类型/借用），避免生成带错代码。
+    let diags = crate::analyze_source(file, &src);
+    if let Some(d) = diags.first() {
+        eprintln!(
+            "error[E-BUILD-CHECK] {}:{}:{}: {} ({})",
+            file, d.line, d.col, d.message, d.code
+        );
+        return ExitCode::from(1);
+    }
     match generate_c(&module) {
         Ok(c) => {
             if let Some(path) = out {
@@ -258,7 +267,7 @@ fn gen_block(
             t.as_ref(),
             Expr::Call { callee, .. } if matches!(callee.as_ref(), Expr::Path(n) if n == "println")
         );
-        if matches!(t.as_ref(), Expr::Return(_)) || is_println {
+        if matches!(t.as_ref(), Expr::Return(_) | Expr::If { .. }) || is_println {
             gen_expr_stmt(g, t, indent, out)?;
         } else {
             let v = gen_expr(g, t)?;
@@ -324,6 +333,33 @@ fn gen_stmt(g: &mut Gen, stmt: &Stmt, indent: usize, out: &mut String) -> Result
 fn gen_expr_stmt(g: &mut Gen, e: &Expr, indent: usize, out: &mut String) -> Result<(), String> {
     let pad = "    ".repeat(indent);
     match e {
+        Expr::If { cond, then, else_ } => {
+            let c = gen_expr(g, cond)?;
+            out.push_str(&format!("{pad}if ({c}) {{\n"));
+            gen_block(g, then, indent + 1, out, false)?;
+            match else_ {
+                None => out.push_str(&format!("{pad}}}\n")),
+                Some(el) => match el.as_ref() {
+                    Expr::Block(b) => {
+                        out.push_str(&format!("{pad}}} else {{\n"));
+                        gen_block(g, b, indent + 1, out, false)?;
+                        out.push_str(&format!("{pad}}}\n"));
+                    }
+                    Expr::If { .. } => {
+                        // else if 链：转成 `else { <if 语句> }`
+                        out.push_str(&format!("{pad}}} else {{\n"));
+                        gen_expr_stmt(g, el, indent + 1, out)?;
+                        out.push_str(&format!("{pad}}}\n"));
+                    }
+                    other => {
+                        return Err(format!(
+                            "C 后端 else 分支仅支持块或 else if，得到 {other:?}"
+                        ))
+                    }
+                },
+            }
+            Ok(())
+        }
         Expr::Return(opt) => {
             let v = match opt {
                 Some(e) => gen_expr(g, e)?,

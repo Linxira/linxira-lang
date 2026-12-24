@@ -69,7 +69,7 @@ fn build_emits_c_for_scalar_subset() {
 
     // 不支持的构造给出明确错误（不静默生成错误代码）
     let bad = dir.join("build_bad.linx");
-    std::fs::write(&bad, "module build_bad\nenum E { A }\nfn main() {}\n").unwrap();
+    std::fs::write(&bad, "module build_bad\nstruct P { x: i64 }\nimpl P { fn get(&self) -> i64 { return self.x } }\nfn main() {}\n").unwrap();
     let out3 = Command::new(bin())
         .args(["build", "--emit=c", bad.to_string_lossy().as_ref()])
         .output()
@@ -296,6 +296,126 @@ fn main() {
             let run = Command::new(&exe).output().unwrap();
             assert!(run.status.success(), "运行失败");
             assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "p=14,6 norm=232");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn build_supports_unit_and_payload_enums_with_match() {
+    let dir = std::env::temp_dir().join(format!("linx_build_enum_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("build_enum.linx");
+    std::fs::write(
+        &src,
+        r#"module build_enum
+
+enum Color { Red, Green, Blue }
+
+enum Shape {
+    Dot,
+    Circle(i64),
+    Rect { w: i64, h: i64 },
+}
+
+fn color_code(c: Color) -> i64 {
+    return match c {
+        Color::Red => 1,
+        Color::Green => 2,
+        Color::Blue => 3,
+    }
+}
+
+fn area(s: Shape) -> i64 {
+    return match s {
+        Shape::Dot => 0,
+        Shape::Circle(r) if r > 10 => r * 100,
+        Shape::Circle(r) => r * r,
+        Shape::Rect { w, h } => w * h,
+    }
+}
+
+fn label(s: Shape) -> string {
+    return match s {
+        Shape::Dot => "dot",
+        Shape::Circle(r) => "circle",
+        Shape::Rect { w, h } => "rect",
+    }
+}
+
+fn main() {
+    let c = Color::Green
+    let n = color_code(c)
+    println("color={n}")
+    let s1 = Shape::Circle(3)
+    let a1 = area(s1)
+    let s2 = Shape::Rect { w: 2, h: 5 }
+    let a2 = area(s2)
+    let s3 = Shape::Circle(12)
+    let a3 = area(s3)
+    let s4 = Shape::Dot
+    let a4 = area(s4)
+    let t = label(s2)
+    println("areas={a1},{a2},{a3},{a4} label={t}")
+}
+"#,
+    )
+    .unwrap();
+    let c_path = dir.join("out.c");
+    let out = Command::new(bin())
+        .args([
+            "build",
+            "--emit=c",
+            "-o",
+            c_path.to_string_lossy().as_ref(),
+            src.to_string_lossy().as_ref(),
+        ])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout={stdout} stderr={stderr}");
+    let c = std::fs::read_to_string(&c_path).unwrap();
+    for needle in [
+        "typedef struct Color {",
+        "#define Color_Green 1",
+        "typedef struct Shape {",
+        "int64_t tag;",
+        "union {",
+        "int64_t f0;",
+        "int64_t w;",
+        "} Shape;",
+        "#define Shape_Rect 2",
+        "((Shape){ .tag = Shape_Circle, .u = { .Circle = { .f0 = 3 } } })",
+        "((Color){ .tag = Color_Green })",
+        "(__m0).u.Circle.f0",
+        "(__m0).u.Rect.w",
+    ] {
+        assert!(c.contains(needle), "缺少 `{needle}`：\n{c}");
+    }
+
+    if let Ok(v) = Command::new("gcc").arg("--version").output() {
+        if v.status.success() {
+            let exe = dir.join(if cfg!(windows) { "prog.exe" } else { "prog" });
+            let cc = Command::new("gcc")
+                .args([
+                    "-std=c11",
+                    "-O0",
+                    c_path.to_string_lossy().as_ref(),
+                    "-o",
+                    exe.to_string_lossy().as_ref(),
+                ])
+                .output()
+                .unwrap();
+            assert!(
+                cc.status.success(),
+                "gcc 编译失败：{}",
+                String::from_utf8_lossy(&cc.stderr)
+            );
+            let run = Command::new(&exe).output().unwrap();
+            assert!(run.status.success());
+            let got = String::from_utf8_lossy(&run.stdout).replace("\r\n", "\n");
+            assert_eq!(got.trim(), "color=2\nareas=9,10,1200,0 label=rect");
         }
     }
     let _ = std::fs::remove_dir_all(&dir);

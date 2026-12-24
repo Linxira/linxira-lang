@@ -112,6 +112,7 @@ enum CType {
     Int,
     Str,
     Struct(String),
+    Enum(String),
 }
 
 #[derive(Clone)]
@@ -125,15 +126,43 @@ impl StructInfo {
     }
 }
 
+#[derive(Clone)]
+enum VariantKind {
+    Unit,
+    /// 按位置绑定的载荷类型（`E::V(a, b)`）；空列表等价于 Unit 载荷。
+    Tuple(Vec<CType>),
+    /// 按字段名绑定的载荷（`E::V { a, b }`）。
+    Struct(Vec<(String, CType)>),
+}
+
+impl VariantKind {
+    fn has_payload(&self) -> bool {
+        match self {
+            VariantKind::Unit => false,
+            VariantKind::Tuple(ts) => !ts.is_empty(),
+            VariantKind::Struct(fs) => !fs.is_empty(),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct EnumInfo {
+    variants: Vec<(String, VariantKind)>,
+}
+
 fn c_type(t: &CType) -> String {
     match t {
         CType::Int => "int64_t".to_string(),
         CType::Str => "const char*".to_string(),
-        CType::Struct(name) => name.clone(),
+        CType::Struct(name) | CType::Enum(name) => name.clone(),
     }
 }
 
-fn resolve_type(t: &Type, structs: &HashMap<String, StructInfo>) -> Result<CType, String> {
+fn resolve_type(
+    t: &Type,
+    structs: &HashMap<String, StructInfo>,
+    enums: &HashMap<String, EnumInfo>,
+) -> Result<CType, String> {
     match t {
         Type::Named { path, args } if args.is_empty() => {
             if matches!(path.as_str(), "i64" | "i32" | "isize" | "int") {
@@ -142,8 +171,12 @@ fn resolve_type(t: &Type, structs: &HashMap<String, StructInfo>) -> Result<CType
                 Ok(CType::Str)
             } else if structs.contains_key(path) {
                 Ok(CType::Struct(path.clone()))
+            } else if enums.contains_key(path) {
+                Ok(CType::Enum(path.clone()))
             } else {
-                Err(format!("C 后端暂不支持类型 `{path}`（仅 i64/string/struct）"))
+                Err(format!(
+                    "C 后端暂不支持类型 `{path}`（仅 i64/string/struct/enum）"
+                ))
             }
         }
         other => Err(format!("C 后端暂不支持类型 {other:?}")),
@@ -163,6 +196,7 @@ fn collect_structs(module: &Module) -> Result<HashMap<String, StructInfo>, Strin
         structs.insert((*name).to_string(), StructInfo { fields: Vec::new() });
     }
     // 可能需要多轮才能解析前向结构体引用；限制轮数避免自引用死循环。
+    let no_enums: HashMap<String, EnumInfo> = HashMap::new();
     let mut pending = raw;
     for _ in 0..64 {
         if pending.is_empty() {
@@ -174,7 +208,7 @@ fn collect_structs(module: &Module) -> Result<HashMap<String, StructInfo>, Strin
             let mut resolved = Vec::new();
             let mut ok = true;
             for f in fields {
-                match resolve_type(&f.ty, &structs) {
+                match resolve_type(&f.ty, &structs, &no_enums) {
                     Ok(t) => resolved.push((f.name.clone(), t)),
                     Err(_) => {
                         ok = false;
@@ -205,12 +239,118 @@ fn collect_structs(module: &Module) -> Result<HashMap<String, StructInfo>, Strin
     Ok(structs)
 }
 
+/// 收集 `enum` 定义：载荷字段解析为 C 类型（标量/字符串/struct/已声明 enum）。
+/// 结构体定义先于枚举生成，因此结构体字段暂时不能是 enum 类型。
+fn collect_enums(
+    module: &Module,
+    structs: &HashMap<String, StructInfo>,
+) -> Result<HashMap<String, EnumInfo>, String> {
+    let mut raw: Vec<(&str, &Vec<Variant>)> = Vec::new();
+    let mut enums: HashMap<String, EnumInfo> = HashMap::new();
+    for item in &module.items {
+        if let ItemKind::Enum(e) = &item.kind {
+            raw.push((e.name.as_str(), &e.variants));
+            enums.insert(
+                e.name.clone(),
+                EnumInfo {
+                    variants: Vec::new(),
+                },
+            );
+        }
+    }
+    let mut pending = raw;
+    for _ in 0..64 {
+        if pending.is_empty() {
+            break;
+        }
+        let mut next_pending = Vec::new();
+        let mut progressed = false;
+        for (name, variants) in pending {
+            let mut resolved_vars = Vec::new();
+            let mut ok = true;
+            for v in variants {
+                let kind = match &v.fields {
+                    VariantFields::Unit => VariantKind::Unit,
+                    VariantFields::Tuple(types) => {
+                        let mut ts = Vec::new();
+                        for t in types {
+                            match resolve_type(t, structs, &enums) {
+                                Ok(ct) => ts.push(ct),
+                                Err(_) => {
+                                    ok = false;
+                                    break;
+                                }
+                            }
+                        }
+                        VariantKind::Tuple(ts)
+                    }
+                    VariantFields::Struct(fields) => {
+                        let mut fs = Vec::new();
+                        for f in fields {
+                            match resolve_type(&f.ty, structs, &enums) {
+                                Ok(ct) => fs.push((f.name.clone(), ct)),
+                                Err(_) => {
+                                    ok = false;
+                                    break;
+                                }
+                            }
+                        }
+                        VariantKind::Struct(fs)
+                    }
+                };
+                if !ok {
+                    break;
+                }
+                resolved_vars.push((v.name.clone(), kind));
+            }
+            if ok {
+                enums.insert(
+                    name.to_string(),
+                    EnumInfo {
+                        variants: resolved_vars,
+                    },
+                );
+                progressed = true;
+            } else {
+                next_pending.push((name, variants));
+            }
+        }
+        if !progressed {
+            let (name, variants) = &next_pending[0];
+            let mut msg = format!("枚举 `{name}` 含 C 后端不支持的载荷类型：");
+            for v in variants.iter() {
+                msg.push_str(&format!("{} ", v.name));
+            }
+            return Err(msg);
+        }
+        pending = next_pending;
+    }
+    if !pending.is_empty() {
+        return Err("枚举载荷类型解析未收敛".to_string());
+    }
+    Ok(enums)
+}
+
+/// 解析 `Enum::Variant` 或 `mod::Enum::Variant` 变体路径。
+fn resolve_variant(g: &Gen, path: &str) -> Option<(String, usize, String, VariantKind)> {
+    let (prefix, vname) = path.rsplit_once("::")?;
+    let ename = prefix.rsplit("::").next().unwrap_or(prefix);
+    let info = g.enums.get(ename)?;
+    for (i, (vn, kind)) in info.variants.iter().enumerate() {
+        if vn == vname {
+            return Some((ename.to_string(), i, vn.clone(), kind.clone()));
+        }
+    }
+    None
+}
+
 /// 函数返回类型：None = void。
 type FnRet = Option<CType>;
 
 struct Gen {
     fns: HashMap<String, FnRet>,
     structs: HashMap<String, StructInfo>,
+    enums: HashMap<String, EnumInfo>,
     locals: HashMap<String, CType>,
     next_temp: usize,
 }
@@ -218,11 +358,14 @@ struct Gen {
 fn param_list(
     f: &FnItem,
     structs: &HashMap<String, StructInfo>,
+    enums: &HashMap<String, EnumInfo>,
 ) -> Result<Vec<(String, CType)>, String> {
     let mut out = Vec::new();
     for p in &f.params {
         match &p.kind {
-            ParamKind::Normal { name, ty } => out.push((name.clone(), resolve_type(ty, structs)?)),
+            ParamKind::Normal { name, ty } => {
+                out.push((name.clone(), resolve_type(ty, structs, enums)?))
+            }
             ParamKind::Receiver(_) => {
                 return Err(format!("方法 `{}` 含接收者，C 后端暂不支持", f.name))
             }
@@ -245,14 +388,15 @@ fn render_params(params: &[(String, CType)]) -> String {
 
 pub(crate) fn generate_c(module: &Module) -> Result<String, String> {
     let structs = collect_structs(module)?;
+    let enums = collect_enums(module, &structs)?;
     let mut fns: Vec<&FnItem> = Vec::new();
     for item in &module.items {
         match &item.kind {
             ItemKind::Fn(f) => fns.push(f),
-            ItemKind::Struct(_) | ItemKind::Const(_) | ItemKind::Static(_) | ItemKind::TypeAlias(_) => {}
+            ItemKind::Struct(_) | ItemKind::Enum(_) | ItemKind::Const(_) | ItemKind::Static(_) | ItemKind::TypeAlias(_) => {}
             other => {
                 return Err(format!(
-                    "C 后端当前只支持函数/结构体/常量/类型别名，遇到 {}",
+                    "C 后端当前只支持函数/结构体/枚举/常量/类型别名，遇到 {}",
                     item_kind_name(other)
                 ))
             }
@@ -282,12 +426,52 @@ pub(crate) fn generate_c(module: &Module) -> Result<String, String> {
         }
         proto.push_str(&format!("}} {name};\n\n"));
     }
+    // 枚举：带标签的 struct + 各变体载荷的 union + 标签常量。
+    let mut enum_names: Vec<&String> = enums.keys().collect();
+    enum_names.sort();
+    for name in &enum_names {
+        let info = &enums[*name];
+        if info.variants.is_empty() {
+            return Err(format!("枚举 `{name}` 为空"));
+        }
+        proto.push_str(&format!("typedef struct {name} {{\n    int64_t tag;\n"));
+        if info.variants.iter().any(|(_, k)| k.has_payload()) {
+            proto.push_str("    union {\n");
+            for (vname, kind) in &info.variants {
+                match kind {
+                    VariantKind::Unit => {}
+                    VariantKind::Tuple(ts) if ts.is_empty() => {}
+                    VariantKind::Tuple(ts) => {
+                        proto.push_str("        struct {\n");
+                        for (i, t) in ts.iter().enumerate() {
+                            proto.push_str(&format!("            {} f{i};\n", c_type(t)));
+                        }
+                        proto.push_str(&format!("        }} {vname};\n"));
+                    }
+                    VariantKind::Struct(fs) if fs.is_empty() => {}
+                    VariantKind::Struct(fs) => {
+                        proto.push_str("        struct {\n");
+                        for (fname, ft) in fs {
+                            proto.push_str(&format!("            {} {fname};\n", c_type(ft)));
+                        }
+                        proto.push_str(&format!("        }} {vname};\n"));
+                    }
+                }
+            }
+            proto.push_str("    } u;\n");
+        }
+        proto.push_str(&format!("}} {name};\n"));
+        for (i, (vname, _)) in info.variants.iter().enumerate() {
+            proto.push_str(&format!("#define {name}_{vname} {i}\n"));
+        }
+        proto.push('\n');
+    }
     let mut sigs: HashMap<String, FnRet> = HashMap::new();
     for f in &fns {
-        let params = param_list(f, &structs)?;
+        let params = param_list(f, &structs, &enums)?;
         let ret = match &f.ret {
             None => None,
-            Some(t) => Some(resolve_type(t, &structs)?),
+            Some(t) => Some(resolve_type(t, &structs, &enums)?),
         };
         sigs.insert(f.name.clone(), ret.clone());
         if f.name == "main" {
@@ -307,7 +491,7 @@ pub(crate) fn generate_c(module: &Module) -> Result<String, String> {
         if f.name == "main" {
             continue;
         }
-        body.push_str(&gen_fn(f, &sigs, &structs)?);
+        body.push_str(&gen_fn(f, &sigs, &structs, &enums)?);
         body.push('\n');
     }
     let Some(main) = main_fn else {
@@ -320,6 +504,7 @@ pub(crate) fn generate_c(module: &Module) -> Result<String, String> {
     let mut g = Gen {
         fns: sigs,
         structs,
+        enums,
         locals: HashMap::new(),
         next_temp: 0,
     };
@@ -345,9 +530,10 @@ fn gen_fn(
     f: &FnItem,
     sigs: &HashMap<String, FnRet>,
     structs: &HashMap<String, StructInfo>,
+    enums: &HashMap<String, EnumInfo>,
 ) -> Result<String, String> {
     let ret = sigs.get(&f.name).cloned().unwrap_or(None);
-    let params = param_list(f, structs)?;
+    let params = param_list(f, structs, enums)?;
     let ret_c = ret.as_ref().map(c_type).unwrap_or_else(|| "void".to_string());
     let mut out = format!(
         "static {ret_c} {}({}) {{\n",
@@ -357,6 +543,7 @@ fn gen_fn(
     let mut g = Gen {
         fns: sigs.clone(),
         structs: structs.clone(),
+        enums: enums.clone(),
         locals: HashMap::new(),
         next_temp: 0,
     };
@@ -393,7 +580,7 @@ fn gen_block(
         if is_stmt || ret.is_none() {
             gen_expr_stmt(g, t, indent, out)?;
         } else {
-            let v = gen_expr(g, t)?;
+            let v = gen_expr_into_temp(g, t, indent, out)?;
             out.push_str(&format!("{}return {v};\n", "    ".repeat(indent)));
         }
     }
@@ -405,7 +592,17 @@ fn expr_ctype(g: &Gen, e: &Expr) -> Option<CType> {
     match e {
         Expr::Int(_) | Expr::Bool(_) | Expr::Char(_) => Some(CType::Int),
         Expr::Str(_) => Some(CType::Str),
-        Expr::Path(name) => g.locals.get(name).cloned(),
+        Expr::Path(name) => {
+            if let Some(t) = g.locals.get(name) {
+                return Some(t.clone());
+            }
+            if let Some((ename, _, _, kind)) = resolve_variant(g, name) {
+                if matches!(kind, VariantKind::Unit) {
+                    return Some(CType::Enum(ename));
+                }
+            }
+            None
+        }
         Expr::Unary { .. } => Some(CType::Int),
         Expr::Binary { op, lhs, rhs } => {
             if op == "+" && (expr_ctype(g, lhs) == Some(CType::Str) || expr_ctype(g, rhs) == Some(CType::Str)) {
@@ -414,11 +611,13 @@ fn expr_ctype(g: &Gen, e: &Expr) -> Option<CType> {
                 Some(CType::Int)
             }
         }
-        Expr::Cast { ty, .. } => resolve_type(ty, &g.structs).ok(),
+        Expr::Cast { ty, .. } => resolve_type(ty, &g.structs, &g.enums).ok(),
         Expr::Call { callee, .. } => match callee.as_ref() {
             Expr::Path(name) => {
                 if name == "println" {
                     None
+                } else if let Some((ename, _, _, _)) = resolve_variant(g, name) {
+                    Some(CType::Enum(ename))
                 } else {
                     g.fns.get(name).and_then(|r| r.clone())
                 }
@@ -431,12 +630,15 @@ fn expr_ctype(g: &Gen, e: &Expr) -> Option<CType> {
             _ => None,
         },
         Expr::StructLit { path, .. } => {
-            if g.structs.contains_key(path) {
+            if let Some((ename, _, _, _)) = resolve_variant(g, path) {
+                Some(CType::Enum(ename))
+            } else if g.structs.contains_key(path) {
                 Some(CType::Struct(path.clone()))
             } else {
                 None
             }
         }
+        Expr::Match { arms, .. } => arms.iter().find_map(|a| expr_ctype(g, &a.body)),
         _ => None,
     }
 }
@@ -451,17 +653,17 @@ fn emit_binding(
 ) -> Result<(), String> {
     let pad = "    ".repeat(indent);
     let kind = if let Some(t) = ty_ann {
-        resolve_type(t, &g.structs)?
+        resolve_type(t, &g.structs, &g.enums)?
     } else if let Some(e) = init {
         expr_ctype(g, e).unwrap_or(CType::Int)
     } else {
         CType::Int
     };
-    g.locals.insert(name.to_string(), kind.clone());
     let decl = c_type(&kind);
     match init {
         Some(e) => {
-            let expr = gen_expr(g, e)?;
+            // 初始化表达式若是 match 等语句化表达式，先降级为语句并取临时变量。
+            let expr = gen_expr_into_temp(g, e, indent, out)?;
             if let Some(actual) = expr_ctype(g, e) {
                 if actual != kind {
                     return Err(format!(
@@ -471,15 +673,19 @@ fn emit_binding(
                     ));
                 }
             }
+            g.locals.insert(name.to_string(), kind);
             out.push_str(&format!("{pad}{decl} {name} = {expr};\n"));
         }
-        None => match kind {
-            CType::Int => out.push_str(&format!("{pad}int64_t {name} = 0;\n")),
-            CType::Str => return Err("C 后端字符串变量需要初始化表达式".to_string()),
-            CType::Struct(_) => {
-                out.push_str(&format!("{pad}{decl} {name} = {{0}};\n"))
+        None => {
+            g.locals.insert(name.to_string(), kind.clone());
+            match kind {
+                CType::Int => out.push_str(&format!("{pad}int64_t {name} = 0;\n")),
+                CType::Str => return Err("C 后端字符串变量需要初始化表达式".to_string()),
+                CType::Struct(_) | CType::Enum(_) => {
+                    out.push_str(&format!("{pad}{decl} {name} = {{0}};\n"))
+                }
             }
-        },
+        }
     }
     Ok(())
 }
@@ -539,7 +745,7 @@ fn gen_stmt(g: &mut Gen, stmt: &Stmt, indent: usize, out: &mut String) -> Result
         }
         Stmt::Assign { target, op, value } => {
             let lv = gen_lvalue(g, target)?;
-            let val = gen_expr(g, value)?;
+            let val = gen_expr_into_temp(g, value, indent, out)?;
             let cop = match op.as_str() {
                 "=" => "=",
                 "+=" => "+=",
@@ -600,9 +806,218 @@ fn gen_stmt(g: &mut Gen, stmt: &Stmt, indent: usize, out: &mut String) -> Result
     Ok(())
 }
 
+/// 表达式若为 `match` 等需要语句化的构造，先降级为 C 语句并返回保存结果的临时变量；
+/// 其它表达式直接生成 C 表达式。
+fn gen_expr_into_temp(
+    g: &mut Gen,
+    e: &Expr,
+    indent: usize,
+    out: &mut String,
+) -> Result<String, String> {
+    match e {
+        Expr::Match { scrutinee, arms } => gen_match_into(g, scrutinee, arms, indent, out),
+        _ => gen_expr(g, e),
+    }
+}
+
+/// 把一个模式针对 `value_expr` 的匹配条件（标签/字面量）与绑定语句拆出来。
+/// 条件在绑定之前求值，绑定语句放进匹配块内，保证 guard 能引用绑定变量。
+fn bind_pat(
+    g: &mut Gen,
+    pat: &Pattern,
+    ty: &CType,
+    value_expr: &str,
+    indent: usize,
+    conds: &mut Vec<String>,
+    bindings: &mut Vec<String>,
+) -> Result<(), String> {
+    let pad = "    ".repeat(indent);
+    match pat {
+        Pattern::Wild => Ok(()),
+        Pattern::Ident(name) => {
+            g.locals.insert(name.clone(), ty.clone());
+            bindings.push(format!(
+                "{pad}{} {name} = {value_expr};",
+                c_type(ty)
+            ));
+            Ok(())
+        }
+        Pattern::Lit(e) => {
+            let v = gen_expr(g, e)?;
+            if expr_ctype(g, e) == Some(CType::Str) {
+                conds.push(format!("(strcmp(({value_expr}), ({v})) == 0)"));
+            } else {
+                conds.push(format!("(({value_expr}) == ({v}))"));
+            }
+            Ok(())
+        }
+        Pattern::Tuple(_) => Err("C 后端 match 暂不支持元组模式".to_string()),
+        Pattern::Variant { path, fields } => {
+            let Some((ename, _idx, vname, kind)) = resolve_variant(g, path) else {
+                return Err(format!("C 后端 match 模式引用了未知变体 `{path}`"));
+            };
+            if let CType::Enum(tn) = ty {
+                if tn != &ename {
+                    return Err(format!(
+                        "C 后端 match 模式枚举不匹配：期望 {tn}，模式是 {ename}::{vname}"
+                    ));
+                }
+            }
+            conds.push(format!("(({value_expr}).tag == {ename}_{vname})"));
+            match kind {
+                VariantKind::Unit => {
+                    if !fields.is_empty() {
+                        return Err(format!(
+                            "C 后端变体 `{path}` 无载荷，但模式给了 {} 个参数",
+                            fields.len()
+                        ));
+                    }
+                    Ok(())
+                }
+                VariantKind::Tuple(ts) => {
+                    if fields.len() != ts.len() {
+                        return Err(format!(
+                            "C 后端变体 `{path}` 模式参数个数不匹配（期望 {}，得到 {}）",
+                            ts.len(),
+                            fields.len()
+                        ));
+                    }
+                    for (i, (p, t)) in fields.iter().zip(ts.iter()).enumerate() {
+                        let field_expr = format!("({value_expr}).u.{vname}.f{i}");
+                        bind_pat(g, p, t, &field_expr, indent, conds, bindings)?;
+                    }
+                    Ok(())
+                }
+                VariantKind::Struct(fs) => {
+                    if fields.len() != fs.len() {
+                        return Err(format!(
+                            "C 后端变体 `{path}` 模式参数个数不匹配（期望 {}，得到 {}）",
+                            fs.len(),
+                            fields.len()
+                        ));
+                    }
+                    for (p, (fname, ft)) in fields.iter().zip(fs.iter()) {
+                        let field_expr = format!("({value_expr}).u.{vname}.{fname}");
+                        bind_pat(g, p, ft, &field_expr, indent, conds, bindings)?;
+                    }
+                    Ok(())
+                }
+            }
+        }
+        Pattern::Struct { path, fields } => {
+            let Some((ename, _idx, vname, kind)) = resolve_variant(g, path) else {
+                return Err(format!(
+                    "C 后端 match 暂不支持结构体模式 `{path}`（仅支持枚举结构体变体）"
+                ));
+            };
+            if let CType::Enum(tn) = ty {
+                if tn != &ename {
+                    return Err(format!(
+                        "C 后端 match 模式枚举不匹配：期望 {tn}，模式是 {ename}::{vname}"
+                    ));
+                }
+            }
+            conds.push(format!("(({value_expr}).tag == {ename}_{vname})"));
+            match kind {
+                VariantKind::Struct(fs) => {
+                    for (fname, opt) in fields {
+                        let Some((_, ft)) = fs.iter().find(|(n, _)| n == fname) else {
+                            return Err(format!(
+                                "C 后端枚举 `{ename}` 变体 `{vname}` 没有字段 `{fname}`"
+                            ));
+                        };
+                        let field_expr = format!("({value_expr}).u.{vname}.{fname}");
+                        match opt {
+                            Some(p) => {
+                                bind_pat(g, p, ft, &field_expr, indent, conds, bindings)?
+                            }
+                            None => bind_pat(
+                                g,
+                                &Pattern::Ident(fname.clone()),
+                                ft,
+                                &field_expr,
+                                indent,
+                                conds,
+                                bindings,
+                            )?,
+                        }
+                    }
+                    Ok(())
+                }
+                _ => Err(format!("C 后端变体 `{path}` 不是结构体变体")),
+            }
+        }
+    }
+}
+
+/// 把 `match` 表达式降级为 C 语句：保存被匹配值到临时变量，逐臂判断标签/字面量并绑定，
+/// 满足 guard 且命中后写入结果临时变量并置完成标志；返回结果临时变量名。
+fn gen_match_into(
+    g: &mut Gen,
+    scrutinee: &Expr,
+    arms: &[MatchArm],
+    indent: usize,
+    out: &mut String,
+) -> Result<String, String> {
+    let pad = "    ".repeat(indent);
+    let pad1 = "    ".repeat(indent + 1);
+    let pad2 = "    ".repeat(indent + 2);
+    let scrut_expr = gen_expr_into_temp(g, scrutinee, indent, out)?;
+    let sty = expr_ctype(g, scrutinee)
+        .ok_or_else(|| format!("C 后端无法推断 match 被匹配表达式类型：{scrutinee:?}"))?;
+    let stmp = format!("__m{}", g.next_temp);
+    g.next_temp += 1;
+    let rty = arms
+        .iter()
+        .find_map(|a| expr_ctype(g, &a.body))
+        .unwrap_or(CType::Int);
+    let rtmp = format!("__r{}", g.next_temp);
+    g.next_temp += 1;
+    let dtmp = format!("__d{}", g.next_temp);
+    g.next_temp += 1;
+    out.push_str(&format!("{pad}{} {stmp} = {scrut_expr};\n", c_type(&sty)));
+    out.push_str(&format!("{pad}{} {rtmp} = {{0}};\n", c_type(&rty)));
+    out.push_str(&format!("{pad}int64_t {dtmp} = 0;\n"));
+    for arm in arms {
+        let saved = g.locals.clone();
+        let mut conds: Vec<String> = Vec::new();
+        let mut bindings: Vec<String> = Vec::new();
+        bind_pat(g, &arm.pat, &sty, &stmp, indent + 1, &mut conds, &mut bindings)?;
+        let cond = if conds.is_empty() {
+            "1".to_string()
+        } else {
+            conds.join(" && ")
+        };
+        out.push_str(&format!("{pad}if (!{dtmp} && ({cond})) {{\n"));
+        for b in &bindings {
+            out.push_str(&format!("{b}\n"));
+        }
+        if let Some(guard) = &arm.guard {
+            let gv = gen_expr(g, guard)?;
+            out.push_str(&format!("{pad1}if ({gv}) {{\n"));
+            let val = gen_expr_into_temp(g, &arm.body, indent + 2, out)?;
+            out.push_str(&format!("{pad2}{rtmp} = {val};\n"));
+            out.push_str(&format!("{pad2}{dtmp} = 1;\n"));
+            out.push_str(&format!("{pad1}}}\n"));
+        } else {
+            let val = gen_expr_into_temp(g, &arm.body, indent + 1, out)?;
+            out.push_str(&format!("{pad1}{rtmp} = {val};\n"));
+            out.push_str(&format!("{pad1}{dtmp} = 1;\n"));
+        }
+        out.push_str(&format!("{pad}}}\n"));
+        g.locals = saved;
+    }
+    Ok(rtmp)
+}
+
 fn gen_expr_stmt(g: &mut Gen, e: &Expr, indent: usize, out: &mut String) -> Result<(), String> {
     let pad = "    ".repeat(indent);
     match e {
+        Expr::Match { scrutinee, arms } => {
+            let v = gen_match_into(g, scrutinee, arms, indent, out)?;
+            out.push_str(&format!("{pad}(void)({v});\n"));
+            Ok(())
+        }
         Expr::If { cond, then, else_ } => {
             let c = gen_expr(g, cond)?;
             out.push_str(&format!("{pad}if ({c}) {{\n"));
@@ -633,7 +1048,7 @@ fn gen_expr_stmt(g: &mut Gen, e: &Expr, indent: usize, out: &mut String) -> Resu
         Expr::Return(opt) => {
             match opt {
                 Some(e) => {
-                    let v = gen_expr(g, e)?;
+                    let v = gen_expr_into_temp(g, e, indent, out)?;
                     out.push_str(&format!("{pad}return {v};\n"));
                 }
                 None => out.push_str(&format!("{pad}return;\n")),
@@ -678,6 +1093,11 @@ fn gen_expr_stmt(g: &mut Gen, e: &Expr, indent: usize, out: &mut String) -> Resu
                                 Some(CType::Struct(s)) => {
                                     return Err(format!(
                                         "C 后端 println 不支持直接打印结构体 `{s}`（请打印其字段）"
+                                    ))
+                                }
+                                Some(CType::Enum(s)) => {
+                                    return Err(format!(
+                                        "C 后端 println 不支持直接打印枚举 `{s}`（请 match 后打印）"
                                     ))
                                 }
                                 None => {
@@ -781,6 +1201,11 @@ fn gen_println_str(g: &Gen, s: &str, indent: usize, out: &mut String) -> Result<
                         "C 后端插值不支持直接打印结构体 `{sn}`（请插值其字段）"
                     ))
                 }
+                CType::Enum(sn) => {
+                    return Err(format!(
+                        "C 后端插值不支持直接打印枚举 `{sn}`（请 match 后插值）"
+                    ))
+                }
             }
             i = j + 1;
             continue;
@@ -822,6 +1247,15 @@ fn gen_expr(g: &mut Gen, e: &Expr) -> Result<String, String> {
         Expr::Path(name) => {
             if g.locals.contains_key(name) {
                 Ok(name.clone())
+            } else if let Some((ename, _idx, vname, kind)) = resolve_variant(g, name) {
+                match kind {
+                    VariantKind::Unit => Ok(format!(
+                        "(({ename}){{ .tag = {ename}_{vname} }})"
+                    )),
+                    _ => Err(format!(
+                        "C 后端枚举变体 `{name}` 需要载荷，请用构造语法调用"
+                    )),
+                }
             } else {
                 Err(format!("未定义变量 `{name}`（C 后端仅支持局部变量）"))
             }
@@ -873,7 +1307,7 @@ fn gen_expr(g: &mut Gen, e: &Expr) -> Result<String, String> {
             Ok(format!("(({a}) {cop} ({b}))"))
         }
         Expr::Cast { expr, ty } => {
-            let target = resolve_type(ty, &g.structs)?;
+            let target = resolve_type(ty, &g.structs, &g.enums)?;
             if target != CType::Int {
                 return Err(format!("C 后端不支持转换为 {}", c_type(&target)));
             }
@@ -902,6 +1336,53 @@ fn gen_expr(g: &mut Gen, e: &Expr) -> Result<String, String> {
             }
         }
         Expr::StructLit { path, fields } => {
+            if let Some((ename, _idx, vname, kind)) = resolve_variant(g, path) {
+                match kind {
+                    VariantKind::Struct(fs) => {
+                        let mut init = Vec::new();
+                        for (fname, opt) in fields {
+                            let Some((_, ft)) = fs.iter().find(|(n, _)| n == fname) else {
+                                return Err(format!(
+                                    "C 后端枚举 `{ename}` 变体 `{vname}` 没有字段 `{fname}`"
+                                ));
+                            };
+                            let val = match opt {
+                                Some(e) => gen_expr(g, e)?,
+                                None => {
+                                    if !g.locals.contains_key(fname) {
+                                        return Err(format!(
+                                            "枚举变体字面量简写 `{fname}` 需要同名局部变量"
+                                        ));
+                                    }
+                                    fname.clone()
+                                }
+                            };
+                            let _ = ft;
+                            init.push(format!(".{fname} = {val}"));
+                        }
+                        return Ok(format!(
+                            "(({ename}){{ .tag = {ename}_{vname}, .u = {{ .{vname} = {{ {} }} }} }})",
+                            init.join(", ")
+                        ));
+                    }
+                    VariantKind::Unit => {
+                        if !fields.is_empty() {
+                            return Err(format!(
+                                "C 后端枚举变体 `{path}` 无字段，但字面量给了 {} 个字段",
+                                fields.len()
+                            ));
+                        }
+                        return Ok(format!(
+                            "(({ename}){{ .tag = {ename}_{vname} }})"
+                        ));
+                    }
+                    VariantKind::Tuple(_) => {
+                        return Err(format!(
+                            "C 后端枚举变体 `{path}` 是元组变体，请用圆括号构造"
+                        ))
+                    }
+                }
+            }
             let Some(info) = g.structs.get(path).cloned() else {
                 return Err(format!("C 后端结构体字面量引用了未知结构体 `{path}`"));
             };
@@ -932,6 +1413,64 @@ fn gen_expr(g: &mut Gen, e: &Expr) -> Result<String, String> {
             let Expr::Path(name) = callee.as_ref() else {
                 return Err("C 后端仅支持直接函数调用".to_string());
             };
+            if let Some((ename, _idx, vname, kind)) = resolve_variant(g, name) {
+                let mut parts = Vec::new();
+                for a in args {
+                    parts.push(gen_expr(g, a)?);
+                }
+                let mut init = vec![format!(".tag = {ename}_{vname}")];
+                match kind {
+                    VariantKind::Unit => {
+                        if !args.is_empty() {
+                            return Err(format!(
+                                "C 后端枚举变体 `{name}` 无载荷，但给了 {} 个参数",
+                                args.len()
+                            ));
+                        }
+                    }
+                    VariantKind::Tuple(ts) => {
+                        if args.len() != ts.len() {
+                            return Err(format!(
+                                "C 后端枚举变体 `{name}` 参数个数不匹配（期望 {}，得到 {}）",
+                                ts.len(),
+                                args.len()
+                            ));
+                        }
+                        if !ts.is_empty() {
+                            let fs: Vec<String> = parts
+                                .iter()
+                                .enumerate()
+                                .map(|(i, p)| format!(".f{i} = {p}"))
+                                .collect();
+                            init.push(format!(
+                                ".u = {{ .{vname} = {{ {} }} }}",
+                                fs.join(", ")
+                            ));
+                        }
+                    }
+                    VariantKind::Struct(fs) => {
+                        if args.len() != fs.len() {
+                            return Err(format!(
+                                "C 后端枚举变体 `{name}` 参数个数不匹配（期望 {}，得到 {}）",
+                                fs.len(),
+                                args.len()
+                            ));
+                        }
+                        let vals: Vec<String> = fs
+                            .iter()
+                            .zip(parts.iter())
+                            .map(|((fname, _), p)| format!(".{fname} = {p}"))
+                            .collect();
+                        if !vals.is_empty() {
+                            init.push(format!(
+                                ".u = {{ .{vname} = {{ {} }} }}",
+                                vals.join(", ")
+                            ));
+                        }
+                    }
+                }
+                return Ok(format!("(({ename}){{ {} }})", init.join(", ")));
+            }
             if !g.fns.contains_key(name) {
                 return Err(format!("C 后端不支持调用 `{name}`（仅用户函数）"));
             }
@@ -951,11 +1490,18 @@ fn gen_expr(g: &mut Gen, e: &Expr) -> Result<String, String> {
         Expr::If { .. } => {
             return Err("C 后端暂不支持 if 表达式（可用 while/条件运算替代）".to_string());
         }
+        Expr::Match { .. } => {
+            return Err(
+                "C 后端 match 表达式仅支持在 let/var/赋值/return/尾表达式/语句位置"
+                    .to_string(),
+            );
+        }
         Expr::Block(b) => {
             let mut tmp = String::new();
             let mut local_g = Gen {
                 fns: g.fns.clone(),
                 structs: g.structs.clone(),
+                enums: g.enums.clone(),
                 locals: g.locals.clone(),
                 next_temp: g.next_temp,
             };

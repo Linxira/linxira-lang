@@ -773,3 +773,75 @@ fn lsp_hover_recovers_from_syntax_error_line() {
     let _ = lsp.child.wait();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn lsp_interface_hash_keeps_importer_cache_on_body_only_edit() {
+    let dir = std::env::temp_dir().join(format!("linx_lsp_rg_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let dep_path = dir.join("dep.linx");
+    let main_path = dir.join("main.linx");
+    let dep_src = "module dep\n\npub fn f(x: i64) -> i64 {\n    return x + 1\n}\n";
+    let main_src = "module main\n\nimport \"dep.linx\"\n\nfn main() {\n    let n: i64 = dep::f(1)\n    println(\"{n}\")\n}\n";
+    std::fs::write(&dep_path, dep_src).unwrap();
+    std::fs::write(&main_path, main_src).unwrap();
+    let dep_uri = format!("file:///{}", dep_path.to_string_lossy().replace('\\', "/"));
+    let main_uri = format!("file:///{}", main_path.to_string_lossy().replace('\\', "/"));
+    let mut lsp = Lsp::start();
+    let _ = lsp.request(1, "initialize", r#"{"capabilities":{}}"#);
+    lsp.notify("initialized", "{}");
+    lsp.notify(
+        "textDocument/didOpen",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{dep_uri}","languageId":"lin","version":1,"text":"{}"}}}}"#,
+            json_escape(dep_src)
+        ),
+    );
+    let _ = lsp.recv();
+    lsp.notify(
+        "textDocument/didOpen",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{main_uri}","languageId":"lin","version":1,"text":"{}"}}}}"#,
+            json_escape(main_src)
+        ),
+    );
+    let _ = lsp.recv();
+    let p1 = lsp.request(
+        2,
+        "textDocument/diagnostic",
+        &format!(r#"{{"textDocument":{{"uri":"{main_uri}"}}}}"#),
+    );
+    assert!(!p1.contains("E-TYPE-MISMATCH"), "{p1}");
+
+    // 只改依赖实现体（导出签名不变）：写盘并 didChange
+    let dep_body = "module dep\n\npub fn f(x: i64) -> i64 {\n    return x + 2\n}\n";
+    std::fs::write(&dep_path, dep_body).unwrap();
+    lsp.notify(
+        "textDocument/didChange",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{dep_uri}","version":2}},"contentChanges":[{{"text":"{}"}}]}}"#,
+            json_escape(dep_body)
+        ),
+    );
+    let _ = lsp.recv();
+    let s_before = lsp.request(3, "linx/stats", "{}");
+    let hits_before = cache_metric(&s_before, "cacheHits");
+    let misses_before = cache_metric(&s_before, "cacheMisses");
+
+    let p2 = lsp.request(
+        4,
+        "textDocument/diagnostic",
+        &format!(r#"{{"textDocument":{{"uri":"{main_uri}"}}}}"#),
+    );
+    assert!(!p2.contains("E-TYPE-MISMATCH"), "{p2}");
+    let s_after = lsp.request(5, "linx/stats", "{}");
+    let hits_after = cache_metric(&s_after, "cacheHits");
+    let misses_after = cache_metric(&s_after, "cacheMisses");
+    assert!(
+        hits_after == hits_before + 1 && misses_after == misses_before,
+        "仅实现体变化时导入方应命中缓存（红绿增量）：before={s_before} after={s_after}"
+    );
+    let _ = lsp.request(6, "shutdown", "null");
+    lsp.notify("exit", "null");
+    let _ = lsp.child.wait();
+    let _ = std::fs::remove_dir_all(&dir);
+}

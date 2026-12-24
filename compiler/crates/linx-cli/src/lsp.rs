@@ -130,6 +130,8 @@ struct CachedAnalysis {
     diags: Vec<Diag>,
     /// 直接 import 的依赖文件路径（规范化键），用于编辑依赖时使缓存失效。
     deps: Vec<String>,
+    /// 本文件导出接口（pub 项）的指纹：仅当接口变化时才失效依赖它的文档缓存。
+    interface: u64,
 }
 
 #[derive(Default)]
@@ -164,19 +166,42 @@ impl Server {
         }
         let diags = analyze_source(path, text);
         let deps = import_dep_paths(path, text);
-        self.cache
-            .borrow_mut()
-            .entries
-            .insert(key, CachedAnalysis { hash, diags: diags.clone(), deps });
+        let interface = interface_hash(text);
+        self.cache.borrow_mut().entries.insert(
+            key,
+            CachedAnalysis {
+                hash,
+                diags: diags.clone(),
+                deps,
+                interface,
+            },
+        );
         diags
     }
 
-    /// 某文件被打开/编辑/关闭：删除它自己的缓存，以及所有直接依赖它的文档缓存。
-    fn invalidate_path(&self, path: &str) {
+    /// 某文件被打开/编辑/关闭：删除它自己的缓存；仅当导出接口指纹变化（或未知）时
+    /// 才反向失效直接依赖它的文档缓存（红绿增量近似：实现体变化不重算导入方）。
+    fn invalidate_path(&self, path: &str, new_text: Option<&str>) {
         let key = norm_key(path);
+        let new_iface = match new_text {
+            Some(t) => Some(interface_hash(t)),
+            None => std::fs::read_to_string(path).ok().map(|t| interface_hash(&t)),
+        };
+        let changed = {
+            let c = self.cache.borrow();
+            match (c.entries.get(&key).map(|e| e.interface), new_iface) {
+                (Some(old), Some(new)) => old != new,
+                // 没有旧记录或读不到新内容：保守失效依赖方
+                _ => true,
+            }
+        };
         let mut c = self.cache.borrow_mut();
-        c.entries
-            .retain(|k, e| k != &key && !e.deps.iter().any(|d| d == &key));
+        if changed {
+            c.entries
+                .retain(|k, e| k != &key && !e.deps.iter().any(|d| d == &key));
+        } else {
+            c.entries.remove(&key);
+        }
     }
 
     fn handle(&mut self, msg: Json) -> Outcome {
@@ -302,8 +327,8 @@ impl Server {
                     params.get_path("textDocument.uri").and_then(Json::as_str),
                     params.get_path("textDocument.text").and_then(Json::as_str),
                 ) {
-                    self.invalidate_path(&uri_to_path(uri));
                     self.docs.insert(uri.to_string(), text.to_string());
+                    self.invalidate_path(&uri_to_path(uri), Some(text));
                     Outcome::Send(self.publish(uri))
                 } else {
                     Outcome::None
@@ -338,8 +363,8 @@ impl Server {
                             None => new_text.to_string(),
                         };
                     }
-                    self.invalidate_path(&uri_to_path(uri));
-                    self.docs.insert(uri.to_string(), text);
+                    self.docs.insert(uri.to_string(), text.clone());
+                    self.invalidate_path(&uri_to_path(uri), Some(&text));
                 }
                 Outcome::Send(self.publish(uri))
             }
@@ -347,8 +372,8 @@ impl Server {
                 let Some(uri) = params.get_path("textDocument.uri").and_then(Json::as_str) else {
                     return Outcome::None;
                 };
-                self.invalidate_path(&uri_to_path(uri));
                 self.docs.remove(uri);
+                self.invalidate_path(&uri_to_path(uri), None);
                 Outcome::Send(publish_diagnostics(uri, &[]))
             }
             "textDocument/hover" => {
@@ -1962,6 +1987,44 @@ fn norm_key(path: &str) -> String {
 }
 
 /// 解析文档源码中的直接 import，返回规范化依赖路径（用于缓存反向失效）。
+/// 导出接口指纹：仅哈希 `pub` 顶层项的 AST 调试表示；解析失败时退回全文哈希。
+fn interface_hash(text: &str) -> u64 {
+    let Some(module) = parse_lenient(text) else {
+        return fnv1a(text.as_bytes());
+    };
+    let mut buf = String::new();
+    for item in &module.items {
+        if !item.is_pub {
+            continue;
+        }
+        // 只取导出签名/字段/变体，不包含函数体与行号，避免实现体变化误判。
+        match &item.kind {
+            ItemKind::Fn(f) => {
+                buf.push_str(&format!(
+                    "fn {} {:?} {:?} -> {:?}\n",
+                    f.name, f.generics, f.params, f.ret
+                ));
+            }
+            ItemKind::Struct(st) => {
+                buf.push_str(&format!("struct {:?}\n", st));
+            }
+            ItemKind::Enum(e) => {
+                buf.push_str(&format!("enum {:?}\n", e));
+            }
+            ItemKind::Const(c) | ItemKind::Static(c) => {
+                buf.push_str(&format!("const {:?}\n", c));
+            }
+            ItemKind::TypeAlias(t) => {
+                buf.push_str(&format!("type {:?}\n", t));
+            }
+            other => {
+                buf.push_str(&format!("{:?}\n", other));
+            }
+        }
+    }
+    fnv1a(buf.as_bytes())
+}
+
 fn import_dep_paths(path: &str, text: &str) -> Vec<String> {
     let Ok(module) = parse(text) else {
         return Vec::new();

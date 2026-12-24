@@ -15,4 +15,4 @@ pub use debug::{
     BindingInfo, BreakKind, Breakpoint, CallFrame, FrameInfo, Pause, PauseKind, Resume, StepMode,
     Watch,
 };
-pub use interp::{GcCounters, Interp, RunOutcome};
+pub use interp::{GcCounters, Interp, ReplReply, RunOutcome};

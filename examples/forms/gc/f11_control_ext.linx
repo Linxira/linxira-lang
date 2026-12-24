@@ -1,0 +1,53 @@
+// 基本形式 · f11 扩展控制流、字符串与序列方法（GC 档 .linx）
+// 覆盖：loop + break/continue、while let 解构 Option、字符串转义/查找/切片/替换、
+//       字符与行切分、Vec 的 insert/remove/swap/resize/extend/truncate/fill。
+module f11_control_ext
+
+fn main() {
+    var n = 0
+    var sum = 0
+    loop {
+        n += 1
+        if n % 2 == 0 {
+            continue
+        }
+        sum += n
+        if n >= 9 {
+            break
+        }
+    }
+
+    var stack = [1, 2, 3, 4]
+    var popped = 0
+    while let Some(x) = stack.pop() {
+        popped += x
+    }
+
+    var v = [3, 1, 2]
+    v.insert(1, 9)
+    v.swap(0, 3)
+    v.resize(5, 7)
+    v.extend([8, 9])
+    v.truncate(6)
+    let removed = v.remove(0)
+    var filled = [0, 0]
+    filled.fill(4)
+
+    let text = "  Linxira Lang  "
+    let trimmed = text.trim()
+    let found = trimmed.find("Lang")
+    let sub = trimmed.slice(0, 7)
+    let rep = trimmed.replace("Lang", "Compiler")
+    let at = trimmed.char_at(0)
+    let chars = "ab".chars()
+    let lines = "a\nb".lines()
+    let words = "one  two\tthree".split_whitespace()
+    let nested = "lnx_ok".replace("lnx", "linx")
+
+    println("loop sum={sum} n={n}")
+    println("popped={popped} stack_left={stack.len()}")
+    println("v={v:?} removed={removed} filled={filled:?}")
+    println("trim=[{trimmed}] found={found} sub={sub} rep={rep} at={at}")
+    println("chars={chars:?} lines={lines.len()} words={words.len()} nested={nested}")
+    println("escape=[line1\nline2\t\"q\"]")
+}

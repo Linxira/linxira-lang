@@ -86,6 +86,14 @@ fn expected(stem: &str) -> &'static str {
              destructure 8,9\n\
              msg=odd\n"
         }
+        "f11_control_ext" => {
+            "loop sum=25 n=9\n\
+             popped=10 stack_left=0\n\
+             v=[9, 1, 3, 7, 8] removed=2 filled=[4, 4]\n\
+             trim=[Linxira Lang] found=Some(8) sub=Linxira rep=Linxira Compiler at=Some('L')\n\
+             chars=['a', 'b'] lines=2 words=3 nested=linx_ok\n\
+             escape=[line1\nline2\t\"q\"]\n"
+        }
         other => panic!("缺少 {other} 的期望输出"),
     }
 }
@@ -102,7 +110,7 @@ fn all_paired_forms_run_and_match_across_tiers() {
         })
         .collect();
     stems.sort();
-    assert!(stems.len() >= 10, "双档基本形式示例数量不足：{stems:?}");
+    assert!(stems.len() >= 11, "双档基本形式示例数量不足：{stems:?}");
 
     for stem in &stems {
         let gc_path = gc_dir.join(format!("{stem}.linx"));

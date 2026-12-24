@@ -232,14 +232,14 @@ fn insert_sort(xs: Vec<i32>) -> Vec<i32>
 
 ## 9. 工具链命令
 
-> 语法原型已实现：`linx parse [--dump] <files...>`、`linx check <files...>`（见 `compiler/`）。下列为完整工具链的命令面；调试与 TUI 详见 [10-cli-tui.md](10-cli-tui.md)。
+> 语法原型已实现：`linx parse [--dump] <files...>`、`linx check [--format=text|json] <files...>`、`linx run`、`linx debug`、`linx repl [--gc=...] [--gc-stats] [--script]`、`linx lsp`（见 `compiler/`）。下列为完整工具链的命令面；调试与 TUI 详见 [10-cli-tui.md](10-cli-tui.md)。
 
 ```
-linx check  [--min-tier=...]
+linx check  [--min-tier=...] [--format=text|json]
 linx build  [--profile=dev|release] [--gc=mark-sweep|generational|off] [--no-gc] [--target=...] [--emit=obj|staticlib]
 linx run    [--debug] file.linx | file.lin
 linx debug  [--ui=cli|tui|auto] [--script <file>] [--break file:line] [--trace-events] [--sched=deterministic] file
-linx repl   [--ui=cli|tui]                # .linx base 子集交互求值
+linx repl   [--gc=mark-sweep|generational|off] [--gc-stats] [--script <file>]   # .linx base 子集交互求值
 linx dap                                  # Debug Adapter Protocol（stdio），与 linx debug 共用调试内核
 linx prove  [--async]
 linx audit  --trust

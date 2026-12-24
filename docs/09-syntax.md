@@ -69,14 +69,14 @@ fn insert_sort(xs: Vec<i32>) -> Vec<i32>
 | 整数 | `42`、`1_000_000`、`0xff`、`0b1010`、`0o777`，可加后缀 `i8..i128/isize/u8..u128/usize`（如 `0u8`） |
 | 浮点 | `1.0`、`1.5e9`，可加 `f32`/`f64`；`0..n` 里的 `..` 不会被当作小数点 |
 | 布尔 / 字符 | `true`、`false`；`'x'`、`'\n'` |
-| 字符串 | `"..."`，支持 `{expr}` 插值与 `{expr:?}`、`{expr:x}` 等格式说明，`{{`/`}}` 转义 |
+| 字符串 | `"..."`，支持 `\n` `\t` `\r` `\0` `\\` `\"` `\'` 转义、`{expr}` 插值与 `{expr:?}`、`{expr:x}` 等格式说明、`{{`/`}}` 转义；插值表达式内可嵌套字符串字面量（写作 `\"...\"`） |
 | 分隔 | **不写分号**：语句以换行或 `;` 分隔（`;` 可省略，仅作显式分隔符）；列表尾逗号可选 |
 
 保留字：
 
 ```
 as break const continue else enum extern false fn for ghost if impl import in
-lemma let match module mut pre post proof pub requires ensures invariant decreases
+lemma let loop match module mut pre post proof pub requires ensures invariant decreases
 return self Self spec spawn scope static struct trait true type unsafe var while
 forall exists
 ```
@@ -209,12 +209,19 @@ for i := 0; i < n; i += 1 { ... }       // C 风格三段式
 while cond invariant P decreases d {    // 循环（可带规格子句）
     ...
 }
+while let Some(x) = iter.next() {      // 模式匹配循环：不匹配即退出
+    ...
+}
+loop {                                 // 无限循环，靠 break 退出
+    if done { break }
+}
 
 scope { spawn worker(1, ch) }           // 结构化并发
 ```
 
 - **可变绑定只有 `var`，没有 `let mut`**（`&mut` 只用于借用类型/表达式）。
-- 块是表达式；`if` / `if let` / `match` 是表达式；`while` / `for` 只在语句位置。
+- 块是表达式；`if` / `if let` / `match` / `loop` 是表达式；`while` / `while let` / `for` 只在语句位置。
+- `loop { ... }` 反复执行块直到 `break`（`continue` 跳过本轮）；当前 `break` 不携带值（`break expr`、循环标签留待后续）。
 - `?` 是后缀表达式，只做值传播。
 - 语句末尾的 `;` 可写可不写；同一行多语句用 `;` 分隔。
 
@@ -247,7 +254,8 @@ as 类型
 - **量词**（spec/契约位置）：`forall |i: int, j: int| expr`、`exists |d: int| expr`；蕴含用 `=>`，等价用 `<=>`。
 - **并发**：`scope { ... }` 块内可 `spawn expr`；`Chan<T>` 提供 `send/close`，`for v in ch` 消费。
 - **unsafe 块**：`unsafe[pre: P] { ... }`（必须带契约；无裸 `unsafe { }`）。
-- **字符串插值**：`"ratio {num}/{den} = {bytes:?}"`；`{...}` 内允许表达式（如 `{buf[0..n]}`）。v0 解析器把字符串内容当作不透明串，插值内部表达式在后续类型检查阶段接入解析。
+- **字符串插值**：`"ratio {num}/{den} = {bytes:?}"`；`{...}` 内允许表达式（如 `{buf[0..n]}`），字符串字面量在插值内写作 `\"...\"`（运行时先还原外层转义再解析表达式）。字符串支持 `len/is_empty/trim/trim_start/trim_end/to_lowercase/to_uppercase/split/split_whitespace/lines/chars/as_bytes/find/replace/slice/char_at/contains/starts_with/ends_with/repeat/parse_i64/parse_f64/to_string`。
+- **序列（数组 / Vec）内建方法**：`len/capacity/is_empty/push/pop/first/last/get/contains/clone/to_vec/join/sort/reverse/clear/copy_from_slice/insert/remove/swap/truncate/resize/extend/fill`。
 - **结构体字面量限制**：`if` / `while` / `match` / `for` 的条件位置禁止把 `{` 解析为结构体字面量（与 Rust 相同；`if cond { ... }` 里的 `{` 一定是块）。
 - **空参数调用与具名参数**：不支持具名实参。`Chan::new(16)` 而不是 `Chan::new(cap = 16)`。
 
@@ -288,11 +296,11 @@ as 类型
 
 ## 10. 语法相关的未决问题（不阻塞 v0）
 
-- 或模式 `A | B`、`mut` 绑定模式、切片模式 `[a, b]`、`..rest`。
+- 循环标签与 `break expr`（带值跳出循环）、或模式 `A | B`、`mut` 绑定模式、切片模式 `[a, b]`、`..rest`。
 - 开放范围 `a..`、`..b`、`..=b`。
 - 具名/默认参数是否作为可选语法（当前明确不支持）。
 - `where` 子句、关联类型（`trait Iter { type Item }`）、`dyn Trait` / `impl Trait`。
 - 效果行在表面语法的必写程度（当前可省略；`.lini` 中完整记录）。
 - 宏/元编程（当前语法没有宏；`println` 是普通函数）。
 - 结构体字面量中的 `..base`（函数式更新）。
-- 字符串插值内部表达式在 parser 中的正式接入（当前保留为不透明串）。
+- Unicode 转义（`\u{...}`）与原始字符串字面量（当前支持常用 ASCII 转义与嵌套插值字符串）。

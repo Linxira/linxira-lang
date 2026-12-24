@@ -1131,6 +1131,17 @@ impl Parser {
 
             if self.at_kw(Kw::While) {
                 self.bump();
+                if self.eat_kw(Kw::Let) {
+                    let pat = self.parse_pattern()?;
+                    self.expect(&Tok::Eq, "`=`")?;
+                    let value = self.parse_expr_cond()?;
+                    let body = self.parse_block()?;
+                    stmts.push(SpannedStmt {
+                        stmt: Stmt::WhileLet { pat, value, body },
+                        line,
+                    });
+                    continue;
+                }
                 let cond = self.parse_expr_cond()?;
                 let specs = self.parse_specs()?;
                 let body = self.parse_block()?;
@@ -1580,6 +1591,11 @@ impl Parser {
                 }
             }
             Tok::LBrace => Ok(Expr::Block(self.parse_block()?)),
+            Tok::Kw(Kw::Loop) => {
+                self.bump();
+                let block = self.parse_block()?;
+                Ok(Expr::Loop(block))
+            }
             Tok::Kw(Kw::If) => self.parse_if_expr(),
             Tok::Kw(Kw::Match) => self.parse_match_expr(),
             Tok::Kw(Kw::Scope) => {

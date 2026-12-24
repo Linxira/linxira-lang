@@ -78,6 +78,17 @@ pub struct RunOutcome {
     pub gc: GcCounters,
 }
 
+/// 一次 REPL 求值的结果。
+#[derive(Debug, Clone, Default)]
+pub struct ReplReply {
+    /// 本次求值产生的程序输出（stdout）。
+    pub output: String,
+    /// 表达式/绑定值（`Unit` 时为空）。
+    pub value: Option<String>,
+    /// 本次输入定义的新条目名（fn/struct/enum/...）。
+    pub defined: Vec<String>,
+}
+
 pub struct Interp {
     fns: HashMap<(String, String), FnItem>,
     methods: HashMap<(String, String), MethodEntry>,
@@ -115,6 +126,8 @@ pub struct Interp {
     /// 规范文件路径 -> 源码行（供 `list` 与暂停时显示源码行）。
     sources: HashMap<String, Vec<String>>,
     debug_quit: bool,
+    /// REPL 的持久顶层环境（首次求值时创建）。
+    repl_env: Option<Env>,
 }
 
 impl Default for Interp {
@@ -169,6 +182,7 @@ impl Interp {
             module_files: HashMap::new(),
             sources: HashMap::new(),
             debug_quit: false,
+            repl_env: None,
         })
     }
 
@@ -434,6 +448,121 @@ impl Interp {
         }
     }
 
+    // ----------------------------- REPL --------------------------------------
+
+    fn repl_env(&mut self) -> Env {
+        if self.repl_env.is_none() {
+            self.repl_env = Some(Env::new("__repl__"));
+        }
+        self.repl_env.clone().unwrap()
+    }
+
+    /// 在持久顶层环境里求值一段 REPL 输入（语句/表达式/顶层条目定义）。
+    pub fn repl_eval(&mut self, src: &str) -> Result<ReplReply, String> {
+        let trimmed = src.trim();
+        if trimmed.is_empty() {
+            return Ok(ReplReply::default());
+        }
+        let env = self.repl_env();
+        let out_mark = self.stdout.len();
+
+        // 顶层条目定义：fn / struct / enum / trait / impl / const / static / type / spec / lemma
+        if looks_like_item(trimmed) {
+            let wrapped = format!("module __repl__\n{trimmed}\n");
+            let module = parse(&wrapped).map_err(|d| format_repl_diag(d, 1))?;
+            if module.items.is_empty() {
+                return Err("没有可定义的条目".to_string());
+            }
+            let mut defined = Vec::new();
+            for it in &module.items {
+                collect_item_names(&it.kind, &mut defined);
+            }
+            self.register_module(&module);
+            let output = self.stdout[out_mark..].to_string();
+            return Ok(ReplReply {
+                output,
+                value: None,
+                defined,
+            });
+        }
+
+        let wrapped = format!("module __repl__\nfn __repl__() {{\n{trimmed}\n}}\n");
+        let module = parse(&wrapped).map_err(|d| format_repl_diag(d, 2))?;
+        let f = module
+            .items
+            .iter()
+            .find_map(|it| match &it.kind {
+                ItemKind::Fn(f) => Some(f),
+                _ => None,
+            })
+            .ok_or_else(|| "无法把输入解析为语句或表达式".to_string())?;
+
+        self.env_stack.push(env.clone());
+        let base_temps = self.temps.len();
+        let result: EvalResult<Option<Value>> = (|| {
+            for s in &f.body.stmts {
+                self.eval_stmt(&s.stmt, &env)?;
+            }
+            match &f.body.tail {
+                Some(tail) => Ok(Some(self.eval_expr(tail, &env)?)),
+                None => Ok(None),
+            }
+        })();
+        self.temps.truncate(base_temps);
+        self.env_stack.pop();
+        let output = self.stdout[out_mark..].to_string();
+
+        match result {
+            Err(Signal::Error(e)) => Err(e),
+            Err(_) => Err("求值被中断".to_string()),
+            Ok(v) => {
+                let value = match v {
+                    Some(Value::Unit) => None,
+                    Some(val) => Some(debug_value(&self.heap, &val)),
+                    None => last_binding(&f.body, &env, &self.heap),
+                };
+                Ok(ReplReply {
+                    output,
+                    value,
+                    defined: Vec::new(),
+                })
+            }
+        }
+    }
+
+    /// 当前 REPL 顶层绑定（`name = value`，可变绑定带 `(var)`）。
+    pub fn repl_bindings(&self) -> Vec<String> {
+        let Some(env) = &self.repl_env else {
+            return Vec::new();
+        };
+        env.visible_bindings()
+            .iter()
+            .map(|(n, v, m)| {
+                format!(
+                    "{n} = {}{}",
+                    debug_value(&self.heap, v),
+                    if *m { " (var)" } else { "" }
+                )
+            })
+            .collect()
+    }
+
+    /// 清空 REPL 绑定（已定义的函数/类型保留）。
+    pub fn repl_clear(&mut self) {
+        self.repl_env = None;
+    }
+
+    /// 主动回收一次并让 REPL 顶层绑定作为根参与标记。
+    pub fn repl_gc(&mut self) {
+        if let Some(env) = self.repl_env.clone() {
+            self.env_stack.push(env);
+            self.collect_now();
+            self.env_stack.pop();
+        } else {
+            self.collect_now();
+        }
+    }
+
     // ----------------------------- 调用与执行 -----------------------------
 
     fn call_function(&mut self, module: &str, f: &FnItem, args: &[Value]) -> EvalResult<Value> {
@@ -578,6 +707,29 @@ impl Interp {
                         break;
                     }
                     match self.eval_block(body, env) {
+                        Ok(_) => {}
+                        Err(Signal::Break) => break,
+                        Err(Signal::Continue) => continue,
+                        Err(other) => return Err(other),
+                    }
+                }
+                Ok(())
+            }
+            Stmt::WhileLet { pat, value, body } => {
+                loop {
+                    let v = self.eval_expr(value, env)?;
+                    let mut binds = HashMap::new();
+                    if !match_pattern(pat, &v, &self.heap, &mut binds) {
+                        break;
+                    }
+                    let loop_env = env.child();
+                    for (k, val) in binds {
+                        loop_env.define(&k, val, false);
+                    }
+                    self.env_stack.push(loop_env.clone());
+                    let r = self.eval_block(body, &loop_env);
+                    self.env_stack.pop();
+                    match r {
                         Ok(_) => {}
                         Err(Signal::Break) => break,
                         Err(Signal::Continue) => continue,
@@ -872,6 +1024,17 @@ impl Interp {
                 }
             }
             Expr::Block(b) => self.eval_block(b, env),
+            Expr::Loop(body) => {
+                loop {
+                    match self.eval_block(body, env) {
+                        Ok(_) => {}
+                        Err(Signal::Break) => break,
+                        Err(Signal::Continue) => continue,
+                        Err(other) => return Err(other),
+                    }
+                }
+                Ok(Value::Unit)
+            }
             Expr::If { cond, then, else_ } => {
                 let c = self.eval_expr(cond, env)?;
                 if as_bool(&c).map_err(Signal::Error)? {
@@ -1291,6 +1454,104 @@ impl Interp {
         match &recv {
             Value::Str(s) => match name {
                 "len" => return Ok(Value::Int(s.chars().count() as i64)),
+                "is_empty" => return Ok(Value::Bool(s.is_empty())),
+                "trim_start" => return Ok(Value::Str(s.trim_start().to_string())),
+                "trim_end" => return Ok(Value::Str(s.trim_end().to_string())),
+                "chars" => {
+                    let items: Vec<Value> = s.chars().map(Value::Char).collect();
+                    return Ok(self.mk_array(items));
+                }
+                "lines" => {
+                    let items: Vec<Value> = s
+                        .lines()
+                        .map(|l| Value::Str(l.to_string()))
+                        .collect();
+                    return Ok(self.mk_array(items));
+                }
+                "split_whitespace" => {
+                    let items: Vec<Value> = s
+                        .split_whitespace()
+                        .map(|p| Value::Str(p.to_string()))
+                        .collect();
+                    return Ok(self.mk_array(items));
+                }
+                "char_at" => {
+                    let idx = match args.first() {
+                        Some(v) => as_int(v).map_err(Signal::Error)?,
+                        None => return err("char_at 缺少下标"),
+                    };
+                    if idx < 0 {
+                        return Ok(self.mk_none());
+                    }
+                    return Ok(match s.chars().nth(idx as usize) {
+                        Some(c) => self.mk_some(Value::Char(c)),
+                        None => self.mk_none(),
+                    });
+                }
+                "slice" => {
+                    let start = match args.first() {
+                        Some(v) => as_int(v).map_err(Signal::Error)?,
+                        None => return err("slice 缺少起始下标"),
+                    };
+                    let end = match args.get(1) {
+                        Some(v) => as_int(v).map_err(Signal::Error)?,
+                        None => return err("slice 缺少结束下标"),
+                    };
+                    let total = s.chars().count() as i64;
+                    let a = start.clamp(0, total) as usize;
+                    let b = end.clamp(0, total) as usize;
+                    let sub: String = if b <= a {
+                        String::new()
+                    } else {
+                        s.chars().skip(a).take(b - a).collect()
+                    };
+                    return Ok(Value::Str(sub));
+                }
+                "find" => {
+                    let needle = args
+                        .first()
+                        .ok_or_else(|| Signal::Error("find 缺少参数".to_string()))?;
+                    let pos = match needle {
+                        Value::Str(t) => s.find(t.as_str()).map(|b| s[..b].chars().count() as i64),
+                        Value::Char(c) => s.find(*c).map(|b| s[..b].chars().count() as i64),
+                        other => {
+                            return err(format!(
+                                "find 的参数必须是字符串或字符，得到 {}",
+                                other.type_name()
+                            ))
+                        }
+                    };
+                    return Ok(match pos {
+                        Some(i) => self.mk_some(Value::Int(i)),
+                        None => self.mk_none(),
+                    });
+                }
+                "replace" => {
+                    let from = args
+                        .first()
+                        .ok_or_else(|| Signal::Error("replace 缺少被替换内容".to_string()))?;
+                    let to = match args.get(1) {
+                        Some(Value::Str(t)) => t.clone(),
+                        Some(other) => {
+                            return err(format!(
+                                "replace 的替换文本必须是字符串，得到 {}",
+                                other.type_name()
+                            ))
+                        }
+                        None => return err("replace 缺少替换文本"),
+                    };
+                    let out = match from {
+                        Value::Str(f) => s.replace(f.as_str(), &to),
+                        Value::Char(c) => s.replace(*c, &to),
+                        other => {
+                            return err(format!(
+                                "replace 的被替换内容必须是字符串或字符，得到 {}",
+                                other.type_name()
+                            ))
+                        }
+                    };
+                    return Ok(Value::Str(out));
+                }
                 "split" => {
                     let sep = args
                         .first()
@@ -1509,6 +1770,119 @@ impl Interp {
                         let n = dst.len().min(src_items.len());
                         for i in 0..n {
                             dst[i] = src_items[i].clone();
+                        }
+                        return Ok(Value::Unit);
+                    }
+                    "get" => {
+                        let idx = match args.first() {
+                            Some(v) => as_int(v).map_err(Signal::Error)?,
+                            None => return err("get 缺少下标"),
+                        };
+                        let item = if idx < 0 {
+                            None
+                        } else {
+                            self.heap.seq_items(id).get(idx as usize).cloned()
+                        };
+                        return Ok(match item {
+                            Some(v) => self.mk_some(v),
+                            None => self.mk_none(),
+                        });
+                    }
+                    "insert" => {
+                        let idx = match args.first() {
+                            Some(v) => as_int(v).map_err(Signal::Error)?,
+                            None => return err("insert 缺少下标"),
+                        };
+                        let val = match args.get(1) {
+                            Some(v) => v.clone(),
+                            None => return err("insert 缺少插入值"),
+                        };
+                        let len = self.heap.seq_items(id).len() as i64;
+                        let at = idx.clamp(0, len) as usize;
+                        self.heap.seq_items_mut(id).insert(at, val);
+                        return Ok(Value::Unit);
+                    }
+                    "remove" => {
+                        let idx = match args.first() {
+                            Some(v) => as_int(v).map_err(Signal::Error)?,
+                            None => return err("remove 缺少下标"),
+                        };
+                        let len = self.heap.seq_items(id).len();
+                        if idx < 0 || idx as usize >= len {
+                            return err(format!("remove 下标越界：{idx}（长度 {len}）"));
+                        }
+                        let v = self.heap.seq_items_mut(id).remove(idx as usize);
+                        return Ok(v);
+                    }
+                    "swap" => {
+                        let i = match args.first() {
+                            Some(v) => as_int(v).map_err(Signal::Error)?,
+                            None => return err("swap 缺少第一个下标"),
+                        };
+                        let j = match args.get(1) {
+                            Some(v) => as_int(v).map_err(Signal::Error)?,
+                            None => return err("swap 缺少第二个下标"),
+                        };
+                        let len = self.heap.seq_items(id).len() as i64;
+                        if i < 0 || j < 0 || i >= len || j >= len {
+                            return err(format!("swap 下标越界：{i},{j}（长度 {len}）"));
+                        }
+                        self.heap.seq_items_mut(id).swap(i as usize, j as usize);
+                        return Ok(Value::Unit);
+                    }
+                    "truncate" => {
+                        let n = match args.first() {
+                            Some(v) => as_int(v).map_err(Signal::Error)?,
+                            None => return err("truncate 缺少长度"),
+                        };
+                        if n < 0 {
+                            return err("truncate 长度不能为负");
+                        }
+                        self.heap.seq_items_mut(id).truncate(n as usize);
+                        return Ok(Value::Unit);
+                    }
+                    "resize" => {
+                        let n = match args.first() {
+                            Some(v) => as_int(v).map_err(Signal::Error)?,
+                            None => return err("resize 缺少长度"),
+                        };
+                        let val = match args.get(1) {
+                            Some(v) => v.clone(),
+                            None => return err("resize 缺少填充值"),
+                        };
+                        if n < 0 {
+                            return err("resize 长度不能为负");
+                        }
+                        self.heap.seq_items_mut(id).resize(n as usize, val);
+                        return Ok(Value::Unit);
+                    }
+                    "extend" => {
+                        let src = match args.first() {
+                            Some(Value::Array(sid)) | Some(Value::Vec(sid)) => {
+                                if *sid == id {
+                                    self.heap.seq_items(id).clone()
+                                } else {
+                                    self.heap.seq_items(*sid).clone()
+                                }
+                            }
+                            Some(other) => {
+                                return err(format!(
+                                    "extend 需要数组/Vec，得到 {}",
+                                    other.type_name()
+                                ))
+                            }
+                            None => return err("extend 缺少参数"),
+                        };
+                        self.heap.seq_items_mut(id).extend(src);
+                        return Ok(Value::Unit);
+                    }
+                    "fill" => {
+                        let val = match args.first() {
+                            Some(v) => v.clone(),
+                            None => return err("fill 缺少填充值"),
+                        };
+                        for item in self.heap.seq_items_mut(id).iter_mut() {
+                            *item = val.clone();
                         }
                         return Ok(Value::Unit);
                     }
@@ -1972,59 +2346,95 @@ impl Interp {
         let mut out = String::new();
         while i < chars.len() {
             let c = chars[i];
+            // 字符串转义：`\n`、`\t`、`\r`、`\0`、`\\`、`\"`、`\'`
+            if c == '\\' {
+                if let Some((esc, next)) = read_escape(&chars, i) {
+                    out.push(esc);
+                    i = next;
+                } else {
+                    out.push('\\');
+                    i += 1;
+                }
+                continue;
+            }
             if c == '{' {
                 if i + 1 < chars.len() && chars[i + 1] == '{' {
                     out.push('{');
                     i += 2;
                     continue;
                 }
-                let start = i + 1;
                 let mut depth = 0usize;
-                let mut j = start;
                 let mut in_str = false;
-                let mut escaped = false;
-                let mut close = None;
+                let mut j = i + 1;
+                let mut expr_src = String::new();
+                let mut closed = false;
                 while j < chars.len() {
                     let ch = chars[j];
+                    // 外层字符串转义：把 `\"` 还原为嵌套表达式里的 `"`，
+                    // 使 `"{s.replace(\"a\", \"b\")}"` 这类插值可直接解析。
+                    if ch == '\\' {
+                        if let Some((esc, next)) = read_escape(&chars, j) {
+                            if in_str && esc == '"' && expr_src.ends_with('\\') {
+                                expr_src.push(esc);
+                            } else {
+                                if !in_str && esc == '"' {
+                                    in_str = true;
+                                } else if in_str && esc == '"' {
+                                    in_str = false;
+                                }
+                                expr_src.push(esc);
+                            }
+                            j = next;
+                            continue;
+                        }
+                    }
                     if in_str {
-                        if escaped {
-                            escaped = false;
-                        } else if ch == '\\' {
-                            escaped = true;
-                        } else if ch == '"' {
+                        expr_src.push(ch);
+                        if ch == '"' {
                             in_str = false;
                         }
                         j += 1;
                         continue;
                     }
                     match ch {
-                        '"' => in_str = true,
-                        '{' => depth += 1,
+                        '"' => {
+                            in_str = true;
+                            expr_src.push(ch);
+                        }
+                        '{' => {
+                            depth += 1;
+                            expr_src.push(ch);
+                        }
                         '}' => {
                             if depth == 0 {
-                                close = Some(j);
+                                closed = true;
                                 break;
                             }
                             depth -= 1;
+                            expr_src.push(ch);
                         }
-                        _ => {}
+                        _ => expr_src.push(ch),
                     }
                     j += 1;
                 }
-                let close = close.ok_or_else(|| {
-                    Signal::Error(format!("字符串插值中的 `{{` 没有闭合：\"{raw}\""))
-                })?;
-                let content: String = chars[start..close].iter().collect();
-                let (expr_src, spec) = split_format_spec(&content);
-                let expr = linx_syntax::parse_expr(expr_src.trim()).map_err(|d| {
+                if !closed {
+                    return Err(Signal::Error(format!(
+                        "字符串插值中的 `{{` 没有闭合：\"{raw}\""
+                    )));
+                }
+                let (expr_part, spec) = split_format_spec(&expr_src);
+                let expr = linx_syntax::parse_expr(expr_part.trim()).map_err(|d| {
                     Signal::Error(format!(
                         "插值表达式 `{}` 解析失败（第 {} 行第 {} 列）：{}",
-                        expr_src, d.line, d.col, d.message
+                        expr_part.trim(),
+                        d.line,
+                        d.col,
+                        d.message
                     ))
                 })?;
                 let val = self.eval_expr(&expr, env)?;
                 out.push_str(&format_value(&self.heap, &val, spec.as_deref()));
-                i = close + 1;
+                i = j + 1;
                 continue;
             }
             if c == '}' && i + 1 < chars.len() && chars[i + 1] == '}' {
@@ -2649,6 +3059,9 @@ fn check_pure(expr: &Expr) -> Result<(), String> {
         Expr::Closure { body, .. } => check_pure(body),
         Expr::Quant { body, .. } => check_pure(body),
         Expr::Block(b) => check_pure_block(b),
+        Expr::Loop(_) => Err(
+            "`loop` 是循环；如需在 print 中求值请加 --allow-call".to_string(),
+        ),
         Expr::Return(Some(e)) => check_pure(e),
         _ => Ok(()),
     }
@@ -2938,4 +3351,89 @@ fn split_format_spec(content: &str) -> (String, Option<String>) {
         i += 1;
     }
     (content.to_string(), None)
+}
+
+// ----------------------------- REPL 辅助 ------------------------------------
+
+fn looks_like_item(src: &str) -> bool {
+    let first = src.split_whitespace().next().unwrap_or("");
+    if first.starts_with('@') {
+        return true;
+    }
+    matches!(
+        first,
+        "fn" | "pub"
+            | "struct"
+            | "enum"
+            | "trait"
+            | "impl"
+            | "type"
+            | "const"
+            | "static"
+            | "spec"
+            | "lemma"
+            | "extern"
+    )
+}
+
+fn format_repl_diag(d: linx_syntax::Diagnostic, offset: u32) -> String {
+    let line = d.line.saturating_sub(offset).max(1);
+    format!("{}:{}: {}", line, d.col, d.message)
+}
+
+fn collect_item_names(kind: &ItemKind, out: &mut Vec<String>) {
+    match kind {
+        ItemKind::Fn(f) => out.push(f.name.clone()),
+        ItemKind::SpecFn(s) => out.push(s.name.clone()),
+        ItemKind::Lemma(l) => out.push(l.name.clone()),
+        ItemKind::Struct(s) => out.push(s.name.clone()),
+        ItemKind::Enum(e) => out.push(e.name.clone()),
+        ItemKind::Trait(t) => out.push(t.name.clone()),
+        ItemKind::Impl(im) => {
+            let ty = base_type_name(&im.self_ty);
+            for m in &im.methods {
+                out.push(format!("{ty}::{}", m.f.name));
+            }
+        }
+        ItemKind::TypeAlias(t) => out.push(t.name.clone()),
+        ItemKind::Const(c) => out.push(c.name.clone()),
+        ItemKind::Static(c) => out.push(c.name.clone()),
+        ItemKind::ExternBlock(b) => {
+            for it in &b.items {
+                out.push(it.name.clone());
+            }
+        }
+    }
+}
+
+fn last_binding(block: &Block, env: &Env, heap: &Heap) -> Option<String> {
+    let last = block.stmts.last()?;
+    let name = match &last.stmt {
+        Stmt::Let {
+            pat: Pattern::Ident(n),
+            ..
+        }
+        | Stmt::Var {
+            pat: Pattern::Ident(n),
+            ..
+        } => n,
+        _ => return None,
+    };
+    let v = env.get(name)?;
+    Some(format!("{name} = {}", debug_value(heap, &v)))
+}
+
+fn read_escape(chars: &[char], i: usize) -> Option<(char, usize)> {
+    let next = *chars.get(i + 1)?;
+    let ch = match next {
+        'n' => '\n',
+        't' => '\t',
+        'r' => '\r',
+        '0' => '\0',
+        '\\' => '\\',
+        '"' => '"',
+        '\'' => '\'',
+        _ => return None,
+    };
+    Some((ch, i + 2))
 }

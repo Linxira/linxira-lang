@@ -290,3 +290,104 @@ fn all_lin_examples_pass_borrow_check() {
         );
     }
 }
+
+#[test]
+fn nll_releases_borrow_after_last_use() {
+    assert_ok(
+        r#"module m @safe
+fn main() {
+    var data = [1, 2, 3]
+    let r = &data
+    let n = r.len()
+    data[0] = 9
+    println("{n} {data:?}")
+}
+"#,
+    );
+}
+
+#[test]
+fn escaping_borrow_keeps_borrow_alive() {
+    assert_has(
+        r#"module m @safe
+struct Holder { f: &i64 }
+fn main() {
+    var data = [1, 2, 3]
+    let r = &data
+    let h = Holder { f: r }
+    data[0] = 9
+    println("{h.f}")
+}
+"#,
+        "E-ASSIGN-BORROWED",
+    );
+}
+
+#[test]
+fn loop_and_while_let_pass_borrow_check() {
+    assert_ok(
+        r#"module m @safe
+fn main() {
+    var stack = [1, 2, 3]
+    var sum = 0
+    while let Some(x) = stack.pop() {
+        sum += x
+    }
+    var i = 0
+    loop {
+        i += 1
+        if i == 2 {
+            continue
+        }
+        if i >= 3 {
+            break
+        }
+    }
+    println("{sum} {i} {stack.len()}")
+}
+"#,
+    );
+}
+
+#[test]
+fn partial_field_move_allows_other_fields() {
+    assert_ok(
+        r#"module m @safe
+struct Bag { name: string, count: i64 }
+fn main() {
+    let b = Bag { name: "x", count: 1 }
+    let n = b.name
+    let c = b.count
+    println("{n} {c}")
+}
+"#,
+    );
+}
+
+#[test]
+fn partial_field_move_rejects_reuse_and_whole_use() {
+    assert_has(
+        r#"module m @safe
+struct Bag { name: string, count: i64 }
+fn main() {
+    let b = Bag { name: "x", count: 1 }
+    let n = b.name
+    let m = b.name
+    println("{n} {m}")
+}
+"#,
+        "E-MOVE-USE",
+    );
+    assert_has(
+        r#"module m @safe
+struct Bag { name: string, count: i64 }
+fn main() {
+    let b = Bag { name: "x", count: 1 }
+    let n = b.name
+    let z = b
+    println("{n} {z.count}")
+}
+"#,
+        "E-MOVE-USE",
+    );
+}

@@ -7,7 +7,7 @@
 >
 > 原则：**一份调试内核，四种入口**——`linx debug`（CLI）、`linx debug --ui=tui`（TUI）、`linx dap`（编辑器，DAP over stdio）、脚本/CI（`--script` / `--trace-events`）。命令语言在 CLI 与 TUI 里完全一致，不存在"TUI 里能做的事 CLI 做不了"。
 >
-> **实现状态（M1）**：CLI 调试器已落地（`compiler/crates/linx-cli/src/debug.rs` + `linx-eval` 的调试内核 `debug.rs` / `interp.rs`）。已实现：语句与尾表达式行号、调用帧与环境快照、行/函数/条件/命中次数断点、`continue/next/step/finish/until`、`print`（含 `{expr:?}` 与无副作用检查）、`locals`/`args`、`backtrace`、`frame/up/down`、`watch/unwatch`、`list`、`gc-stats`、`delete/list-breaks`、`help/quit`、`--script`、`--break`、`--break-fn`、`--stop-on-entry`、`--trace-events`、`--keep-going`、`--allow-call`。`.linx` 与 `.lin` 均可调试：`.linx` 可选 `--gc=mark-sweep|generational|off`；`.lin` 固定无 GC（`--gc=off`，显式 GC 策略报 `E-DEBUG-GC-POLICY`），调用栈标注 `.lin · checked`；`.lin` 运行前做规则/类型检查（含跨模块签名解析）与最小所有权/借用检查。TUI、DAP、`break-contract`、`memory`、`tasks` 留待后续里程碑。实现细节见 §2.4。
+> **实现状态（M1）**：CLI 调试器已落地（`compiler/crates/linx-cli/src/debug.rs` + `linx-eval` 的调试内核 `debug.rs` / `interp.rs`）。已实现：语句与尾表达式行号、调用帧与环境快照、行/函数/条件/命中次数断点、`continue/next/step/finish/until`、`print`（含 `{expr:?}` 与无副作用检查）、`locals`/`args`、`backtrace`、`frame/up/down`、`watch/unwatch`、`list`、`gc-stats`、`delete/list-breaks`、`help/quit`、`--script`、`--break`、`--break-fn`、`--stop-on-entry`、`--trace-events`、`--keep-going`、`--allow-call`；**`--ui=tui` 五窗格行命令原型**（源码/变量与监视/调用栈/断点/状态栏，TTY 清屏重绘）；**`linx repl` 持久顶层求值**（表达式/语句/顶层条目、`:vars/:clear/:gc/:help/:q`、`--script`、`--gc`/`--gc-stats`）。`.linx` 与 `.lin` 均可调试：`.linx` 可选 `--gc=mark-sweep|generational|off`；`.lin` 固定无 GC（`--gc=off`，显式 GC 策略报 `E-DEBUG-GC-POLICY`），调用栈标注 `.lin · checked`；`.lin` 运行前做规则/类型检查（含跨模块签名解析）与最小所有权/借用检查（含 NLL 近似与字段级部分移动）。键盘驱动的全屏 TUI（raw mode/键位/滚动）、DAP、`break-contract`、`memory`、`tasks` 与 REPL 多行/历史/补全留待后续里程碑。实现细节见 §2.4、§3。
 
 ## 1. 调试信息与运行时约定
 
@@ -27,7 +27,7 @@ linx debug [--ui=cli|tui|auto] [--script <file>] [--break <file:line>]...
            [--gc=<strategy>] [-- args...] <file.linx|file.lin>
 ```
 
-- `--ui=auto`（默认）：stdout 是 TTY 且没有 `--script` 时使用 TUI；否则使用逐行 CLI。
+- `--ui=auto`：stdout 是 TTY 且没有 `--script` 时使用 TUI；否则使用逐行 CLI（缺省 `--ui=cli`）。
 - 断点来源：`--break` / `--break-fn` 命令行、脚本文件、交互命令、TUI 里按 `b`。
 - 退出码：正常退出 0；调试目标异常终止或被契约断言打断且未被继续 1；用法错误 2。
 
@@ -121,6 +121,7 @@ linx debug --script debug.cmds examples/hello.linx
 ```
 
 - **五个窗格**：源码（当前行高亮、断点 `●`、当前执行位置 `▶`）、变量/监视、调用栈（标注档位与层级）、断点列表、REPL/程序输出。
+- **实现状态（M1 原型）**：`linx debug --ui=tui` 已实现五窗格文本渲染（源码/变量与监视/调用栈/断点/状态栏）；输入仍是**行命令驱动**（暂停时打印整屏，随后从 stdin/脚本逐行读与 CLI 相同的命令）；仅在 TTY 上发 ANSI 清屏序列（管道/测试保持纯文本可断言）。下面列出的键盘 raw mode、焦点切换、滚动/鼠标、`~/.config/linx/debug.toml` 与完整输出窗格留待 M2。
 - **键位**（默认，可在 `~/.config/linx/debug.toml` 覆盖）：
 
 | 键 | 动作 |
@@ -142,8 +143,11 @@ linx debug --script debug.cmds examples/hello.linx
 
 ### 3.2 `linx repl`
 
-- `linx repl [--ui=cli|tui]`：交互执行 `.linx` 的 `base` 子集（GC 档解释器）；支持多行输入（不完整表达式自动续行）、历史、补全（局部符号/模块成员）、`?expr` 查看类型、`:load file.linx`、`:gc-stats`、`:quit`。
-- `--ui=tui` 时为全屏 REPL：上方输出/下方输入，带语法高亮与补全弹层。
+- **实现状态（M1）**：`linx repl [--gc=mark-sweep|generational|off] [--gc-stats] [--script <file>]` 已落地（`linx-eval::Interp::repl_eval` + `linx-cli/src/repl.rs`）：
+  - 持久顶层绑定；输入表达式自动打印值（`Unit` 不打印），语句（`let`/`var`/赋值/循环）与顶层条目定义（`fn`/`struct`/`enum`/`trait`/`impl`/`const`/`static`/`type`/`spec`/`lemma`）均可在 REPL 中提交；`let`/`var` 绑定会回显 `name = value`；
+  - `:` 命令：`:vars`/`:env` 列出绑定、`:clear` 清空绑定（保留函数/类型）、`:gc` 主动回收并显示统计、`:help`、`:q`/`:quit`/`:exit`；
+  - GC 策略与 `--gc-stats` 复用 `Interp::with_gc`；非 TTY 时不打印提示符（管道友好），TTY 提示符 `linx> `；错误打印到 stderr 且不终止会话；`--script` 从文件逐行执行。
+- **待补**：多行续行、历史、补全（局部符号/模块成员）、`?expr` 查询类型、`:load file.linx`、`:gc-stats` 别名、`--ui=tui` 全屏 REPL。
 - `.lin`（checked/proved）不直接进 REPL（所有权/验证语义需要整个模块上下文）；用 `linx debug` 或 `linx run`。
 
 ## 4. 标准库：`std.cli` 与 `std.tui`

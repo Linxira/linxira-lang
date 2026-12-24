@@ -321,6 +321,12 @@ pub enum Stmt {
         specs: Vec<SpecClause>,
         body: Block,
     },
+    /// `while let pat = expr { ... }`：模式匹配成功才执行循环体。
+    WhileLet {
+        pat: Pattern,
+        value: Expr,
+        body: Block,
+    },
     ForIn {
         pat: Pattern,
         iter: Expr,
@@ -384,6 +390,8 @@ pub enum Expr {
     },
     Try(Box<Expr>),
     Block(Block),
+    /// `loop { ... }`：无限循环，靠 `break` 退出（break 值留待后续）。
+    Loop(Block),
     If {
         cond: Box<Expr>,
         then: Block,

@@ -7,7 +7,7 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::fs::File;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, IsTerminal, Write};
 use std::path::Path;
 use std::process::ExitCode;
 use std::rc::Rc;
@@ -19,7 +19,7 @@ use crate::{print_diags, run_check};
 const DEBUG_USAGE: &str =
     "用法: linx debug [--script <file>] [--break <file:line>]... [--break-fn <name>]\n\
                   [--stop-on-entry] [--trace-events] [--gc=<strategy>]\n\
-                  [--keep-going] [--allow-call] [--ui=cli|auto] <文件.lin|.linx>";
+                  [--keep-going] [--allow-call] [--ui=cli|tui|auto] <文件.lin|.linx>";
 
 fn usage(msg: &str) -> ExitCode {
     eprintln!("error: {msg}\n\n{DEBUG_USAGE}");
@@ -36,6 +36,7 @@ pub fn cmd_debug(args: &[String]) -> ExitCode {
     let mut allow_call = false;
     let mut gc = "mark-sweep".to_string();
     let mut gc_explicit = false;
+    let mut ui = "cli".to_string();
     let mut target: Option<String> = None;
 
     let mut i = 0;
@@ -81,11 +82,8 @@ pub fn cmd_debug(args: &[String]) -> ExitCode {
             gc_explicit = true;
         } else if let Some(v) = a.strip_prefix("--ui=") {
             match v {
-                "cli" | "auto" => {}
-                "tui" => {
-                    return usage("TUI 调试器尚未实现（计划 M2）；当前请用 --ui=cli 或 --script");
-                }
-                other => return usage(&format!("未知 --ui 值 `{other}`（支持 cli / auto）")),
+                "cli" | "auto" | "tui" => ui = v.to_string(),
+                other => return usage(&format!("未知 --ui 值 `{other}`（支持 cli / tui / auto）")),
             }
         } else if let Some(v) = a.strip_prefix("--sched=") {
             if v != "deterministic" {
@@ -169,6 +167,8 @@ pub fn cmd_debug(args: &[String]) -> ExitCode {
         keep_going,
         allow_call,
         script_mode: script.is_some(),
+        tui: ui == "tui"
+            || (ui == "auto" && script.is_none() && std::io::stdout().is_terminal()),
         fatal: false,
         selected: 0,
         watches: Vec::new(),
@@ -267,6 +267,8 @@ struct Session {
     keep_going: bool,
     allow_call: bool,
     script_mode: bool,
+    /// `--ui=tui`：暂停时渲染五窗格（行命令驱动；交互终端清屏重绘）。
+    tui: bool,
     fatal: bool,
     selected: usize,
     watches: Vec<(u32, String)>,
@@ -383,7 +385,11 @@ impl Session {
         self.flush_output(&o, "stdout");
         self.flush_output(&e, "stderr");
         self.selected = 0;
-        self.print_stop(pause);
+        if self.tui {
+            self.render_tui(interp, pause);
+        } else {
+            self.print_stop(pause);
+        }
         if !self.trace && !self.watches.is_empty() {
             let watches = self.watches.clone();
             for (id, expr) in watches {
@@ -467,6 +473,192 @@ impl Session {
             }
         }
     }
+
+    /// 五窗格 TUI 渲染（源码 / 变量与监视 / 调用栈 / 断点 / 状态与命令）。
+    /// 当前为**行命令驱动**原型：暂停时打印整屏，随后仍从输入流读取命令；
+    /// 仅在终端上发 ANSI 清屏序列（管道/测试保持纯文本可断言）。
+    fn render_tui(&mut self, interp: &mut Interp, pause: &Pause) {
+        if self.trace {
+            return;
+        }
+        let head = match &pause.kind {
+            PauseKind::Entry => format!(
+                "Entered {} at {}:{}",
+                pause.fn_name, pause.file, pause.line
+            ),
+            PauseKind::Breakpoint { id, hits } => format!(
+                "Breakpoint {id}, {} at {}:{} (hit {hits})",
+                pause.fn_name, pause.file, pause.line
+            ),
+            PauseKind::Step => format!("{} at {}:{}", pause.fn_name, pause.file, pause.line),
+        };
+        let frames = interp.frames();
+        let cur_frame = frames.iter().find(|f| f.index == self.selected);
+        let cur_line = cur_frame.map(|f| f.line).unwrap_or(pause.line);
+        let cur_file = cur_frame
+            .map(|f| f.file.clone())
+            .unwrap_or_else(|| pause.file.clone());
+        let window = interp.frame_source_window(self.selected, cur_line, 4);
+        let bindings = interp.frame_bindings(self.selected);
+        let bp_meta: Vec<(u32, String, u64, Option<String>)> = interp
+            .breakpoints()
+            .iter()
+            .map(|b| (b.id, b.location(), b.hits, b.condition.clone()))
+            .collect();
+        let bp_lines: Vec<u32> = interp
+            .breakpoints()
+            .iter()
+            .filter_map(|b| match &b.kind {
+                linx_eval::BreakKind::Line { line, .. } => Some(*line),
+                _ => None,
+            })
+            .collect();
+
+        // 变量 / 监视（求值走同一调试内核）
+        let mut right: Vec<String> = Vec::new();
+        if bindings.is_empty() {
+            right.push("  (no locals)".to_string());
+        } else {
+            for b in &bindings {
+                right.push(format!(
+                    "  {}: {} = {}{}",
+                    b.name,
+                    b.type_name,
+                    b.value,
+                    if b.mutable { "  (var)" } else { "" }
+                ));
+            }
+        }
+        if !self.watches.is_empty() {
+            right.push("  -- watch --".to_string());
+            let watches = self.watches.clone();
+            let selected = self.selected;
+            for (id, expr) in watches {
+                let line = match interp.eval_in_frame(selected, &expr, self.allow_call) {
+                    Ok(v) => format!("  watch {id}: {expr} = {v}"),
+                    Err(e) => format!("  watch {id}: {expr} = <error: {e}>"),
+                };
+                right.push(line);
+            }
+        }
+
+        // 源码（当前行 ▶、断点 ●）
+        let mut left: Vec<String> = Vec::new();
+        for (ln, text) in &window {
+            let mark = if *ln == cur_line {
+                "▶"
+            } else if bp_lines.contains(ln) {
+                "●"
+            } else {
+                " "
+            };
+            left.push(format!("{mark} {ln:>4} | {text}"));
+        }
+        if left.is_empty() {
+            left.push("  (no source)".to_string());
+        }
+
+        let stack: Vec<String> = frames
+            .iter()
+            .map(|f| {
+                let mark = if f.index == self.selected { "▶" } else { " " };
+                format!(
+                    "{mark} #{} {} [{}] {}:{}",
+                    f.index, f.fn_name, f.tier, f.file, f.line
+                )
+            })
+            .collect();
+        let breaks: Vec<String> = if bp_meta.is_empty() {
+            vec!["  (none)".to_string()]
+        } else {
+            bp_meta
+                .iter()
+                .map(|(id, loc, hits, cond)| {
+                    let mut s = format!("  ● {id} {loc} hits={hits}");
+                    if let Some(c) = cond {
+                        s.push_str(&format!(" if {c}"));
+                    }
+                    s
+                })
+                .collect()
+        };
+
+        let (lw, rw) = (54usize, 36usize);
+        let bar = |l: char, m: char, r: char| {
+            format!(
+                "{l}{}{m}{}{r}",
+                "─".repeat(lw + 2),
+                "─".repeat(rw + 2)
+            )
+        };
+        let row = |l: &str, r: &str| {
+            format!(
+                "│ {} │ {} │",
+                pad_display(l, lw),
+                pad_display(r, rw)
+            )
+        };
+        let mut out: Vec<String> = Vec::new();
+        out.push(bar('┌', '┬', '┐'));
+        out.push(row(
+            &format!("源码 · {cur_file}:{cur_line}"),
+            "变量 / 监视",
+        ));
+        out.push(bar('├', '┼', '┤'));
+        let top_rows = left.len().max(right.len());
+        for i in 0..top_rows {
+            out.push(row(
+                left.get(i).map(|s| s.as_str()).unwrap_or(""),
+                right.get(i).map(|s| s.as_str()).unwrap_or(""),
+            ));
+        }
+        out.push(bar('├', '┼', '┤'));
+        out.push(row("调用栈", "断点"));
+        let bot_rows = stack.len().max(breaks.len());
+        for i in 0..bot_rows {
+            out.push(row(
+                stack.get(i).map(|s| s.as_str()).unwrap_or(""),
+                breaks.get(i).map(|s| s.as_str()).unwrap_or(""),
+            ));
+        }
+        out.push(bar('└', '┴', '┘'));
+
+        let clear = if std::io::stdout().is_terminal() {
+            "\x1b[2J\x1b[H"
+        } else {
+            ""
+        };
+        let mut buf = String::new();
+        buf.push_str(clear);
+        for l in &out {
+            buf.push_str(l);
+            buf.push('\n');
+        }
+        buf.push_str(&format!("{head}\n"));
+        buf.push_str("命令 (help 查看；continue/next/step/print/locals/bt/list/quit): ");
+        buf.push('\n');
+        let _ = write!(self.out, "{buf}");
+        let _ = self.out.flush();
+    }
+}
+
+/// 按近似显示宽度（CJK 记 2 列）截断/补齐到 `width`。
+fn pad_display(s: &str, width: usize) -> String {
+    let mut out = String::new();
+    let mut w = 0usize;
+    for c in s.chars() {
+        let cw = if (c as u32) >= 0x2E80 { 2 } else { 1 };
+        if w + cw > width {
+            break;
+        }
+        out.push(c);
+        w += cw;
+    }
+    while w < width {
+        out.push(' ');
+        w += 1;
+    }
+    out
 }
 
 // ------------------------------- 命令实现 -------------------------------

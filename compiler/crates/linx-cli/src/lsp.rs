@@ -11,7 +11,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use linx_syntax::ast::*;
+use linx_syntax::lexer::lex;
 use linx_syntax::parse;
+use linx_syntax::token::{Kw, Tok, Token};
 
 use crate::json::{self, Json};
 use crate::{analyze_source, module_info, Diag, ModuleInfo};
@@ -28,7 +30,8 @@ pub(crate) fn cmd_lsp(args: &[String]) -> ExitCode {
         return ExitCode::from(2);
     }
     match serve() {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(0) => ExitCode::SUCCESS,
+        Ok(code) => ExitCode::from(code as u8),
         Err(e) => {
             eprintln!("error[E-LSP] {e}");
             ExitCode::from(1)
@@ -36,12 +39,13 @@ pub(crate) fn cmd_lsp(args: &[String]) -> ExitCode {
     }
 }
 
-fn serve() -> Result<(), String> {
+fn serve() -> Result<i32, String> {
     let stdin = io::stdin();
     let mut reader = BufReader::new(stdin.lock());
     let stdout = io::stdout();
     let mut writer = stdout.lock();
     let mut server = Server::default();
+    let mut exit_code = 0i32;
 
     loop {
         let raw = match read_message(&mut reader)? {
@@ -59,10 +63,13 @@ fn serve() -> Result<(), String> {
         match server.handle(msg) {
             Outcome::Send(v) => write_message(&mut writer, &v)?,
             Outcome::None => {}
-            Outcome::Exit => break,
+            Outcome::Exit(code) => {
+                exit_code = code;
+                break;
+            }
         }
     }
-    Ok(())
+    Ok(exit_code)
 }
 
 fn read_message<R: BufRead>(reader: &mut R) -> Result<Option<String>, String> {
@@ -107,7 +114,7 @@ fn write_message<W: Write>(writer: &mut W, msg: &Json) -> Result<(), String> {
 enum Outcome {
     Send(Json),
     None,
-    Exit,
+    Exit(i32),
 }
 
 #[derive(Default)]
@@ -115,6 +122,9 @@ struct Server {
     /// uri → 当前缓冲区文本（未保存的编辑覆盖磁盘内容）。
     docs: HashMap<String, String>,
     shutdown: bool,
+    initialized: bool,
+    /// initialize 传入的工作区根（rootUri 与 workspaceFolders）。
+    roots: Vec<String>,
 }
 
 impl Server {
@@ -123,33 +133,77 @@ impl Server {
         let id = msg.get("id").cloned();
         let params = msg.get("params").cloned().unwrap_or(Json::Null);
 
+        if method.is_empty() {
+            return match id {
+                Some(id) => Outcome::Send(error_reply(id, -32600, "请求缺少 method")),
+                None => Outcome::None,
+            };
+        }
+
+        if self.shutdown && method != "exit" {
+            return match id {
+                Some(id) => Outcome::Send(error_reply(id, -32600, "服务器已收到 shutdown")),
+                None => Outcome::None,
+            };
+        }
+
         match method {
-            "initialize" => Outcome::Send(reply(
-                id.unwrap_or(Json::Null),
-                Json::obj(vec![
-                    (
-                        "capabilities",
-                        Json::obj(vec![
-                            ("textDocumentSync", Json::Int(1)),
-                            ("hoverProvider", Json::Bool(true)),
-                            ("definitionProvider", Json::Bool(true)),
-                        ]),
-                    ),
-                    (
-                        "serverInfo",
-                        Json::obj(vec![
-                            ("name", Json::Str(SERVER_NAME.to_string())),
-                            ("version", Json::Str(VERSION.to_string())),
-                        ]),
-                    ),
-                ]),
-            )),
-            "initialized" | "$/cancelRequest" | "workspace/didChangeWatchedFiles" => Outcome::None,
+            "initialize" => {
+                self.roots.clear();
+                if let Some(root) = params.get("rootUri").and_then(Json::as_str) {
+                    self.roots.push(root.to_string());
+                }
+                if let Some(folders) = params.get("workspaceFolders").and_then(Json::as_array) {
+                    for f in folders {
+                        if let Some(uri) = f.get("uri").and_then(Json::as_str) {
+                            if !self.roots.iter().any(|r| r == uri) {
+                                self.roots.push(uri.to_string());
+                            }
+                        }
+                    }
+                }
+                self.initialized = true;
+                Outcome::Send(reply(
+                    id.unwrap_or(Json::Null),
+                    Json::obj(vec![
+                        (
+                            "capabilities",
+                            Json::obj(vec![
+                                ("positionEncoding", Json::Str("utf-16".to_string())),
+                                ("textDocumentSync", Json::Int(1)),
+                                ("hoverProvider", Json::Bool(true)),
+                                ("definitionProvider", Json::Bool(true)),
+                                ("referencesProvider", Json::Bool(true)),
+                                ("documentSymbolProvider", Json::Bool(true)),
+                                ("workspaceSymbolProvider", Json::Bool(true)),
+                                (
+                                    "diagnosticProvider",
+                                    Json::obj(vec![
+                                        ("interFileDependencies", Json::Bool(false)),
+                                        ("workspaceDiagnostics", Json::Bool(false)),
+                                    ]),
+                                ),
+                            ]),
+                        ),
+                        (
+                            "serverInfo",
+                            Json::obj(vec![
+                                ("name", Json::Str(SERVER_NAME.to_string())),
+                                ("version", Json::Str(VERSION.to_string())),
+                            ]),
+                        ),
+                    ]),
+                ))
+            }
+            "initialized"
+            | "$/cancelRequest"
+            | "workspace/didChangeWatchedFiles"
+            | "workspace/didChangeConfiguration" => Outcome::None,
             "shutdown" => {
                 self.shutdown = true;
                 Outcome::Send(reply(id.unwrap_or(Json::Null), Json::Null))
             }
-            "exit" => Outcome::Exit,
+            "exit" => Outcome::Exit(if self.shutdown { 0 } else { 1 }),
             "textDocument/didOpen" => {
                 if let (Some(uri), Some(text)) = (
                     params.get_path("textDocument.uri").and_then(Json::as_str),
@@ -184,16 +238,64 @@ impl Server {
                 Outcome::Send(publish_diagnostics(uri, &[]))
             }
             "textDocument/hover" => {
-                let result = self
-                    .hover(&params)
-                    .map_or(Json::Null, |v| v);
+                let Some(uri) = params.get_path("textDocument.uri").and_then(Json::as_str) else {
+                    return invalid_params(id, "hover 缺少 textDocument.uri");
+                };
+                let Some((line, ch)) = position_param(&params) else {
+                    return invalid_params(id, "hover 缺少合法的 position");
+                };
+                let _ = (uri, line, ch);
+                let result = self.hover(&params).map_or(Json::Null, |v| v);
                 Outcome::Send(reply(id.unwrap_or(Json::Null), result))
             }
             "textDocument/definition" => {
-                let result = self
-                    .definition(&params)
-                    .map_or(Json::Null, |v| v);
+                if uri_param(&params).is_none() || position_param(&params).is_none() {
+                    return invalid_params(id, "definition 缺少 textDocument.uri 或 position");
+                }
+                let result = self.definition(&params).map_or(Json::Null, |v| v);
                 Outcome::Send(reply(id.unwrap_or(Json::Null), result))
+            }
+            "textDocument/references" => {
+                let Some(uri) = uri_param(&params) else {
+                    return invalid_params(id, "references 缺少 textDocument.uri");
+                };
+                let Some((line, ch)) = position_param(&params) else {
+                    return invalid_params(id, "references 缺少合法的 position");
+                };
+                let include_decl = matches!(
+                    params
+                        .get_path("context.includeDeclaration")
+                        .cloned(),
+                    Some(Json::Bool(true)) | None
+                );
+                let result = self
+                    .references(uri, line, ch, include_decl)
+                    .map_or(Json::Null, |v| Json::Arr(v));
+                Outcome::Send(reply(id.unwrap_or(Json::Null), result))
+            }
+            "textDocument/documentSymbol" => {
+                let Some(uri) = uri_param(&params) else {
+                    return invalid_params(id, "documentSymbol 缺少 textDocument.uri");
+                };
+                let result = self
+                    .document_symbol(uri)
+                    .map_or(Json::Null, |v| Json::Arr(v));
+                Outcome::Send(reply(id.unwrap_or(Json::Null), result))
+            }
+            "textDocument/diagnostic" => {
+                let Some(uri) = uri_param(&params) else {
+                    return invalid_params(id, "diagnostic 缺少 textDocument.uri");
+                };
+                let result = self.pull_diagnostic(uri);
+                Outcome::Send(reply(id.unwrap_or(Json::Null), result))
+            }
+            "workspace/symbol" => {
+                let query = params
+                    .get("query")
+                    .and_then(Json::as_str)
+                    .unwrap_or("");
+                let result = self.workspace_symbol(query);
+                Outcome::Send(reply(id.unwrap_or(Json::Null), Json::Arr(result)))
             }
             _ => match id {
                 Some(id) => Outcome::Send(error_reply(
@@ -283,6 +385,605 @@ impl Server {
             ),
         );
         Some(Json::Arr(vec![loc]))
+    }
+
+    /// pull 诊断（LSP 3.17 `textDocument/diagnostic`）：与 push 共用 `analyze_source`。
+    fn pull_diagnostic(&self, uri: &str) -> Json {
+        let text = self.text_for(uri).unwrap_or_default();
+        let path = uri_to_path(uri);
+        let diags = if text.is_empty() && !Path::new(&path).exists() {
+            Vec::new()
+        } else {
+            analyze_source(&path, &text)
+        };
+        let items: Vec<Json> = diags.iter().map(|d| to_lsp_diag(&text, d)).collect();
+        let result_id = format!("{}:{}", text.len(), items.len());
+        Json::obj(vec![
+            ("kind", Json::Str("full".to_string())),
+            ("resultId", Json::Str(result_id)),
+            ("items", Json::Arr(items)),
+        ])
+    }
+
+    /// `textDocument/documentSymbol`：按 token 结构给出模块项与成员（含 range/selectionRange）。
+    fn document_symbol(&self, uri: &str) -> Option<Vec<Json>> {
+        let text = self.text_for(uri)?;
+        let tokens = lex(&text).ok()?;
+        let lines = source_lines(&text);
+        let syms = scan_symbols(&text, &tokens);
+        Some(syms.iter().map(|s| sym_to_json(s, &lines)).collect())
+    }
+
+    /// `textDocument/references`：当前文档中的同名标识符；限定符指向直接 import 时也搜索目标模块。
+    fn references(
+        &self,
+        uri: &str,
+        line0: u32,
+        char0: u32,
+        include_decl: bool,
+    ) -> Option<Vec<Json>> {
+        let text = self.text_for(uri)?;
+        let line = line_str(&text, line0)?;
+        let byte_col = utf16_to_byte(line, char0);
+        let (qualifier, name, _, _) = ident_chain_at(line, byte_col)?;
+        let tokens = lex(&text).ok()?;
+        let mut locs = Vec::new();
+        collect_refs_in(uri, &text, &tokens, &name, include_decl, &mut locs);
+
+        if let Some(q) = qualifier {
+            if let Ok(module) = parse(&text) {
+                let path = uri_to_path(uri);
+                if q != module.name {
+                    if let Some((target_path, target_uri)) =
+                        imported_target(&module, &path, &q)
+                    {
+                        let target_text = self
+                            .text_for(&target_uri)
+                            .or_else(|| std::fs::read_to_string(&target_path).ok())
+                            .unwrap_or_default();
+                        if let Ok(target_tokens) = lex(&target_text) {
+                            collect_refs_in(
+                                &target_uri,
+                                &target_text,
+                                &target_tokens,
+                                &name,
+                                include_decl,
+                                &mut locs,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        Some(locs)
+    }
+
+    /// `workspace/symbol`：在 initialize 的根目录（以及打开缓冲区）中按名称子串搜索顶层符号。
+    fn workspace_symbol(&self, query: &str) -> Vec<Json> {
+        let needle = query.to_lowercase();
+        let mut files: Vec<(String, String)> = Vec::new();
+        let mut seen: Vec<String> = Vec::new();
+        let mut count = 0usize;
+        for root in &self.roots {
+            let path = uri_to_path(root);
+            collect_symbol_files(Path::new(&path), &mut files, &mut seen, 0, &mut count);
+        }
+        for (uri, text) in &self.docs {
+            if !files.iter().any(|(u, _)| u == uri) {
+                files.push((uri.clone(), text.clone()));
+            }
+        }
+        let mut out = Vec::new();
+        for (uri, text) in files {
+            let Ok(tokens) = lex(&text) else { continue };
+            let lines = source_lines(&text);
+            for s in scan_symbols(&text, &tokens) {
+                let mut all = vec![(s.name.clone(), s.kind, s.line, s.sel_start, s.sel_end)];
+                for c in &s.children {
+                    all.push((c.name.clone(), c.kind, c.line, c.sel_start, c.sel_end));
+                }
+                for (name, kind, line, start, end) in all {
+                    if !needle.is_empty() && !name.to_lowercase().contains(&needle) {
+                        continue;
+                    }
+                    let loc = location_json(&uri, range_json(line, start, line, end));
+                    out.push(Json::obj(vec![
+                        ("name", Json::Str(name)),
+                        ("kind", Json::Int(kind)),
+                        ("location", loc),
+                    ]));
+                    if out.len() >= 200 {
+                        return out;
+                    }
+                }
+            }
+            let _ = &lines;
+        }
+        out
+    }
+}
+
+fn invalid_params(id: Option<Json>, msg: &str) -> Outcome {
+    Outcome::Send(error_reply(id.unwrap_or(Json::Null), -32602, msg))
+}
+
+fn uri_param(params: &Json) -> Option<&str> {
+    params.get_path("textDocument.uri").and_then(Json::as_str)
+}
+
+fn position_param(params: &Json) -> Option<(u32, u32)> {
+    let line = params.get_path("position.line")?.as_i64()?;
+    let ch = params.get_path("position.character")?.as_i64()?;
+    if line < 0 || ch < 0 {
+        return None;
+    }
+    Some((line as u32, ch as u32))
+}
+
+fn source_lines(text: &str) -> Vec<&str> {
+    text.split('\n').map(|l| l.trim_end_matches('\r')).collect()
+}
+
+fn char_col_to_utf16(line: &str, char_col: usize) -> u32 {
+    line.chars()
+        .take(char_col)
+        .map(|c| c.len_utf16() as u32)
+        .sum()
+}
+
+/// 符号扫描结果（行号 0 基；列按 UTF-16）。
+#[derive(Clone)]
+struct Sym {
+    name: String,
+    kind: i64,
+    detail: Option<String>,
+    line: u32,
+    end_line: u32,
+    sel_line: u32,
+    sel_start: u32,
+    sel_end: u32,
+    children: Vec<Sym>,
+}
+
+impl Sym {
+    fn single_line(name: String, kind: i64, detail: Option<String>, tok: &Token, lines: &[&str]) -> Sym {
+        let line = tok.line.saturating_sub(1);
+        let text = lines.get(line as usize).copied().unwrap_or("");
+        let start = char_col_to_utf16(text, tok.col.saturating_sub(1) as usize);
+        let end = start + name.encode_utf16().count() as u32;
+        Sym {
+            name,
+            kind,
+            detail,
+            line,
+            end_line: line,
+            sel_line: line,
+            sel_start: start,
+            sel_end: end,
+            children: Vec::new(),
+        }
+    }
+}
+
+fn token_ident(tokens: &[Token], i: usize) -> Option<(&str, &Token)> {
+    match tokens.get(i).map(|t| &t.kind) {
+        Some(Tok::Ident(s)) => Some((s.as_str(), &tokens[i])),
+        _ => None,
+    }
+}
+
+fn brace_layout(tokens: &[Token]) -> (Vec<i32>, HashMap<usize, usize>) {
+    let mut depths = Vec::with_capacity(tokens.len());
+    let mut pairs = HashMap::new();
+    let mut stack: Vec<usize> = Vec::new();
+    let mut depth = 0i32;
+    for (i, t) in tokens.iter().enumerate() {
+        depths.push(depth);
+        match t.kind {
+            Tok::LBrace => {
+                stack.push(i);
+                depth += 1;
+            }
+            Tok::RBrace => {
+                if let Some(open) = stack.pop() {
+                    pairs.insert(open, i);
+                    depth -= 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    (depths, pairs)
+}
+
+fn decl_name_after(tokens: &[Token], kw_idx: usize) -> Option<(&str, usize)> {
+    let mut j = kw_idx + 1;
+    if matches!(tokens.get(kw_idx).map(|t| &t.kind), Some(Tok::Kw(Kw::Fn))) {
+        // `fn name`：紧跟标识符
+    }
+    if let Some((s, _)) = token_ident(tokens, j) {
+        return Some((s, j));
+    }
+    while j < tokens.len() {
+        if let Some((s, _)) = token_ident(tokens, j) {
+            return Some((s, j));
+        }
+        if matches!(tokens[j].kind, Tok::LBrace | Tok::Semi) {
+            return None;
+        }
+        j += 1;
+    }
+    None
+}
+
+/// 顶层项（深度 0）及结构体字段 / 枚举变体 / trait·impl 方法（body 深度 1）。
+fn scan_symbols(text: &str, tokens: &[Token]) -> Vec<Sym> {
+    let lines = source_lines(text);
+    let (depths, pairs) = brace_layout(tokens);
+    let last_line = lines.len().saturating_sub(1) as u32;
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < tokens.len() {
+        if depths[i] != 0 {
+            i += 1;
+            continue;
+        }
+        let (kind, detail, name, name_idx, start_idx): (i64, Option<String>, String, usize, usize) =
+            match &tokens[i].kind {
+                Tok::Kw(Kw::Fn) => {
+                    let Some((n, ni)) = decl_name_after(tokens, i) else {
+                        i += 1;
+                        continue;
+                    };
+                    (12, Some("fn".to_string()), n.to_string(), ni, i)
+                }
+                Tok::Kw(Kw::Spec) => {
+                    // spec fn name
+                    let mut j = i + 1;
+                    if !matches!(tokens.get(j).map(|t| &t.kind), Some(Tok::Kw(Kw::Fn))) {
+                        i += 1;
+                        continue;
+                    }
+                    let Some((n, ni)) = top_ident_in(tokens, j + 1) else {
+                        i += 1;
+                        continue;
+                    };
+                    j = ni;
+                    let _ = j;
+                    (12, Some("spec fn".to_string()), n.to_string(), ni, i)
+                }
+                Tok::Kw(Kw::Lemma) => {
+                    let Some((n, ni)) = top_ident_in(tokens, i + 1) else {
+                        i += 1;
+                        continue;
+                    };
+                    (12, Some("lemma".to_string()), n.to_string(), ni, i)
+                }
+                Tok::Kw(Kw::Struct) => {
+                    let Some((n, ni)) = top_ident_in(tokens, i + 1) else {
+                        i += 1;
+                        continue;
+                    };
+                    (23, Some("struct".to_string()), n.to_string(), ni, i)
+                }
+                Tok::Kw(Kw::Enum) => {
+                    let Some((n, ni)) = top_ident_in(tokens, i + 1) else {
+                        i += 1;
+                        continue;
+                    };
+                    (10, Some("enum".to_string()), n.to_string(), ni, i)
+                }
+                Tok::Kw(Kw::Trait) => {
+                    let Some((n, ni)) = top_ident_in(tokens, i + 1) else {
+                        i += 1;
+                        continue;
+                    };
+                    (11, Some("trait".to_string()), n.to_string(), ni, i)
+                }
+                Tok::Kw(Kw::Impl) => {
+                    let mut j = i + 1;
+                    // 跳过 impl 的泛型参数 `<...>`
+                    if matches!(tokens.get(j).map(|t| &t.kind), Some(Tok::Lt)) {
+                        let mut angle = 1i32;
+                        j += 1;
+                        while j < tokens.len() && angle > 0 {
+                            match tokens[j].kind {
+                                Tok::Lt => angle += 1,
+                                Tok::Gt => angle -= 1,
+                                Tok::Shr => angle -= 2,
+                                Tok::LBrace if depths[j] == 0 => break,
+                                _ => {}
+                            }
+                            j += 1;
+                        }
+                    }
+                    let mut parts: Vec<String> = Vec::new();
+                    while j < tokens.len() {
+                        match &tokens[j].kind {
+                            Tok::LBrace if depths[j] == 0 => break,
+                            Tok::Ident(s) => parts.push(s.clone()),
+                            Tok::Kw(Kw::For) => parts.push("for".to_string()),
+                            Tok::ColonColon => {
+                                if let Some(last) = parts.last_mut() {
+                                    last.push_str("::");
+                                }
+                            }
+                            _ => {}
+                        }
+                        j += 1;
+                    }
+                    let name = if parts.is_empty() {
+                        "impl".to_string()
+                    } else {
+                        format!("impl {}", parts.join(" "))
+                    };
+                    (5, Some("impl".to_string()), name, i, i)
+                }
+                Tok::Kw(Kw::Type) => {
+                    let Some((n, ni)) = top_ident_in(tokens, i + 1) else {
+                        i += 1;
+                        continue;
+                    };
+                    (26, Some("type".to_string()), n.to_string(), ni, i)
+                }
+                Tok::Kw(Kw::Const) => {
+                    let Some((n, ni)) = top_ident_in(tokens, i + 1) else {
+                        i += 1;
+                        continue;
+                    };
+                    (14, Some("const".to_string()), n.to_string(), ni, i)
+                }
+                Tok::Kw(Kw::Static) => {
+                    let Some((n, ni)) = top_ident_in(tokens, i + 1) else {
+                        i += 1;
+                        continue;
+                    };
+                    (14, Some("static".to_string()), n.to_string(), ni, i)
+                }
+                _ => {
+                    i += 1;
+                    continue;
+                }
+            };
+
+        // 找本项的 body `{ ... }`
+        let mut open: Option<usize> = None;
+        let mut j = start_idx;
+        while j < tokens.len() {
+            if depths[j] == 0 && matches!(tokens[j].kind, Tok::LBrace) {
+                open = Some(j);
+                break;
+            }
+            if depths[j] == 0
+                && j > start_idx
+                && matches!(tokens[j].kind, Tok::Kw(Kw::Fn | Kw::Struct | Kw::Enum | Kw::Trait))
+            {
+                break;
+            }
+            j += 1;
+        }
+        let close = open.and_then(|o| pairs.get(&o).copied());
+        let end_line = close
+            .map(|c| tokens[c].line.saturating_sub(1))
+            .unwrap_or(last_line)
+            .min(last_line);
+
+        let name_tok = &tokens[name_idx.min(tokens.len() - 1)];
+        let mut sym = Sym::single_line(name, kind, detail, name_tok, &lines);
+        sym.line = tokens[start_idx].line.saturating_sub(1);
+        sym.end_line = end_line;
+
+        if let (Some(o), Some(c)) = (open, close) {
+            let detail_kind = sym.detail.as_deref();
+            let mut children = Vec::new();
+            if matches!(detail_kind, Some("struct")) {
+                let mut k = o + 1;
+                while k < c {
+                    if depths[k] == 1 {
+                        if let Tok::Ident(fname) = &tokens[k].kind {
+                            let next_is_colon = matches!(tokens.get(k + 1).map(|t| &t.kind), Some(Tok::Colon));
+                            if next_is_colon {
+                                let ftok = &tokens[k];
+                                children.push(Sym::single_line(
+                                    fname.clone(),
+                                    8,
+                                    None,
+                                    ftok,
+                                    &lines,
+                                ));
+                            }
+                        }
+                    }
+                    k += 1;
+                }
+            } else if matches!(detail_kind, Some("enum")) {
+                let mut k = o + 1;
+                while k < c {
+                    if depths[k] == 1 {
+                        if let Tok::Ident(vname) = &tokens[k].kind {
+                            let prev = if k > 0 { Some(&tokens[k - 1].kind) } else { None };
+                            let next = tokens.get(k + 1).map(|t| &t.kind);
+                            let ok_prev = !matches!(prev, Some(Tok::At | Tok::ColonColon | Tok::Colon));
+                            let ok_next = matches!(
+                                next,
+                                Some(Tok::Comma | Tok::LParen | Tok::LBrace | Tok::RBrace)
+                            );
+                            if ok_prev && ok_next {
+                                children.push(Sym::single_line(
+                                    vname.clone(),
+                                    22,
+                                    None,
+                                    &tokens[k],
+                                    &lines,
+                                ));
+                            }
+                        }
+                    }
+                    k += 1;
+                }
+            } else if matches!(detail_kind, Some("trait")) || matches!(detail_kind, Some("impl")) {
+                let mut k = o + 1;
+                while k < c {
+                    if depths[k] == 1 && matches!(tokens[k].kind, Tok::Kw(Kw::Fn)) {
+                        if let Some((mname, mi)) = top_ident_in(tokens, k + 1) {
+                            children.push(Sym::single_line(
+                                mname.to_string(),
+                                6,
+                                Some("fn".to_string()),
+                                &tokens[mi],
+                                &lines,
+                            ));
+                        }
+                    }
+                    k += 1;
+                }
+            }
+            sym.children = children;
+        }
+        out.push(sym);
+        i = close.map(|c| c + 1).unwrap_or(i + 1);
+    }
+    let _ = text;
+    out
+}
+
+fn top_ident_in(tokens: &[Token], from: usize) -> Option<(&str, usize)> {
+    let mut j = from;
+    while j < tokens.len() {
+        match &tokens[j].kind {
+            Tok::Ident(s) => return Some((s.as_str(), j)),
+            Tok::LBrace | Tok::Semi | Tok::RParen => return None,
+            _ => j += 1,
+        }
+    }
+    None
+}
+
+fn sym_to_json(s: &Sym, lines: &[&str]) -> Json {
+    let end_text = lines
+        .get(s.end_line as usize)
+        .copied()
+        .unwrap_or("");
+    let end_char = end_text.encode_utf16().count() as u32;
+    let range = range_json(s.line, 0, s.end_line.max(s.line), end_char);
+    let selection = range_json(s.sel_line, s.sel_start, s.sel_line, s.sel_end);
+    let mut fields = vec![
+        ("name", Json::Str(s.name.clone())),
+        ("kind", Json::Int(s.kind)),
+        ("range", range),
+        ("selectionRange", selection),
+    ];
+    if let Some(d) = &s.detail {
+        fields.push(("detail", Json::Str(d.clone())));
+    }
+    if !s.children.is_empty() {
+        fields.push((
+            "children",
+            Json::Arr(s.children.iter().map(|c| sym_to_json(c, lines)).collect()),
+        ));
+    }
+    Json::obj(fields)
+}
+
+fn collect_refs_in(
+    uri: &str,
+    text: &str,
+    tokens: &[Token],
+    name: &str,
+    include_decl: bool,
+    out: &mut Vec<Json>,
+) {
+    let lines = source_lines(text);
+    for (i, t) in tokens.iter().enumerate() {
+        let Tok::Ident(s) = &t.kind else { continue };
+        if s != name {
+            continue;
+        }
+        let is_decl = i > 0
+            && matches!(
+                tokens[i - 1].kind,
+                Tok::Kw(
+                    Kw::Fn
+                        | Kw::Struct
+                        | Kw::Enum
+                        | Kw::Trait
+                        | Kw::Type
+                        | Kw::Const
+                        | Kw::Static
+                        | Kw::Lemma
+                )
+            );
+        if is_decl && !include_decl {
+            continue;
+        }
+        let line0 = t.line.saturating_sub(1);
+        let line_text = lines.get(line0 as usize).copied().unwrap_or("");
+        let start = char_col_to_utf16(line_text, t.col.saturating_sub(1) as usize);
+        let end = start + s.encode_utf16().count() as u32;
+        out.push(location_json(uri, range_json(line0, start, line0, end)));
+    }
+}
+
+fn imported_target(module: &Module, path: &str, qualifier: &str) -> Option<(PathBuf, String)> {
+    let base = Path::new(path)
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
+    for imp in &module.imports {
+        let target = base.join(&imp.path);
+        let Ok(src) = std::fs::read_to_string(&target) else {
+            continue;
+        };
+        let Ok(m) = parse(&src) else { continue };
+        let matches_name = imp.alias.as_deref() == Some(qualifier) || m.name == qualifier;
+        if matches_name {
+            let display = normalize_path(&target);
+            return Some((target, path_to_uri(&display)));
+        }
+    }
+    None
+}
+
+fn collect_symbol_files(
+    dir: &Path,
+    out: &mut Vec<(String, String)>,
+    seen: &mut Vec<String>,
+    depth: usize,
+    count: &mut usize,
+) {
+    if depth > 16 || *count > 400 {
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let mut entries: Vec<_> = rd.filter_map(|e| e.ok()).collect();
+    entries.sort_by_key(|e| e.file_name());
+    for e in entries {
+        if *count > 400 {
+            break;
+        }
+        let p = e.path();
+        let name = e.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') || name == "target" || name == "node_modules" {
+            continue;
+        }
+        if p.is_dir() {
+            collect_symbol_files(&p, out, seen, depth + 1, count);
+        } else if p.is_file() {
+            let ext = p.extension().and_then(|x| x.to_str()).unwrap_or("");
+            if ext != "lin" && ext != "linx" {
+                continue;
+            }
+            let display = normalize_path(&p);
+            let uri = path_to_uri(&display);
+            if seen.iter().any(|u| u == &uri) {
+                continue;
+            }
+            if let Ok(text) = std::fs::read_to_string(&p) {
+                seen.push(uri.clone());
+                out.push((uri, text));
+                *count += 1;
+            }
+        }
     }
 }
 

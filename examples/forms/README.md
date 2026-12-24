@@ -19,6 +19,7 @@
 | `f08_refs_slices` | `&T`/`&mut T`/`&[T]`、切片索引与就地写入、生命周期 `'a`、`unsafe[pre:, post:]` 块 |
 | `f09_traits` | `trait` 声明、为多个类型 `impl Trait for Type`、按接收者类型分派方法 |
 | `f10_patterns` | 枚举/字面量/元组/结构体模式、`match` 守卫、解构 `let`、元组数组 |
+| `f11_control_ext` | `loop` + `break`/`continue`、`while let` 解构 `Option`、字符串转义与 `find/slice/replace/char_at/chars/lines/split_whitespace/trim_start/trim_end`、序列 `get/insert/remove/swap/truncate/resize/extend/fill` |
 
 ## 运行
 
@@ -26,10 +27,12 @@
 cd compiler
 cargo run -- run ../examples/forms/gc/f05_collections_strings.linx
 cargo run -- run --gc-stats ../examples/forms/nogc/f05_collections_strings.lin   # policy=off
-cargo test --test forms   # 成对运行 10 对并比对期望输出
+cargo run -- run ../examples/forms/gc/f11_control_ext.linx
+cargo test --test forms   # 成对运行 11 对并比对期望输出
 ```
 
 ## 边界
 
-- `.lin` 目前执行的是**基本语言子集**：`linx check` 做规则 + 类型检查（含跨模块签名解析）+ 最小所有权/借用检查（移动/借用冲突/可变性/循环内移动；借用按块作用域释放，尚未做 NLL 与生命周期推理）；`.lin` 运行固定 `--gc=off`，`--gc=mark-sweep`/`--gc=generational` 会被 `E-RUN-GC-POLICY` 拒绝。
+- `.lin` 目前执行的是**基本语言子集**：`linx check` 做规则 + 类型检查（含跨模块签名解析）+ 最小所有权/借用检查（移动/借用冲突/可变性/循环内移动、NLL 近似最后使用点释放、结构体字段级部分移动；完整生命周期参数与跨函数借用逃逸尚未检查）；`.lin` 运行固定 `--gc=off`，`--gc=mark-sweep`/`--gc=generational` 会被 `E-RUN-GC-POLICY` 拒绝。
+- `loop` 暂不支持 `break expr` 与循环标签；模式暂不支持或模式 `A | B` 与 `@` 绑定；字符串插值内嵌格式说明已支持、Unicode `\u{}` 转义待补。
 - `proved`（数学验证）尚未开工；`tour/proved.lin`、`insert_sort.lin` 仍只验证语法与类型。

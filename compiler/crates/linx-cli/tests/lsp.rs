@@ -288,3 +288,209 @@ fn lsp_hover_reports_explicit_tier_and_unknown_method_error() {
     lsp.notify("exit", "null");
     let _ = lsp.child.wait();
 }
+
+fn count_occ(hay: &str, needle: &str) -> usize {
+    hay.match_indices(needle).count()
+}
+
+#[test]
+fn lsp_pull_diagnostics_symbols_references_and_workspace_symbols() {
+    let mut lsp = Lsp::start();
+    let examples_uri = path_to_uri(&examples_dir());
+    let init = lsp.request(
+        1,
+        "initialize",
+        &format!(
+            r#"{{"processId":null,"rootUri":"{examples_uri}","workspaceFolders":[{{"uri":"{examples_uri}","name":"examples"}}],"capabilities":{{}}}}"#
+        ),
+    );
+    for cap in [
+        r#""diagnosticProvider":{"interFileDependencies":false,"workspaceDiagnostics":false}"#,
+        r#""referencesProvider":true"#,
+        r#""documentSymbolProvider":true"#,
+        r#""workspaceSymbolProvider":true"#,
+        r#""positionEncoding":"utf-16""#,
+    ] {
+        assert!(init.contains(cap), "initialize 能力缺少 {cap}：{init}");
+    }
+    lsp.notify("initialized", "{}");
+
+    // pull 诊断：打开缓冲区后 textDocument/diagnostic 返回 full 结果
+    let probe_uri = "file:///F:/CODE/lan/examples/_lsp_pull.linx";
+    let bad = "module _lsp_pull\n\nfn main() {\n    let x: i64 = \"oops\"\n}\n";
+    lsp.notify(
+        "textDocument/didOpen",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{probe_uri}","languageId":"linx","version":1,"text":"{}"}}}}"#,
+            json_escape(bad)
+        ),
+    );
+    let _push = lsp.recv();
+    let pull = lsp.request(
+        2,
+        "textDocument/diagnostic",
+        &format!(r#"{{"textDocument":{{"uri":"{probe_uri}"}}}}"#),
+    );
+    assert!(pull.contains(r#""kind":"full""#), "pull 诊断应返回 full：{pull}");
+    assert!(pull.contains("E-TYPE-MISMATCH"), "pull 诊断应含错误码：{pull}");
+    assert!(pull.contains(r#""resultId":"#), "pull 诊断应带 resultId：{pull}");
+
+    // documentSymbol：类型/字段/变体/trait 成员/impl 方法/顶层函数
+    let sym_uri = "file:///F:/CODE/lan/examples/_lsp_sym.linx";
+    let sym_src = "module _lsp_sym\n\n\
+struct Point { x: i64, y: i64 }\n\
+enum Color { Red, Rgb(u8, u8, u8) }\n\
+trait Show { fn show(&self) -> string }\n\
+impl Show for Point { fn show(&self) -> string { return \"p\" } }\n\
+fn main() {}\n";
+    lsp.notify(
+        "textDocument/didOpen",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{sym_uri}","languageId":"linx","version":1,"text":"{}"}}}}"#,
+            json_escape(sym_src)
+        ),
+    );
+    let _ = lsp.recv();
+    let syms = lsp.request(
+        3,
+        "textDocument/documentSymbol",
+        &format!(r#"{{"textDocument":{{"uri":"{sym_uri}"}}}}"#),
+    );
+    for needle in [
+        r#""name":"Point""#,
+        r#""kind":23"#,
+        r#""name":"x""#,
+        r#""name":"Color""#,
+        r#""kind":10"#,
+        r#""name":"Rgb""#,
+        r#""kind":22"#,
+        r#""name":"Show""#,
+        r#""kind":11"#,
+        r#""name":"show""#,
+        r#""kind":6"#,
+        r#""name":"impl Show for Point""#,
+        r#""name":"main""#,
+        r#""kind":12"#,
+        r#""selectionRange""#,
+    ] {
+        assert!(syms.contains(needle), "documentSymbol 缺少 {needle}：{syms}");
+    }
+
+    // references：同名调用点（含/不含声明）
+    let ref_uri = "file:///F:/CODE/lan/examples/_lsp_ref.linx";
+    let ref_src = "module _lsp_ref\n\nfn helper(x: i64) -> i64 { return x }\n\nfn main() {\n    let a = helper(1)\n    let b = helper(2)\n    println(a + b)\n}\n";
+    lsp.notify(
+        "textDocument/didOpen",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{ref_uri}","languageId":"linx","version":1,"text":"{}"}}}}"#,
+            json_escape(ref_src)
+        ),
+    );
+    let _ = lsp.recv();
+    let helper_line = ref_src.lines().position(|l| l.contains("fn helper")).unwrap();
+    let helper_col = ref_src.lines().nth(helper_line).unwrap().find("helper").unwrap();
+    let refs_all = lsp.request(
+        4,
+        "textDocument/references",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{ref_uri}"}},"position":{{"line":{helper_line},"character":{helper_col}}},"context":{{"includeDeclaration":true}}}}"#
+        ),
+    );
+    assert_eq!(
+        count_occ(&refs_all, r#""uri":"file:///F:/CODE/lan/examples/_lsp_ref.linx""#),
+        3,
+        "helper 应有 1 声明 + 2 调用：{refs_all}"
+    );
+    let refs_uses = lsp.request(
+        5,
+        "textDocument/references",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{ref_uri}"}},"position":{{"line":{helper_line},"character":{helper_col}}},"context":{{"includeDeclaration":false}}}}"#
+        ),
+    );
+    assert_eq!(
+        count_occ(&refs_uses, "_lsp_ref.linx"),
+        2,
+        "includeDeclaration=false 应只返回 2 处调用：{refs_uses}"
+    );
+
+    // 跨模块 references：app.linx 中的 report::describe 应同时包含 report.linx 的声明
+    let app_path = examples_dir().join("mixed").join("app.linx");
+    let app_text = std::fs::read_to_string(&app_path).unwrap();
+    let app_uri = path_to_uri(&app_path);
+    lsp.notify(
+        "textDocument/didOpen",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{app_uri}","languageId":"linx","version":1,"text":"{}"}}}}"#,
+            json_escape(&app_text)
+        ),
+    );
+    let _ = lsp.recv();
+    let call_line = app_text
+        .lines()
+        .position(|l| l.contains("report::describe(n, d)"))
+        .unwrap();
+    let call_col = app_text.lines().nth(call_line).unwrap().find("describe").unwrap();
+    let cross_refs = lsp.request(
+        6,
+        "textDocument/references",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{app_uri}"}},"position":{{"line":{call_line},"character":{call_col}}},"context":{{"includeDeclaration":true}}}}"#
+        ),
+    );
+    assert!(
+        cross_refs.contains("report.linx"),
+        "跨模块 references 应包含 report.linx 的声明：{cross_refs}"
+    );
+    assert_eq!(
+        count_occ(&cross_refs, "file://"),
+        2,
+        "应包含 app.linx 的调用 + report.linx 声明：{cross_refs}"
+    );
+
+    // workspace/symbol：按名称搜索工作区
+    let ws = lsp.request(7, "workspace/symbol", r#"{"query":"describe"}"#);
+    assert!(ws.contains(r#""name":"describe""#), "workspace/symbol 应找到 describe：{ws}");
+    assert!(
+        ws.contains("report.linx"),
+        "workspace/symbol 位置应指向 report.linx：{ws}"
+    );
+
+    // 协议规范化：缺参数返回 -32602；shutdown 后的请求返回 -32600
+    let bad_params = lsp.request(8, "textDocument/hover", "{}");
+    assert!(
+        bad_params.contains(r#""code":-32602"#),
+        "缺少参数应返回 -32602：{bad_params}"
+    );
+    let bad_sym = lsp.request(9, "textDocument/documentSymbol", r#"{"textDocument":{}}"#);
+    assert!(bad_sym.contains(r#""code":-32602"#), "{bad_sym}");
+    // $/cancelRequest 通知静默忽略，不产生响应；后续请求正常
+    lsp.notify("$/cancelRequest", r#"{"id":999}"#);
+    let still_alive = lsp.request(
+        10,
+        "workspace/symbol",
+        r#"{"query":"__no_such_symbol__"}"#,
+    );
+    assert!(still_alive.contains(r#""result":[]"#), "{still_alive}");
+
+    let shutdown = lsp.request(11, "shutdown", "null");
+    assert!(shutdown.contains(r#""result":null"#), "{shutdown}");
+    let after = lsp.request(12, "workspace/symbol", r#"{"query":"x"}"#);
+    assert!(
+        after.contains(r#""code":-32600"#),
+        "shutdown 后请求应返回 -32600：{after}"
+    );
+    lsp.notify("exit", "null");
+    let status = lsp.child.wait().unwrap();
+    assert_eq!(status.code(), Some(0), "shutdown 后 exit 应返回 0：{status:?}");
+}
+
+#[test]
+fn lsp_exit_without_shutdown_returns_error_code() {
+    let mut lsp = Lsp::start();
+    let _ = lsp.request(1, "initialize", r#"{"capabilities":{}}"#);
+    lsp.notify("initialized", "{}");
+    lsp.notify("exit", "null");
+    let status = lsp.child.wait().unwrap();
+    assert_eq!(status.code(), Some(1), "未 shutdown 直接 exit 应返回 1：{status:?}");
+}

@@ -215,7 +215,7 @@ fn script_error_exits_2_unless_keep_going() {
 }
 
 #[test]
-fn stop_on_entry_and_tui_rejected() {
+fn stop_on_entry_and_tui_renders_five_panes() {
     let (out, script) = run_debug("entry", "print 1 + 2\nquit\n", &["--stop-on-entry"]);
     let _ = fs::remove_file(&script);
     let stdout = stdout_of(&out);
@@ -228,11 +228,15 @@ fn stop_on_entry_and_tui_rejected() {
 
     let out = Command::new(bin())
         .current_dir(repo_root())
-        .args(["debug", "--ui=tui", "examples/hello.linx"])
+        .args(["debug", "--ui=tui", "--stop-on-entry", "examples/hello.linx"])
         .output()
         .expect("运行 linx debug");
-    assert_eq!(out.status.code(), Some(2));
-    assert!(stderr_of(&out).contains("TUI"), "{}", stderr_of(&out));
+    assert!(out.status.success(), "stderr={}", stderr_of(&out));
+    let tui = stdout_of(&out);
+    for pane in ["源码 ·", "变量 / 监视", "调用栈", "断点", "Entered main"] {
+        assert!(tui.contains(pane), "TUI 输出缺少 `{pane}`：\n{tui}");
+    }
+    assert!(tui.contains("命令 (help"), "{tui}");
 }
 
 #[test]

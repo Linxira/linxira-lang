@@ -859,6 +859,13 @@ impl Checker {
                 self.expect(&Ty::Bool, &ct, "E-COND-NOT-BOOL", "while 条件");
                 self.check_block(body, env);
             }
+            Stmt::WhileLet { pat, value, body } => {
+                let vt = self.infer_expr(value, env);
+                env.push();
+                self.bind_pattern(pat, &vt, false, env);
+                self.check_block(body, env);
+                env.pop();
+            }
             Stmt::ForIn { pat, iter, body } => {
                 let it = self.infer_expr(iter, env);
                 let elem = self.iter_elem(&it);
@@ -1427,6 +1434,10 @@ impl Checker {
                 }
             }
             Expr::Block(b) => self.check_block(b, env),
+            Expr::Loop(b) => {
+                self.check_block(b, env);
+                Ty::Unit
+            }
             Expr::If { cond, then, else_ } => {
                 let ct = self.infer_expr(cond, env);
                 self.expect(&Ty::Bool, &ct, "E-COND-NOT-BOOL", "if 条件");
@@ -2102,14 +2113,16 @@ impl Checker {
                 }
                 Ty::Unit
             }
-            "pop" | "first" | "last" => Ty::named("Option", vec![elem.clone()]),
+            "pop" | "first" | "last" | "get" => Ty::named("Option", vec![elem.clone()]),
+            "remove" => elem.clone(),
             "contains" => {
                 if let Some(a) = arg_tys.first() {
                     self.expect(elem, a, "E-ARG-TYPE", "`contains` 的参数");
                 }
                 Ty::Bool
             }
-            "copy_from_slice" | "clear" | "push_str" | "sort" | "reverse" => Ty::Unit,
+            "copy_from_slice" | "clear" | "push_str" | "sort" | "reverse" | "insert" | "swap"
+            | "truncate" | "resize" | "extend" | "fill" => Ty::Unit,
             "clone" | "to_vec" => Ty::named("Vec", vec![elem.clone()]),
             "join" => Ty::Str,
             _ => Ty::Any,
@@ -2134,9 +2147,13 @@ impl Checker {
             "parse_i64" => Ty::named("Result", vec![Ty::Int, Ty::Str]),
             "parse_f64" => Ty::named("Result", vec![Ty::Float, Ty::Str]),
             "as_bytes" => Ty::Array(Box::new(Ty::Int)),
-            "to_string" | "trim" | "to_lowercase" | "to_uppercase" | "as_str" | "repeat"
-            | "slice" => Ty::Str,
-            "contains" | "starts_with" | "ends_with" => Ty::Bool,
+            "to_string" | "trim" | "trim_start" | "trim_end" | "to_lowercase" | "to_uppercase"
+            | "as_str" | "repeat" | "slice" | "replace" => Ty::Str,
+            "is_empty" | "contains" | "starts_with" | "ends_with" => Ty::Bool,
+            "find" => Ty::named("Option", vec![Ty::Int]),
+            "char_at" => Ty::named("Option", vec![Ty::Char]),
+            "lines" | "split_whitespace" => Ty::named("Vec", vec![Ty::Str]),
+            "chars" => Ty::named("Vec", vec![Ty::Char]),
             _ => Ty::Any,
         }
     }

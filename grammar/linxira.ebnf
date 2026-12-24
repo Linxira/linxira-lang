@@ -38,7 +38,7 @@ format_spec     = "?" | "x" | "X" | "b" | "o" | "#?" ;
 
 (* 关键字（保留字；不能作为 ident）：
    as break const continue else enum extern false fn for
-   ghost if impl import in lemma let match module mut
+   ghost if impl import in lemma let loop match module mut
    pre post proof pub requires ensures invariant decreases
    return self Self spec spawn scope static struct trait true type
    unsafe var while
@@ -163,7 +163,7 @@ type_args       = "<", type, { ",", type }, [ "," ], ">" ;
 block           = "{", { stmt }, [ expr ], "}" ;
 
 stmt            = let_stmt | var_stmt | short_var | assign_stmt
-                | while_stmt | for_stmt | expr ;
+                | while_stmt | while_let_stmt | for_stmt | expr ;
 
 let_stmt        = [ "ghost" ], "let", pattern, [ ":", type ], "=", expr ;
 var_stmt        = [ "ghost" ], "var", pattern, [ ":", type ], [ "=", expr ] ;
@@ -173,6 +173,7 @@ assign_op       = "=" | "+=" | "-=" | "*=" | "/=" | "%="
                 | "&=" | "|=" | "^=" | "<<=" | ">>=" ;
 
 while_stmt      = "while", expr, { spec_clause }, block ;
+while_let_stmt  = "while", "let", pattern, "=", expr, block ;
 for_stmt        = "for", pattern, "in", expr, block
                 | "for", ident, ":=", expr, ";", expr, ";", ident, assign_op, expr, block ;
 
@@ -211,6 +212,7 @@ primary         = int_lit | float_lit | string_lit | char_lit
                 | "(", expr, ",", [ expr, { ",", expr }, [ "," ] ], ")"
                 | "[", [ array_elems ], "]"
                 | block
+                | loop_expr
                 | if_expr
                 | match_expr
                 | "scope", block
@@ -225,6 +227,8 @@ primary         = int_lit | float_lit | string_lit | char_lit
 
 array_elems     = expr, ";", expr                            (* [e; n] 重复 *)
                 | expr, { ",", expr }, [ "," ] ;             (* [a, b, c] *)
+
+loop_expr       = "loop", block ;
 
 if_expr         = "if", cond_expr, block, [ "else", ( if_expr | block ) ]
                 | "if", "let", pattern, "=", cond_expr, block, [ "else", ( if_expr | block ) ] ;

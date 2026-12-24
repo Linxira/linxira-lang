@@ -7,6 +7,7 @@ use linx_syntax::parse;
 mod debug;
 mod json;
 mod lsp;
+mod repl;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -25,6 +26,7 @@ fn main() -> ExitCode {
         "check" => cmd_check(&args[1..]),
         "run" => cmd_run(&args[1..]),
         "debug" => debug::cmd_debug(&args[1..]),
+        "repl" => repl::cmd_repl(&args[1..]),
         "lsp" => lsp::cmd_lsp(&args[1..]),
         other => {
             eprintln!("error: 未知子命令 `{other}`");
@@ -40,14 +42,17 @@ fn print_help() {
 
 用法:
   linx parse [--dump] <文件.lin|.linx>...   解析并校验语法
-  linx check <文件.lin|.linx>...            语法 + 规则 + 类型检查（含跨模块签名）+ `.lin` 所有权/借用检查
+  linx check [--format=text|json] <文件.lin|.linx>...
+                                          语法 + 规则 + 类型检查（含跨模块签名）+ `.lin` 所有权/借用检查；json 输出无状态诊断数组
   linx run [--gc=mark-sweep|generational|off] [--gc-stats] <文件.lin|.linx>
                                            `.linx`：base 子集 + 托管堆 GC；`.lin`：checked 基本子集 + 无 GC（固定 off）
+  linx repl [--gc=mark-sweep|generational|off] [--gc-stats] [--script <file>]
+                                           交互式求值（持久绑定；`:` 命令见 `:help`）
   linx debug [--script <file>] [--break <file:line>]... [--break-fn <name>]
              [--stop-on-entry] [--trace-events] [--gc=<strategy>]
              [--keep-going] [--allow-call] <文件.lin|.linx>
                                            CLI 调试器（断点/单步/print/locals/bt/list，支持脚本与 NDJSON 事件）
-  linx lsp [--stdio]                         LSP 服务器（stdio JSON-RPC：诊断/跳转定义/hover 生效层级来源）
+  linx lsp [--stdio]                        独立 LSP 服务器（stdio JSON-RPC：诊断/pull 诊断/符号/引用/跳转/hover；不依赖扩展）
   linx version                              版本
 
 说明:
@@ -205,14 +210,30 @@ fn run_parse(file: &str, dump: bool) -> Result<(), ()> {
 }
 
 fn cmd_check(args: &[String]) -> ExitCode {
-    let files: Vec<String> = args
-        .iter()
-        .filter(|a| !a.starts_with("--"))
-        .cloned()
-        .collect();
+    let mut format = "text";
+    let mut files: Vec<String> = Vec::new();
+    for a in args {
+        if let Some(v) = a.strip_prefix("--format=") {
+            match v {
+                "json" | "text" => format = v,
+                other => {
+                    eprintln!("error: 未知输出格式 `{other}`（只允许 text / json）\n\n用法: linx check [--format=json] <文件.lin|.linx>...");
+                    return ExitCode::from(2);
+                }
+            }
+        } else if a.starts_with("--") {
+            eprintln!("error: 未知参数 `{a}`\n\n用法: linx check [--format=json] <文件.lin|.linx>...");
+            return ExitCode::from(2);
+        } else {
+            files.push(a.clone());
+        }
+    }
     if files.is_empty() {
-        eprintln!("error: 缺少文件路径\n\n用法: linx check <文件.lin|.linx>...");
+        eprintln!("error: 缺少文件路径\n\n用法: linx check [--format=json] <文件.lin|.linx>...");
         return ExitCode::from(2);
+    }
+    if format == "json" {
+        return cmd_check_json(&files);
     }
     let mut failed = false;
     for file in &files {
@@ -237,6 +258,51 @@ fn cmd_check(args: &[String]) -> ExitCode {
     } else {
         ExitCode::SUCCESS
     }
+}
+
+fn cmd_check_json(files: &[String]) -> ExitCode {
+    let mut items: Vec<json::Json> = Vec::new();
+    let mut failed = false;
+    for file in files {
+        let src = match std::fs::read_to_string(file) {
+            Ok(s) => s,
+            Err(e) => {
+                failed = true;
+                items.push(json_diag(
+                    file,
+                    0,
+                    0,
+                    "E-READ",
+                    &format!("无法读取 {file}: {e}"),
+                ));
+                continue;
+            }
+        };
+        let diags = analyze_source(file, &src);
+        if !diags.is_empty() {
+            failed = true;
+        }
+        for d in &diags {
+            items.push(json_diag(file, d.line, d.col, d.code, &d.message));
+        }
+    }
+    println!("{}", json::Json::Arr(items).to_string());
+    if failed {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+fn json_diag(file: &str, line: u32, col: u32, code: &str, message: &str) -> json::Json {
+    json::Json::obj(vec![
+        ("file", json::Json::Str(file.to_string())),
+        ("line", json::Json::Int(line as i64)),
+        ("col", json::Json::Int(col as i64)),
+        ("severity", json::Json::Str("error".to_string())),
+        ("code", json::Json::Str(code.to_string())),
+        ("message", json::Json::Str(message.to_string())),
+    ])
 }
 
 fn run_check(file: &str) -> Result<Vec<Diag>, ()> {

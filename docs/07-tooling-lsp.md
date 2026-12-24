@@ -2,7 +2,7 @@
 
 > 目标：**IDE-first，但不是另写一个分析器**——LSP 服务器与 CLI/CI 共用同一个编译器内核（同一套查询、同一套诊断、同一套规则），从 M1 就存在。CLI 调试器、TUI 调试界面、REPL 与 `std.cli`/`std.tui` 见 [10-cli-tui.md](10-cli-tui.md)。
 >
-> **实现状态（M1 子集）**：`linx lsp [--stdio]` 已落地（`compiler/crates/linx-cli/src/lsp.rs` + 零依赖 `json.rs`），是**独立进程**（JSON-RPC 2.0 over stdio），编辑器与 Agent 都只是客户端，不以任何编辑器扩展为前提。它与 `linx check` 共用 `analyze_source`（语法 + 扩展名/层级/单向导入规则 + 类型检查 + 跨模块签名解析 + checked 档最小所有权/借用检查）。已实现：`initialize` / `initialized` / `didOpen` / `didChange`（Full 同步）/ `didClose` / `publishDiagnostics`（带 range、错误码与 `source: "linx"`）/ `hover`（模块头显示生效层级及其来源、纪律、`@safe`、导入方向；函数名显示签名与定义模块的层级来源）/ `definition`（同模块函数与直接 `import` 的 `pub` 函数，支持 `mod::fn`）/ `shutdown` / `exit`；2 个协议级集成测试。尚未实现（优先于任何编辑器扩展）：`initialize` 读取工作区参数与错误响应规范化、`$/cancelRequest`、pull 诊断 `textDocument/diagnostic`、`documentSymbol`、`references`、`workspace/symbol`、`linx check --format=json`、挂载配置样例；以及增量同步与错误恢复 CST、补全、inlay hints、semantic tokens、code actions、跨文件引用、查询图增量（当前每次请求/编辑全量重算，依赖按 import 重新读取）；借用检查的 range 目前定位到整行。VS Code 扩展仅为可选薄壳（语法高亮 + 启动 `linx lsp`），排在服务器形态稳定之后，不作为前置条件。
+> **实现状态（M1 子集）**：`linx lsp [--stdio]` 已落地（`compiler/crates/linx-cli/src/lsp.rs` + 零依赖 `json.rs`），是**独立进程**（JSON-RPC 2.0 over stdio），编辑器与 Agent 都只是客户端，不以任何编辑器扩展为前提。它与 `linx check` 共用 `analyze_source`（语法 + 扩展名/层级/单向导入规则 + 类型检查 + 跨模块签名解析 + checked 档最小所有权/借用检查）。已实现：`initialize`（读取 `rootUri`/`workspaceFolders`，声明 `diagnosticProvider`/`referencesProvider`/`documentSymbolProvider`/`workspaceSymbolProvider`/`positionEncoding: "utf-16"`）/ `initialized` / `$/cancelRequest` / `didOpen` / `didChange`（Full 同步）/ `didClose` / `publishDiagnostics`（带 range、错误码与 `source: "linx"`）/ **pull 诊断 `textDocument/diagnostic`**（`kind:"full"` + `resultId` + `items`）/ `hover`（模块头显示生效层级及其来源、纪律、`@safe`、导入方向；函数名显示签名与定义模块的层级来源）/ `definition`（同模块函数与直接 `import` 的 `pub` 函数，支持 `mod::fn`）/ **`documentSymbol`**（顶层项与结构体字段/枚举变体/trait·impl 方法，含 `range`/`selectionRange`）/ **`references`**（当前文档 + 限定符指向直接 import 时搜索目标模块）/ **`workspace/symbol`**（`initialize` 根目录下递归扫描 `.lin`/`.linx` 顶层符号，及打开缓冲区）/ `shutdown` / `exit`（未 `shutdown` 直接 `exit` 退出码 1）。缺参数返回 `-32602`，`shutdown` 后请求返回 `-32600`，未知方法 `-32601`，损坏 JSON `-32700`；4 个协议级集成测试 + 3 个 LSP 单元测试。尚未实现：增量同步与错误恢复 CST、补全、inlay hints、semantic tokens、code actions、工作区级全量索引（`workspace/symbol` 每次请求扫描目录）、查询图增量（当前每次请求/编辑全量重算，依赖按 import 重新读取）；借用检查的 range 目前定位到整行。VS Code 扩展仅为可选薄壳（语法高亮 + 启动 `linx lsp`），排在服务器形态稳定之后，不作为前置条件。
 
 ## 1. 原则
 
@@ -26,12 +26,13 @@
   - VS Code：不能零扩展挂载任意 LSP，因此 VS Code 扩展只作为**可选薄壳**（语法高亮 + 启动 `linx lsp`），不承载语义逻辑，排在服务器形态稳定之后。
 - **Agent 挂载**：两条等价入口，都调用 `analyze_source`，诊断结果不漂移：
   1. **长会话**：spawn `linx lsp`，按标准生命周期交互：`initialize → initialized → textDocument/didOpen → textDocument/diagnostic（pull）| documentSymbol | hover | definition → shutdown → exit`。Agent 优先用 pull 诊断（请求-响应、可预期、无异步通知竞态）；`publishDiagnostics` 继续留给编辑器。
-  2. **无状态**：`linx check --format=json`（规划中），输出每条诊断的 `file` / `line` / `col` / `severity` / `code` / `message`，不需要维护协议会话，适合 CI 与一次性检查。
-- **当前差距（M1 收尾，按优先级）**：
-  1. 协议规范化：`initialize` 读取 `rootUri` / `workspaceFolders` / `clientCapabilities`；`shutdown` / `exit` 语义；`$/cancelRequest`；非法请求返回 JSON-RPC error 而不是 `null`/静默；`textDocumentSync` 声明与实际一致（当前 Full）。
-  2. Agent 常用请求：`textDocument/diagnostic`（pull，LSP 3.17）、`textDocument/documentSymbol`、`textDocument/references`、`workspace/symbol`；之后是 `completion` / `codeAction`。
-  3. 无状态入口 `linx check --format=json`、挂载配置样例与 Agent 最小握手文档、对应协议级集成测试。
+  2. **无状态**：`linx check --format=json`，输出每条诊断的 `file` / `line` / `col` / `severity` / `code` / `message`，不需要维护协议会话，适合 CI 与一次性检查。
+- **当前状态与剩余差距**：
+  1. 协议规范化：`initialize` 读取 `rootUri` / `workspaceFolders` / `clientCapabilities`（工作区根已读；capabilities 尚只用于固定声明）；`shutdown` / `exit` 语义；`$/cancelRequest`；非法请求返回 JSON-RPC error 而不是 `null`/静默；`textDocumentSync` 声明与实际一致（当前 Full）——**已实现**，协议级测试覆盖。
+  2. Agent 常用请求：`textDocument/diagnostic`（pull，LSP 3.17）、`textDocument/documentSymbol`、`textDocument/references`、`workspace/symbol`——**已实现**；之后是 `completion` / `codeAction` / inlay hints。
+  3. 无状态入口 `linx check --format=json`、挂载配置样例与 Agent 最小握手文档、对应协议级集成测试——**已实现**（配置样例见 §2，`tests/lsp.rs`、`tests/check_json.rs`）。
   4. 以上完成前不做任何编辑器扩展；VS Code 扩展最多是薄壳，不进入主线。
+  5. 仍待：增量同步、错误恢复 CST、`completion`、`inlay hints`、`code actions`、查询图增量、LSP 自举。
 
 ## 3. 架构
 
@@ -104,7 +105,7 @@ lsp features: hover / goto / completion / inlay_hints / semantic_tokens / code_a
 ## 7. 协议与配置
 
 - 传输：`stdio` 的 JSON-RPC 2.0（独立进程、零扩展依赖）；文档同步目标为增量（`textDocument/didChange` incremental），M1 先以 Full 同步落地并如实声明 `textDocumentSync`；支持 `workspace/didChangeWatchedFiles` 与 `workspace/willRenameFiles`。
-- 初始化：`initialize` 读取 `rootUri` / `workspaceFolders` 与 `clientCapabilities`（据此决定是否启用 pull 诊断、inlay hints、semantic tokens 等按能力协商的功能）；`initializationOptions.linx` 可传 `policy` 覆盖、`proveOnSave`、`gcStrategyHint`（仅展示用）；`workspace/configuration` 读取 `linx.toml`。
+- 初始化：`initialize` 读取 `rootUri` / `workspaceFolders`（工作区根用于 `workspace/symbol` 扫描）；`clientCapabilities` 当前仅接收、不做能力裁剪（pull 诊断与符号请求始终可用）。`initializationOptions.linx`（`policy` 覆盖、`proveOnSave`、`gcStrategyHint`）与 `workspace/configuration` 读取 `linx.toml` 留待后续。
 - 诊断发布：**push 与 pull 并存**——`textDocument/publishDiagnostics` 带 `code`（即错误码，如 `E-UPWARD-IMPORT`）、`relatedInformation`、可选 `data`（用于 code action 解析），面向编辑器；`textDocument/diagnostic`（LSP 3.17）按请求返回结果，面向 Agent/脚本，避免异步通知竞态。两者复用同一 `analyze_source` 结果。
 - 错误与取消：未知方法返回 `-32601`；参数缺失/类型错误返回 JSON-RPC error 而非 `null` 或静默；`$/cancelRequest` 与 `shutdown` / `exit` 按规范处理；损坏的 JSON 帧不得使服务器崩溃。
 - 多根工作区：每个 workspace folder 独立 `linx.toml` 与模块图；跨 folder 的 import 按路径解析。
@@ -121,7 +122,7 @@ lsp features: hover / goto / completion / inlay_hints / semantic_tokens / code_a
 
 ## 9. 路线与风险
 
-- **M1**：`linx lsp` 最小版：诊断（含扩展名/层级/单向 import 规则）+ 跳转 + hover（生效层级来源）；共享 CLI 诊断快照；**挂载形态**：独立进程（stdio，零扩展依赖），编辑器内置 LSP 客户端直接挂载，Agent 用 pull 诊断/`documentSymbol` 或 `linx check --format=json`；VS Code 扩展仅为可选薄壳（延后，不阻塞服务器形态）。
+- **M1**（已实现）：`linx lsp` 最小版：诊断（含扩展名/层级/单向 import 规则）+ 跳转 + hover（生效层级来源）+ pull 诊断 + `documentSymbol`/`references`/`workspace/symbol`；共享 CLI 诊断快照；**挂载形态**：独立进程（stdio，零扩展依赖），编辑器内置 LSP 客户端直接挂载，Agent 用 pull 诊断/`documentSymbol` 或 `linx check --format=json`；VS Code 扩展仅为可选薄壳（延后，不阻塞服务器形态）。
 - **M2**：补全、inlay hints、semantic tokens、`linx.toml` 策略联动。
 - **M3**：code actions / 文件重命名迁移 / 跨档过境提示 / FFI 动作。
 - **M4–M5**：证明义务视图、信任账本、`boundaryGraph`；LSP 服务器本身用 `.linx` 重写（自举 dogfooding，见 08）。

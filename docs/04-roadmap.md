@@ -26,8 +26,8 @@
   - 托管堆 + 可插拔 GC（缺省非移动 mark-sweep，`--gc=off` 对照，`--gc-stats`）
   - 最小静态类型检查（`linx-types`，诊断带行号）
   - **`linx debug` CLI 最小闭环**：AST 语句/尾表达式行号、调用帧与环境快照、行/函数/条件/命中次数断点、`continue/next/step/finish/until`、`print/locals/args/bt/frame/up/down/list/watch/gc-stats`、`--script`（启动前设置命令 + 暂停后命令）、`--break`、`--break-fn`、`--stop-on-entry`、`--trace-events`（NDJSON）、`--keep-going`、`--allow-call`；7 个 CLI 集成测试
+  - **`linx lsp` 最小版**：stdio JSON-RPC（零第三方依赖）；诊断与 CLI 共用 `analyze_source`、跳转定义（同模块 + 直接 import 的 `pub` 函数）、hover（生效层级及其来源、纪律、`@safe`、函数签名）；2 个协议级集成测试
 - 交付（待做）：
-  - **`linx lsp` 最小版**：stdio JSON-RPC；诊断（与 CLI 共用快照）、跳转定义、hover（显示生效层级及其来源）
   - 最小 VS Code 扩展（语法高亮 + 启动 LSP）
   - 类型检查跨模块签名解析；`linx repl` 与 TUI 调试器留待 M2
 - **退出判据**：`linx run examples/hello.linx` 可运行；规则错误码的黄金测试全绿；`linx debug --script` 在 `examples/hello.linx` 命中指定断点并断言变量值；LSP 能对打开的文件发布诊断并响应 hover/goto；单文件冷启动解析+检查 < 50ms。

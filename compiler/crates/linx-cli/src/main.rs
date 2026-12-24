@@ -5,6 +5,8 @@ use linx_syntax::ast::{AttrArg, ItemKind, Module};
 use linx_syntax::parse;
 
 mod debug;
+mod json;
+mod lsp;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -23,6 +25,7 @@ fn main() -> ExitCode {
         "check" => cmd_check(&args[1..]),
         "run" => cmd_run(&args[1..]),
         "debug" => debug::cmd_debug(&args[1..]),
+        "lsp" => lsp::cmd_lsp(&args[1..]),
         other => {
             eprintln!("error: 未知子命令 `{other}`");
             print_help();
@@ -44,12 +47,14 @@ fn print_help() {
              [--stop-on-entry] [--trace-events] [--gc=<strategy>]
              [--keep-going] [--allow-call] <文件.linx>
                                            CLI 调试器（断点/单步/print/locals/bt/list，支持脚本与 NDJSON 事件）
+  linx lsp [--stdio]                         LSP 服务器（stdio JSON-RPC：诊断/跳转定义/hover 生效层级来源）
   linx version                              版本
 
 说明:
   --dump        打印 AST（调试用）
   --gc=...      选择 GC 策略：mark-sweep（缺省，非移动）/ off（关闭回收，对照用）
   --gc-stats    运行结束后向 stderr 打印 GC 统计
+  --stdio       与编辑器经标准输入输出通信（缺省即 stdio）
   退出码：0 成功；1 有诊断/运行错误；2 用法错误"
     );
 }
@@ -223,11 +228,22 @@ fn run_check(file: &str) -> Result<Vec<Diag>, ()> {
             return Err(());
         }
     };
-    let module = match parse(&src) {
+    Ok(analyze_source(file, &src))
+}
+
+/// 对一份源码跑完整前端：语法 → 文件头/导入规则 → 类型检查。
+///
+/// CLI（`linx check` / `linx run`）与 LSP（`linx lsp`）共用这一入口，保证诊断不漂移。
+pub(crate) fn analyze_source(file: &str, src: &str) -> Vec<Diag> {
+    let module = match parse(src) {
         Ok(m) => m,
         Err(d) => {
-            eprintln!("error[E-SYNTAX] {file}:{d}");
-            return Err(());
+            return vec![Diag {
+                code: "E-SYNTAX",
+                line: d.line,
+                col: d.col,
+                message: d.message,
+            }];
         }
     };
     let mut diags = check_rules(file, &module);
@@ -240,10 +256,11 @@ fn run_check(file: &str) -> Result<Vec<Diag>, ()> {
         diags.push(Diag {
             code: td.code,
             line: td.line,
+            col: 0,
             message,
         });
     }
-    Ok(diags)
+    diags
 }
 
 fn print_diags(file: &str, diags: &[Diag]) {
@@ -267,7 +284,10 @@ fn print_diags(file: &str, diags: &[Diag]) {
 
 pub(crate) struct Diag {
     pub(crate) code: &'static str,
+    /// 1 起算；0 表示没有具体行（模块级诊断）。
     pub(crate) line: u32,
+    /// 1 起算；0 表示未知列。
+    pub(crate) col: u32,
     pub(crate) message: String,
 }
 
@@ -275,7 +295,82 @@ fn diag(code: &'static str, message: impl Into<String>) -> Diag {
     Diag {
         code,
         line: 0,
+        col: 0,
         message: message.into(),
+    }
+}
+
+fn diag_at(code: &'static str, line: u32, message: impl Into<String>) -> Diag {
+    Diag {
+        code,
+        line,
+        col: 0,
+        message: message.into(),
+    }
+}
+
+/// 模块的生效层级 / 纪律 / `@safe` 及其来源（供 LSP hover 与后续 inlay hints 复用）。
+#[derive(Clone)]
+pub(crate) struct ModuleInfo {
+    pub(crate) is_linx: bool,
+    pub(crate) tier: String,
+    pub(crate) tier_source: String,
+    pub(crate) discipline: String,
+    pub(crate) discipline_source: String,
+    pub(crate) safe: bool,
+}
+
+pub(crate) fn module_info(file: &str, module: &Module) -> ModuleInfo {
+    let path = Path::new(file);
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    let is_linx = ext == "linx";
+
+    let mut explicit_tier: Option<String> = None;
+    let mut explicit_discipline: Option<String> = None;
+    let mut safe = false;
+    for attr in &module.attrs {
+        match attr.name.as_str() {
+            "tier" => {
+                for arg in &attr.args {
+                    match arg {
+                        AttrArg::Name(n) if matches!(n.as_str(), "base" | "checked" | "proved") => {
+                            explicit_tier = Some(n.clone());
+                        }
+                        AttrArg::KeyVal(k, v) if k == "discipline" => {
+                            explicit_discipline = Some(v.clone());
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            "safe" => safe = true,
+            _ => {}
+        }
+    }
+
+    let (tier, tier_source) = match explicit_tier {
+        Some(t) => (t.clone(), format!("显式 `@tier({t})`")),
+        None if is_linx => ("base".to_string(), "默认，来自 `.linx` 扩展名".to_string()),
+        None => ("checked".to_string(), "默认，来自 `.lin` 扩展名".to_string()),
+    };
+    let (discipline, discipline_source) = if is_linx {
+        (
+            "trace".to_string(),
+            "由 `.linx` 扩展名决定（GC）".to_string(),
+        )
+    } else if let Some(d) = explicit_discipline {
+        (d.clone(), format!("显式 `discipline = {d}`"))
+    } else {
+        ("owned".to_string(), "默认（无 GC 手动管理）".to_string())
+    };
+
+    ModuleInfo {
+        is_linx,
+        tier,
+        tier_source,
+        discipline,
+        discipline_source,
+        safe,
     }
 }
 
@@ -384,24 +479,27 @@ fn check_rules(file: &str, module: &Module) -> Vec<Diag> {
     for imp in &module.imports {
         let lower = imp.path.to_ascii_lowercase();
         if !(lower.ends_with(".lin") || lower.ends_with(".linx")) {
-            out.push(diag(
+            out.push(diag_at(
                 "E-IMPORT-NO-EXT",
+                imp.line,
                 format!("import \"{}\" 必须带 .lin 或 .linx 扩展名", imp.path),
             ));
             continue;
         }
         if !is_linx && lower.ends_with(".linx") {
-            out.push(diag(
+            out.push(diag_at(
                 "E-UPWARD-IMPORT",
+                imp.line,
                 format!(
-                    "第 {} 行：.lin 模块不得导入 .linx（\"{}\"）；处理：把逻辑上移到 .linx 档，或把被调模块下沉为 .lin",
-                    imp.line, imp.path
+                    ".lin 模块不得导入 .linx（\"{}\"）；处理：把逻辑上移到 .linx 档，或把被调模块下沉为 .lin",
+                    imp.path
                 ),
             ));
         }
         if imp.path.contains('\\') {
-            out.push(diag(
+            out.push(diag_at(
                 "E-IMPORT-PATH",
+                imp.line,
                 format!("import \"{}\" 必须使用 `/` 分隔路径", imp.path),
             ));
         }

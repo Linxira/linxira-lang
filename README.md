@@ -198,13 +198,13 @@ continue
 
 ## 现状与下一步
 
-- **已完成**：设计文档 00–10、RFC 0001–0004、语法 v0（EBNF + parser + 全部 37 个示例解析通过）、规则检查（`linx check`）、**最小静态类型检查**（含跨模块签名解析与 `mod::Enum::Variant` 构造/模式）、**`.lin` 最小所有权/借用检查**（移动、借用冲突、可变性、循环内移动、NLL 近似、字段级部分移动、生命周期参数与返回借用逃逸/来源传播；`examples/ownership.lin` + 18 个借用单测 + 3 个 CLI 端到端测试）、`base`/`checked` 解释器、**独立运行时 `linx-runtime` + 可插拔 GC**（`mark-sweep` / `generational` / `off`）、**`linx debug` CLI 与键盘驱动全屏 TUI**、**`linx dap` 最小 DAP 适配器**、**`linx repl`**（多行续行、历史、`:complete`、`:load`）、**`linx lsp` 独立 LSP 服务器**（push/pull 诊断、符号、引用、补全、inlay hints、语义高亮、code actions、增量同步、hover、跳转定义，查询结果缓存 + 依赖反向失效）、**`linx check --format=json`**、**`linx.toml` 策略联动**、**语法丰富化**（`loop`、`while let`、字符串转义/扩展方法、序列方法、跨模块枚举路径）、**双档 11 对基本形式**；总计 **101 个测试全绿**。仍缺：`proved` 验证与 `.lin` 内核档验收、LSP 错误恢复 CST/CST 级增量、C 后端/`linx build`；`spawn` 同步执行、`Chan` 有界容量在满时同步原型报错（无挂起/唤醒）；GC 仅有解释器内 stop-the-world 策略，分代记忆集为无写屏障重建（次回收扫描老对象直接年轻引用），无并发标记/safepoint。
+- **已完成**：设计文档 00–10、RFC 0001–0004、语法 v0（EBNF + parser + 全部 37 个示例解析通过）、规则检查（`linx check`）、**最小静态类型检查**（含跨模块签名解析与 `mod::Enum::Variant` 构造/模式）、**`.lin` 最小所有权/借用检查**（移动、借用冲突、可变性、循环内移动、NLL 近似、字段级部分移动、生命周期参数与返回借用逃逸/来源传播；`examples/ownership.lin` + 18 个借用单测 + 3 个 CLI 端到端测试）、`base`/`checked` 解释器、**独立运行时 `linx-runtime` + 可插拔 GC**（`mark-sweep` / `generational` / `off`）、**`linx debug` CLI 与键盘驱动全屏 TUI**、**`linx dap` 最小 DAP 适配器**、**`linx repl`**（多行续行、历史、`:complete`、`:load`）、**`linx lsp` 独立 LSP 服务器**（push/pull 诊断、符号、引用、补全、inlay hints、语义高亮、code actions、增量同步、hover、跳转定义，查询结果缓存 + 依赖反向失效）、**`linx check --format=json`**、**`linx.toml` 策略联动**、**语法丰富化**（`loop`、`while let`、字符串转义/扩展方法、序列方法、跨模块枚举路径）、**双档 11 对基本形式**；总计 **101 个测试全绿**。仍缺：`proved` 验证与 `.lin` 内核档验收、LSP 错误恢复 CST/CST 级增量、C 后端/`linx build`；`spawn` 同步执行、`Chan` 有界容量在满时同步原型报错（无挂起/唤醒）；GC 仅有解释器内 stop-the-world 策略，分代写屏障记忆集（修改老对象时置位，次回收只扫描被置位老对象的年轻引用，不遍历老→老边），无并发标记/safepoint。
 - **下一步（M2 收尾 → 自举前检查）**：
   1. ~~调试/REPL 体验完备~~ → 已完成键盘驱动全屏 TUI、`linx dap`、REPL 多行/历史/补全/`:load`；后续仅补滚动/自适应窗格与 DAP 高级请求；
   2. ~~借用检查深化~~ → 已完成最小生命周期参数与返回逃逸/来源传播；后续可做完整区域约束求解、`unsafe[pre:, post:]` 契约检查与 `proved` 接入；
   3. ~~LSP 能力补齐~~ → 已完成补全/inlay hints/语义高亮/code actions/增量同步、诊断缓存与依赖反向失效；后续可做错误恢复 CST、CST 级红绿增量、编辑器挂载样例与可选 VS Code 薄壳；
   4. `proved` 数学验证（按计划延后）与 `.lin` 内核档验收；
-  5. `spawn` 真并发（`Chan` 有界容量检查与 `len/capacity/is_empty` 已做）与 GC safepoint；分代写屏障（记忆集重建已做）与更多对照策略；C 后端/`linx build`；
+  5. `spawn` 真并发（`Chan` 有界容量检查与 `len/capacity/is_empty` 已做）与 GC safepoint；分代持久写屏障/记忆集与更多对照策略；C 后端/`linx build`；
   6. 自举前准备：B 子集已写入 RFC 0004（review）；本轮仍不写自举编译器源码，完成剩余项后进入第一次自举实验。
 
 ## 约定

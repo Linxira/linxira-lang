@@ -92,6 +92,8 @@ pub struct Heap {
     marks: Vec<bool>,
     /// 是否已晋升到老年代（`false` = 新生代）。
     old: Vec<bool>,
+    /// 写屏障记忆集：老对象被可变访问后置位，次回收时据此扫描其年轻引用。
+    remembered: Vec<bool>,
     free: Vec<ObjId>,
     pub live: usize,
     pub bytes_live: usize,
@@ -121,6 +123,7 @@ impl Heap {
             slots: Vec::new(),
             marks: Vec::new(),
             old: Vec::new(),
+            remembered: Vec::new(),
             free: Vec::new(),
             live: 0,
             bytes_live: 0,
@@ -143,11 +146,13 @@ impl Heap {
             self.slots[id] = Some(obj);
             self.marks[id] = false;
             self.old[id] = false;
+            self.remembered[id] = false;
             id
         } else {
             self.slots.push(Some(obj));
             self.marks.push(false);
             self.old.push(false);
+            self.remembered.push(false);
             self.slots.len() - 1
         };
         self.live += 1;
@@ -176,7 +181,15 @@ impl Heap {
             .expect("GC: 访问了已回收的堆对象（根集合漏标）")
     }
 
+    /// 写屏障：对老对象的任何可变访问都保守置位记忆集。
+    pub fn write_barrier(&mut self, id: ObjId) {
+        if self.remembered.get(id).is_some() && self.old.get(id).copied().unwrap_or(false) {
+            self.remembered[id] = true;
+        }
+    }
+
     pub fn get_mut(&mut self, id: ObjId) -> &mut Obj {
+        self.write_barrier(id);
         self.slots
             .get_mut(id)
             .and_then(|s| s.as_mut())
@@ -311,10 +324,10 @@ impl GcPolicy for MarkSweep {
 ///   只清扫未标记的新生代，幸存者晋升到老年代（老年代对象不移动，`ObjId` 稳定）；
 /// - 老年代存活字节达到阈值 → 主回收（major）：全局标记-清除并晋升幸存者。
 ///
-/// 记忆集说明：当前**没有写屏障**，次回收开始时线性扫描存活老对象、只收集它们
-/// 直接指向新生代的边（`remembered`）。追踪时不再遍历老→老边，遇到老对象只沿
-/// 记忆集扩展其直接年轻引用；代价是一次老对象扫描（等价于无屏障的卡表重建），
-/// 换来分代替换语义与 minor/major/promoted 统计的可对照性。
+/// 写屏障与记忆集：`Heap::get_mut` 在修改老对象时置位 `remembered[id]`（写屏障，
+/// 保守地把整个对象标记为"可能含年轻引用"）。次回收从根 + 记忆集追踪：遇到老对象
+/// 时只有 `remembered[id]` 为真才扫描其直接年轻引用，否则跳过，不遍历老→老边；
+/// 晋升/清扫/主回收后清除对应位。
 #[derive(Default)]
 pub struct Generational;
 
@@ -495,6 +508,7 @@ fn mark_and_sweep(
             }
             marks[i] = false;
             old[i] = false;
+            heap.remembered[i] = false;
             free.push(i);
             collected += 1;
         } else {
@@ -507,6 +521,10 @@ fn mark_and_sweep(
         heap.young_bytes = heap.young_bytes.saturating_sub(promoted_bytes);
         heap.old_live += promoted;
         heap.old_bytes += promoted_bytes;
+    }
+    // 主回收后所有幸存者都已晋升/保持老年代，不再有年轻引用，清空记忆集。
+    for r in heap.remembered.iter_mut() {
+        *r = false;
     }
     heap.live = heap.live.saturating_sub(collected);
     heap.bytes_live = heap.bytes_live.saturating_sub(freed_bytes);
@@ -556,118 +574,104 @@ fn each_child(obj: &Obj, f: &mut dyn FnMut(&Value)) {
     }
 }
 
-fn collect_young_ids(v: &Value, old: &[bool], out: &mut Vec<ObjId>) {
+/// 收集值直接引用的所有堆对象 id（含老对象；由 `TraceCtx::touch` 再按代过滤）。
+fn collect_child_ids(v: &Value, out: &mut Vec<ObjId>) {
     match v {
         Value::Array(id)
         | Value::Vec(id)
         | Value::Chan(id)
         | Value::Closure(id)
         | Value::Struct { fields: id, .. }
-        | Value::Enum { payload: id, .. } => {
-            if !old.get(*id).copied().unwrap_or(false) {
-                out.push(*id);
-            }
-        }
+        | Value::Enum { payload: id, .. } => out.push(*id),
         Value::Tuple(items) => {
             for x in items {
-                collect_young_ids(x, old, out);
+                collect_child_ids(x, out);
             }
         }
         _ => {}
     }
 }
 
-fn young_touch(
-    id: ObjId,
-    slots: &[Option<Obj>],
-    old: &[bool],
-    remembered: &std::collections::HashMap<ObjId, Vec<ObjId>>,
-    marks: &mut [bool],
-    work: &mut Vec<ObjId>,
-) {
-    if id >= slots.len() || slots[id].is_none() {
-        return;
-    }
-    if old.get(id).copied().unwrap_or(false) {
-        // 老对象不参与标记；只沿记忆集进入它直接指向的新生代。
-        if let Some(ys) = remembered.get(&id) {
-            for &y in ys {
-                young_touch(y, slots, old, remembered, marks, work);
+struct TraceCtx<'a> {
+    slots: &'a [Option<Obj>],
+    old: &'a [bool],
+    remembered: &'a [bool],
+    marks: Vec<bool>,
+    work: Vec<ObjId>,
+    scanned_old: Vec<bool>,
+}
+
+impl<'a> TraceCtx<'a> {
+    fn touch_value(&mut self, v: &Value) {
+        match v {
+            Value::Array(id)
+            | Value::Vec(id)
+            | Value::Chan(id)
+            | Value::Closure(id)
+            | Value::Struct { fields: id, .. }
+            | Value::Enum { payload: id, .. } => self.touch(*id),
+            Value::Tuple(items) => {
+                for x in items {
+                    self.touch_value(x);
+                }
             }
+            _ => {}
         }
-        return;
     }
-    if !marks[id] {
-        marks[id] = true;
-        work.push(id);
+
+    fn touch(&mut self, id: ObjId) {
+        if id >= self.slots.len() || self.slots[id].is_none() {
+            return;
+        }
+        if self.old.get(id).copied().unwrap_or(false) {
+            // 老对象：只有写屏障置位记忆集的对象才需要扫描年轻引用（且只扫一次）。
+            if !self.remembered.get(id).copied().unwrap_or(false) || self.scanned_old[id] {
+                return;
+            }
+            self.scanned_old[id] = true;
+            let mut children: Vec<ObjId> = Vec::new();
+            if let Some(obj) = &self.slots[id] {
+                each_child(obj, &mut |v| collect_child_ids(v, &mut children));
+            }
+            for c in children {
+                self.touch(c);
+            }
+            return;
+        }
+        if !self.marks[id] {
+            self.marks[id] = true;
+            self.work.push(id);
+        }
     }
 }
 
-fn young_touch_value(
-    v: &Value,
-    slots: &[Option<Obj>],
-    old: &[bool],
-    remembered: &std::collections::HashMap<ObjId, Vec<ObjId>>,
-    marks: &mut [bool],
-    work: &mut Vec<ObjId>,
-) {
-    match v {
-        Value::Array(id)
-        | Value::Vec(id)
-        | Value::Chan(id)
-        | Value::Closure(id)
-        | Value::Struct { fields: id, .. }
-        | Value::Enum { payload: id, .. } => {
-            young_touch(*id, slots, old, remembered, marks, work)
-        }
-        Value::Tuple(items) => {
-            for x in items {
-                young_touch_value(x, slots, old, remembered, marks, work);
-            }
-        }
-        _ => {}
-    }
-}
-
-/// 次回收：重建记忆集（无写屏障）→ 只追踪新生代可达图 → 清扫新生代并晋升幸存者。
+/// 次回收：根 + 写屏障记忆集 → 只追踪新生代可达图 → 清扫新生代并晋升幸存者。
 fn collect_young(heap: &mut Heap, roots: &Roots<'_>) -> CollectStats {
     let len = heap.slots.len();
-    let mut remembered: std::collections::HashMap<ObjId, Vec<ObjId>> =
-        std::collections::HashMap::new();
-    for i in 0..len {
-        if heap.slots[i].is_none() || !heap.old[i] {
-            continue;
+    let mut ctx = TraceCtx {
+        slots: &heap.slots,
+        old: &heap.old,
+        remembered: &heap.remembered,
+        marks: vec![false; len],
+        work: Vec::new(),
+        scanned_old: vec![false; len],
+    };
+    for env in roots.envs {
+        env.for_each_value(&mut |v| ctx.touch_value(v));
+    }
+    for v in roots.values {
+        ctx.touch_value(v);
+    }
+    while let Some(id) = ctx.work.pop() {
+        let mut children: Vec<ObjId> = Vec::new();
+        if let Some(obj) = &ctx.slots[id] {
+            each_child(obj, &mut |v| collect_child_ids(v, &mut children));
         }
-        let mut ys: Vec<ObjId> = Vec::new();
-        if let Some(obj) = &heap.slots[i] {
-            each_child(obj, &mut |v| collect_young_ids(v, &heap.old, &mut ys));
-        }
-        if !ys.is_empty() {
-            remembered.insert(i, ys);
+        for c in children {
+            ctx.touch(c);
         }
     }
-
-    let mut marks: Vec<bool> = vec![false; len];
-    let mut work: Vec<ObjId> = Vec::new();
-    {
-        let slots = &heap.slots;
-        let old = &heap.old;
-        for env in roots.envs {
-            env.for_each_value(&mut |v| {
-                young_touch_value(v, slots, old, &remembered, &mut marks, &mut work);
-            });
-        }
-        for v in roots.values {
-            young_touch_value(v, slots, old, &remembered, &mut marks, &mut work);
-        }
-        while let Some(id) = work.pop() {
-            if let Some(obj) = &slots[id] {
-                each_child(obj, &mut |v| {
-                    young_touch_value(v, slots, old, &remembered, &mut marks, &mut work);
-                });
-            }
-        }
-    }
+    let marks = ctx.marks;
 
     let mut collected = 0usize;
     let mut freed_bytes = 0usize;
@@ -676,6 +680,7 @@ fn collect_young(heap: &mut Heap, roots: &Roots<'_>) -> CollectStats {
     for i in 0..len {
         heap.marks[i] = false;
         if heap.slots[i].is_none() {
+            heap.remembered[i] = false;
             continue;
         }
         if marks[i] && !heap.old[i] {
@@ -683,6 +688,7 @@ fn collect_young(heap: &mut Heap, roots: &Roots<'_>) -> CollectStats {
                 promoted_bytes += obj_size(obj);
             }
             heap.old[i] = true;
+            heap.remembered[i] = false;
             promoted += 1;
         } else if !marks[i] && !heap.old[i] {
             if let Some(obj) = heap.slots[i].take() {
@@ -691,10 +697,11 @@ fn collect_young(heap: &mut Heap, roots: &Roots<'_>) -> CollectStats {
                 heap.young_live = heap.young_live.saturating_sub(1);
                 heap.young_bytes = heap.young_bytes.saturating_sub(size);
             }
+            heap.remembered[i] = false;
             heap.free.push(i);
             collected += 1;
         }
-        // 存活老对象（marks 恒为 false，因为不标记老对象）保持不变。
+        // 存活老对象保持不变（记忆集位保留，供下次次回收继续使用）。
     }
     if promoted > 0 {
         heap.young_live = heap.young_live.saturating_sub(promoted);

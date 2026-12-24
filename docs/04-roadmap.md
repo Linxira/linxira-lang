@@ -43,7 +43,7 @@
 
 - AST → LinxCore 精化（先 `base` 配置）；`base` 精化不涉及依赖类型
 - 模块系统：`.lini` 接口生成与读取；`base` 只读接口；`source: lin | linx` 字段
-- 泛型字典传递；结构化并发（scope + chan）真调度与有界挂起（`Chan` 容量检查/`len/capacity/is_empty` 与满时报错已做）；GC 策略完善（分代记忆集无写屏障重建已做、写屏障/阈值可配待补，`--gc=mark-sweep|generational` 已可对照）
+- 泛型字典传递；结构化并发（scope + chan）真调度与有界挂起（`Chan` 容量检查/`len/capacity/is_empty` 与满时报错已做）；GC 策略完善（分代写屏障记忆集已做、写屏障/阈值可配待补，`--gc=mark-sweep|generational` 已可对照）
 - ~~Bootstrap 子集（B 子集）规格写成 RFC 0004 并冻结~~ → 已写入 [RFC 0004](../rfcs/0004-bootstrap-subset.md)（review）；`core`/`std` 最小面（文件/进程/参数/时间/集合）
 - 编译时延基准套件（`bench/compile/`）：按模块规模、依赖数、泛型深度度量
 - 增量查询红绿测试（编辑单文件→只重算本模块；接口哈希不变则下游短路）

@@ -185,3 +185,40 @@ fn main() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn read_and_write_file_builtins() {
+    let dir = std::env::temp_dir().join(format!("linx_io_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let data = dir.join("io_data.txt");
+    let data_s = data.to_string_lossy().replace('\\', "/");
+    let src_path = dir.join("io_prog.linx");
+    std::fs::write(
+        &src_path,
+        format!(
+            r#"module io_prog
+
+fn main() {{
+    let w = write_file("{data_s}", "hello io")
+    match w {{
+        Ok(_) => println("wrote"),
+        Err(e) => println("werr={{e}}"),
+    }}
+    let r = read_file("{data_s}")
+    match r {{
+        Ok(s) => println("read={{s}}"),
+        Err(e) => println("rerr={{e}}"),
+    }}
+    match read_file("{data_s}.missing") {{
+        Ok(_) => println("unexpected"),
+        Err(_) => println("missing-err"),
+    }}
+}}
+"#
+        ),
+    )
+    .unwrap();
+    let out = Interp::run_file_with(&src_path, "mark-sweep").expect("IO 测试运行");
+    assert_eq!(out.stdout, "wrote\nread=hello io\nmissing-err\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}

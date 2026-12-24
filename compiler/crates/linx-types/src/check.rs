@@ -1922,6 +1922,25 @@ impl Checker {
                 }
                 return Ty::Str;
             }
+            "read_file" => {
+                let ts = self.infer_args(args, env);
+                if ts.len() != 1 {
+                    self.diag("E-ARITY", "`read_file` 需要 1 个参数");
+                } else {
+                    self.expect(&Ty::Str, &ts[0], "E-ARG-TYPE", "`read_file` 的路径");
+                }
+                return Ty::named("Result", vec![Ty::Str, Ty::Str]);
+            }
+            "write_file" => {
+                let ts = self.infer_args(args, env);
+                if ts.len() != 2 {
+                    self.diag("E-ARITY", "`write_file` 需要 2 个参数");
+                } else {
+                    self.expect(&Ty::Str, &ts[0], "E-ARG-TYPE", "`write_file` 的路径");
+                    self.expect(&Ty::Str, &ts[1], "E-ARG-TYPE", "`write_file` 的内容");
+                }
+                return Ty::named("Result", vec![Ty::Unit, Ty::Str]);
+            }
             _ => {}
         }
         // 2) 枚举变体构造（本模块 `E::V` 或依赖 `mod::E::V`）

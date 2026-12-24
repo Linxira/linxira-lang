@@ -1316,6 +1316,28 @@ impl Interp {
                 }
                 return Ok(Value::Unit);
             }
+            "read_file" => {
+                let Some(Value::Str(path)) = args.first() else {
+                    return err("read_file 需要字符串路径");
+                };
+                let path = path.clone();
+                return match fs::read_to_string(&path) {
+                    Ok(content) => Ok(self.mk_ok(Value::Str(content))),
+                    Err(e) => Ok(self.mk_err(Value::Str(e.to_string()))),
+                };
+            }
+            "write_file" => {
+                let (Some(Value::Str(path)), Some(Value::Str(content))) =
+                    (args.first(), args.get(1))
+                else {
+                    return err("write_file 需要字符串路径与内容");
+                };
+                let (path, content) = (path.clone(), content.clone());
+                return match fs::write(&path, content) {
+                    Ok(()) => Ok(self.mk_ok(Value::Unit)),
+                    Err(e) => Ok(self.mk_err(Value::Str(e.to_string()))),
+                };
+            }
             "panic" => {
                 let msg = args
                     .first()

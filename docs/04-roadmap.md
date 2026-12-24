@@ -1,97 +1,114 @@
 # 04 · 路线图与里程碑
 
-> 原则：每一阶段都要有**可运行的演示 + 可度量的判据**，避免只停留在设计文档。
+> 原则：每一阶段都要有**可运行的演示 + 可度量的判据**。并行三条线：语言/编译器主线、工具链（LSP）、自举/内核化；后两条从 M1 就与主线共用查询引擎，不另起炉灶。细节见 [07-tooling-lsp.md](07-tooling-lsp.md)、[08-bootstrap-and-kernel.md](08-bootstrap-and-kernel.md)。
 
-## M0 · 调研与设计（当前）
+## M0 · 调研与设计（当前，基本完成）
 
 **交付**
 
-- 愿景、调研、设计、核心演算、开放问题文档（已完成）
-- RFC 0001（层级与内存纪律规范草案）
-- 三种层级 + 混合程序的设计样例（`examples/`）
-- Git 仓库与项目结构
+- 愿景、调研、设计、核心演算、开放问题、互操作、LSP、自举与内核文档（00–08）
+- RFC 0001–0003（层级/契约；扩展名；双档单向依赖）
+- 设计样例：`.linx`/`.lin` 分层、`mixed/`、`interop/`
 
-**退出判据**：RFC 0001 通过自审；语法样例覆盖三个画像；开放问题清单 ≥ 8 条且有初步立场。
+**退出判据**：RFC 0001–0003 自审通过；样例覆盖三种画像与跨档过境；开放问题清单 ≥ 12 条且有初步立场。
 
-## M1 · 语法与前端原型（`base` 子集）
+## M1 · 语法与前端原型（Stage 0）+ 最小 LSP
 
-**目标**：验证"Go 态"的写法手感与编译速度直觉。
+**目标**：验证"Go 态"手感与编译速度直觉，同时把扩展名/层级/单向依赖规则跑起来；LSP 最小闭环。
 
-- 宿主语言：**Rust**（推荐；理由：借用检查/区域/验证器本身是我们要研究的，用 Rust 写可以复用经验；生态有 Cranelift、LLVM、Z3 绑定、salsa、codespan/ariadne 诊断）
-  - 备选：OCaml / Haskell（PL 原型更快，ADT + 模式匹配 + GC 省事）——若目标转向"3 个月内出论文级形式化"，建议前端用 OCaml，形式化用 Lean 4。
+- 宿主语言：**Rust**（推荐；借用检查/区域/验证器是研究对象，用 Rust 写可复用经验；生态有 Cranelift/LLVM/Z3 绑定、salsa、codespan/ariadne；rust-analyzer 的架构可直接借鉴）
+  - 备选：OCaml/Haskell（PL 原型更快）——若 3 个月内要出论文级形式化，前端用 OCaml、形式化用 Lean 4
 - 交付：
-  - 文件类型与扩展名规则先落地：`.linx` = 带 GC（默认 `base`），`.lin` = 无 GC（默认 `checked`）；导入带扩展名（RFC 0002 的一个最小子集先实现，验证工具链手感）
-  - 手写递归下降 parser + AST + 诊断（错误恢复）
+  - 最小规则检查：文件扩展名、模块名=主干、`import` 带扩展名、`.lin` 写 `@tier(base)` 报错、`.lin` 导入 `.linx` 报错 `E-UPWARD-IMPORT`、模块头 `effect gc` 报错（RFC 0002/0003 的最小实现）
+  - 手写递归下降 parser（容错 + CST）+ AST + 诊断（错误码/多位置标签）
   - `base` 子集解释器：变量/控制流/函数/struct/enum/match/接口/泛型（字典传递）/`Result` + `?`
-  - 追踪 GC 解释器内建（heap 对象图 + mark-sweep）
-  - `linx run examples/base_hello.linx` 可运行
-- **退出判据**：能跑 3 个 100–300 行的 `base` 程序（含一个有 GC 压力的循环分配程序）；单文件冷启动解析+类型检查 < 50ms（开发机基准）。
+  - 追踪 GC 解释器内建（heap 对象图 + mark-sweep，非移动）
+  - **`linx lsp` 最小版**：stdio JSON-RPC；诊断（与 CLI 共用快照）、跳转定义、hover（显示生效层级及其来源）
+  - 最小 VS Code 扩展（语法高亮 + 启动 LSP）
+- **退出判据**：`linx run examples/base_hello.linx` 可运行；规则错误码的黄金测试全绿；LSP 能对打开的文件发布诊断并响应 hover/goto；单文件冷启动解析+检查 < 50ms。
 
-## M2 · LinxCore 落地 + `base` 层完善
+## M2 · LinxCore 落地 + `base` 完善 + LSP 基础 + B 子集冻结
 
-- 设计并实现 AST → LinxCore 的精化（先 `base` 配置）；`base` 精化不涉及依赖类型
-- 模块系统：`.lani` 接口生成与读取；`base` 只读接口
-- 泛型字典传递；结构化并发（scope + chan）的最小实现
+- AST → LinxCore 精化（先 `base` 配置）；`base` 精化不涉及依赖类型
+- 模块系统：`.lini` 接口生成与读取；`base` 只读接口；`source: lin | linx` 字段
+- 泛型字典传递；结构化并发（scope + chan）最小实现；非移动 mark-sweep 策略可切换（`--gc=mark-sweep` 与阈值变体）
+- **Bootstrap 子集（B 子集）规格写成 RFC 0004 并冻结**；`core`/`std` 最小面（文件/进程/参数/时间/集合）
 - 编译时延基准套件（`bench/compile/`）：按模块规模、依赖数、泛型深度度量
-- **退出判据**：两模块程序改动一处只重编受影响模块；时延基准进入 CI 并设红线。
+- 增量查询红绿测试（编辑单文件→只重算本模块；接口哈希不变则下游短路）
+- LSP：补全（import 路径按档过滤）、inlay hints（生效层级/推断类型）、semantic tokens、`linx.toml` 策略联动
+- **退出判据**：两模块程序改动一处只重编受影响模块；时延基准进 CI 设红线；B 子集 RFC 通过评审；LSP 编辑→诊断 p95 ≤ 50ms（base）。
 
-## M3 · `checked` 层（所有权 + 区域 + safe/unsafe）
+## M3 · `checked` 层 + C 后端 + 互操作基线 + Stage 1 自举前端
 
 - 量词检查（`1` 仿射）；`drop` 插入；区域变量与约束求解（NLL 风格）
-- 借用检查（共享/唯一借用、生命周期省略与推断）
-- `unsafe[pre:, post:]` 契约：语法、调试断言降级、信任账本基础版
-- `safe` 模块传递检查 + `.lani` 证书
-- 降级后端：先 C 后端（可读、可调试、快落地），后 Cranelift/LLVM
-- **互操作基线（与 C 后端同步）**：`extern "C"` 声明/导出 + `unsafe[pre:, post:]` 契约；`repr(C)` 类型白名单；`linx ffi-header` 生成 C 头文件；`examples/interop/crc32.lin` 可被外部 C 宿主调用；FFI 入信任账本
-- `Send`/`Sync` 与结构化并发整合
-- **退出判据**：典型悬垂/双重释放/数据竞争用例被拒且诊断可读；`checked` 示例（`ringbuf`、`find`）可编译运行；`unsafe` 断言在 debug 构建触发。
+- 借用检查（共享/唯一借用、生命周期省略与推断）；`Send`/`Sync`
+- `unsafe[pre:, post:]` 契约：语法、调试断言降级、信任账本基础版；`safe` 模块传递检查 + `.lini` 证书
+- **双档过境**实现：copy / move（含 `to_owned()`）/ borrow view（`'a` 声明、base 临时借用）；`E-GC-VALUE-CROSS`；移动式 GC 与借用视图的 pin 规则（先用"非移动 GC 才允许跨档借用"的保守规则）
+- 降级后端：先 **C 后端**（可读、可调试、快落地），后 Cranelift/LLVM；`.lin` 产物无运行时、可独立编译
+- **互操作基线**：`extern "C"` 声明/导出 + 契约；`repr(C)` 白名单；`linx ffi-header`；`examples/interop/crc32.lin` 可被外部 C 宿主调用；FFI 入信任账本
+- **Stage 1 自举前端**：用 B 子集重写 parser/resolver/typechecker，由 Stage 0 编译；与 Stage 0 差分测试（诊断快照/AST 转储/运行结果）
+- LSP：code actions（错误码 → quick fix 表）、文件重命名迁移（`.linx`↔`.lin`）、跨档过境提示
+- **退出判据**：悬垂/双重释放/数据竞争用例被拒且诊断可读；`checked_buffer.lin`、`mixed/` 可编译运行；`crc32.lin` 被 C 宿主调用成功；差分测试全绿；Stage 1 能检查 `examples/mixed/app.linx`。
 
-## M4 · `proved` 层（规格 + VC + SMT）
+## M4 · `proved` 层 + Stage 2 自举固定点
 
-- `spec fn`、`requires/ensures/invariant/decreases` 语法与精化
-- VCgen：先覆盖无循环函数 + `while`/`for` 带不变式；分离逻辑三元组（`owned` 纪律）
-- SMT 后端（Z3）：数组/序列/整数/位向量片段；超时与反例回显
-- 幽灵代码（`ghost`）与量词 `0` 擦除
+- `spec fn`、`requires/ensures/invariant/decreases` 语法与精化；幽灵代码（`ghost`）+ 量词 `0` 擦除
+- VCgen：先无循环函数 + 带不变式的循环；分离逻辑三元组（`.lin` + `owned`，Verus 路线）；`unsafe` 契约升级为证明义务
+- SMT 后端（Z3）：数组/序列/整数/位向量片段；超时与反例回显；`proof { ... }` 块 / `lemma` / `admit`
 - 范例：`insert_sort` 的有序性 + 多重集保持
-- **退出判据**：示例证明成功；故意写错的 `ensures` 能给出反例或失败 VC 定位；验证后仍能编译执行。
+- **Stage 2 固定点**：自举版 `linxc` 能编译自身源码 → stage1 编译 stage2 → stage3；`linx self-check` 对比固定点
+- LSP：证明义务视图（code lens、`linx/obligations`）、失败 VC 定位、`linx/trustLedger`、`linx/boundaryGraph`
+- 形式化：Lean 4 中完成 LinxCore 小核心的进展/保持（研究产出，与实现并行）
+- **退出判据**：`insert_sort` 证明成功、错误 `ensures` 给出反例或失败 VC 定位；`linx self-check` 通过；从 B 子集源码一条命令可重建 `stage0→stage1→stage2`；证明任务永不阻塞编辑路径。
 
-## M5 · 内核 + 证明产物 + 混合程序
+## M5 · 内核档 + 证明产物/信任账本 + 混合程序 + LSP 自举
 
-- 独立小内核（证明项检查器，无 SMT）；`.linproof` 格式与复核工具
-- `proof { ... }` 块 / `lemma` / `admit`；`linx audit --trust`
-- 混合程序：`base`/`checked`/`proved` 同工程构建；跨层效果规则落地；信任账本输出
+- **内核档（Kernel profile）**：`--target=x86_64-unknown-none` / `aarch64-unknown-none`，`--emit=obj|staticlib`，`--panic=abort`；`core`-only 可用（`std` 不可导入 `.lin`）；分配器作为能力参数；无 unwind/TLS/全局构造器；内联汇编作为契约包裹的 unsafe 原语
+- 内核档验收：产物审计（`readelf -d` 无动态依赖、无 libc 符号、无 GC 符号）；最小 `staticlib` 被 C 宿主链接并运行；内核集成示例（`kernel.lin` 绑定草稿：分配器/打印/锁/错误码）
+- 独立小内核（证明项检查器，无 SMT）；`.linproof` 格式与复核工具；`linx audit --trust` 完整版（含 FFI/内核版本）
+- 混合程序：`.linx`/`.lin`/`proved` 同工程构建；信任账本输出
 - 验证缓存与并行（`linx prove --async`）
-- 形式化：Lean 4 中完成 LinxCore 小核心的进展/保持（研究产出，可与实现并行）
-- **退出判据**：`linx audit` 能精确列出混合示例的假定契约；内核可独立复核全部 `.linproof`。
+- **LSP 自举**：LSP 服务器与工具用 Linxira（B 子集）重写，由 `linxc` 构建；用 `proved` 给 ≥1 个编译器 pass 写规格与证明（dogfooding）
+- 研究：Wasm 组件模型/WIT 目标（M5+）、GC 句柄表与宿主根登记 RFC
+- **退出判据**：内核档目标文件审计通过并有最小内核/C ABI 示例；`linx audit` 精确列出混合示例的假定契约；内核可独立复核全部 `.linproof`；LSP 服务器由自举编译器产出。
 
 ## 横向实验（贯穿各阶段）
 
 | 实验 | 度量 | 对照 |
 |---|---|---|
 | 编译时延 | 冷/热、按模块规模、泛型深度 | Go、Rust（小型程序） |
-| 标注负担 | 达到同等保证所需标注数/代码行（`checked` vs Rust；`proved` vs Dafny/Verus） | 人工统计 3–5 个基准程序 |
-| 运行时开销 | `base` vs `owned`（同算法）；GC 策略切换（mark-sweep vs 分代/阈值） | 基准套件 |
+| 标注负担 | 同等保证所需标注数/代码行（`.lin` checked vs Rust；proved vs Dafny/Verus） | 人工统计 3–5 个基准程序 |
+| 运行时开销 | `.linx` base vs `.lin` owned（同算法）；GC 策略切换（mark-sweep vs 阈值/分代） | 基准套件 |
+| 跨档过境开销 | copy / move / borrow view 三种方式的调用开销与分配次数（应零封送） | 手写 C 调用 |
 | 证明自动化率 | 首次 SMT 通过比例、平均耗时、需 tactic 的比例 | `insert_sort`、二分查找、链表不变式等 |
 | 诊断质量 | 借用/验证失败的定位准确率（人工评分） | — |
-| 互操作成本 | FFI 边界代码行数、跨边界调用开销、`ffi-header` 生成正确率 | 等价 C 库手写绑定 |
+| 互操作成本 | FFI 边界代码行数、`ffi-header` 生成正确率、外部宿主调用开销 | 等价 C 库手写绑定 |
+| 自举固定点 | stage2≡stage3 一致性；从源码到固定点的构建时间；B 子集行数 | — |
+| IDE 延迟 | LSP 冷启动、编辑→诊断 p95、hover/goto p95、取消生效 | rust-analyzer / gopls 同类场景 |
+| 内核档产物审计 | 无动态依赖/无 libc/无 GC 符号；目标文件大小；代码生成质量（栈/重定位） | Rust `no_std` 目标文件 |
 
 ## 风险与缓解
 
 | 风险 | 表现 | 缓解 |
 |---|---|---|
-| 范围蔓延 | 想同时做 GC、借用检查、依赖类型、tactic 系统 | 严格按 M0→M5；每个 M 有退出判据；v1 明确非目标 |
-| 依赖类型精化复杂 | 统一核心难产，前端被拖住 | `base` 精化与依赖类型解耦；先做"分层精化"，核心分阶段扩展（先非依赖，后 `Σ`/`Π`） |
-| 借用检查边界情况 | 区域约束/别名模型 bug | 以 Stacked/Tree Borrows 为语义 oracle 写差分测试；形式化小核心 |
+| 范围蔓延 | 同时做 GC、借用检查、依赖类型、tactic、LSP、自举、内核 | 严格按 M0→M5；每个 M 有退出判据；v1 非目标明确；三条线共享查询引擎 |
+| 依赖类型精化复杂 | 统一核心难产，前端被拖住 | `base` 精化与依赖类型解耦；核心分阶段扩展（先非依赖，后 `Σ`/`Π`） |
+| 借用检查边界情况 | 区域约束/别名模型 bug | Stacked/Tree Borrows 作语义 oracle 写差分测试；形式化小核心 |
+| 移动式 GC 与借用视图冲突 | 跨档借用载荷被移动 | 基线非移动 mark-sweep；移动式策略要求 pin 或编译期禁用跨档借用；Q3 跟进 |
 | SMT 不稳定 | 自动化率低、超时 | 超时预算 + 可复现种子；tactic 逃生舱；规格库提供已验证引理 |
-| 编译时延失控 | `base` 层被高层检查拖慢 | 层级间查询隔离；CI 红线；`base` 不读依赖体 |
-| 验证与执行语义漂移 | 证明的不是运行的代码 | 同一核心 + 擦除保证 + 内核复核；黄金测试：擦除前后语义等价测试 |
-| 并发证明范围过大 | M5 延期 | v1 并发只做到 checked 的数据竞争自由 |
+| 编译时延失控 | base 层被高层检查拖慢 | 层级查询隔离；CI 红线；base 不读依赖体 |
+| 验证与执行语义漂移 | 证明的不是运行的代码 | 同一核心 + 擦除保证 + 内核复核；黄金测试：擦除前后语义等价 |
+| 语义漂移（Stage 0 vs Stage 1） | 两套前端诊断不一致 | 差分测试三重对比；规范以 RFC 为准；B 子集冻结 |
+| B 子集膨胀 | 自举无限延期 | B 子集冻结为 RFC 0004；未列入特性不进编译器源码；Stage 1 先替前端，后端留宿主 |
+| 内核承诺过度 | 把"具备能力"说成"能合入内核" | 文档明确差距清单（core 审计、ABI 稳定、后端裸机支持、流程）；先做 C ABI staticlib 与审计 |
+| LSP 拖慢主线 / proved 污染编辑路径 | 编辑卡顿、主线延期 | M1 只做最小 LSP；查询隔离（vc 只能显式触发/异步）；性能预算进 CI |
 
 ## 立项后第一周建议
 
-1. 写 EBNF（`docs` 或 `grammar/linx.ebnf`）并生成 parser 骨架
-2. 搭 `compiler/` Rust workspace：`linx-syntax`、`linx-core`、`linx-check`、`linx-runtime`、`linx-cli`
-3. 先做 `linx run examples/base_hello.linx`
-4. 建 `bench/compile/` 数据集与脚本
-5. 选一个外部 C 库（如 zlib/crc32）写 `extern "C"` 绑定草稿，演练边界契约与所有权约定
-6. 开一篇研究笔记：LinxCore 的量词/效果/区域三合一是否有一致性障碍（对应开放问题 Q1）
+1. 写 EBNF（`grammar/linx.ebnf`）+ 规则错误码表（`docs` 或 `spec/errors.md`：`E-*` → 触发/修复）
+2. 搭 `compiler/` Rust workspace：`linx-syntax`、`linx-db`、`linx-engine`、`linx-core`、`linx-runtime`、`linx-lsp`、`linx-cli`
+3. 先做**规则检查**（扩展名/模块名/`@tier`/import 方向/`effect gc`）→ 再跑 `linx run examples/base_hello.linx`
+4. 起 `linx lsp` 最小版（诊断 + hover 生效层级 + 跳转），VS Code 最小扩展
+5. 建 `bench/compile/` 数据集与脚本；建诊断快照测试骨架（CLI 与 LSP 共用）
+6. 选一个外部 C 库（如 zlib/crc32）写 `extern "C"` 绑定草稿，演练所有权四选一
+7. 起草 RFC 0004（B 子集与内核档硬指标）；开研究笔记：LinxCore 的量词/效果/区域三合一是否有一致性障碍（Q1）

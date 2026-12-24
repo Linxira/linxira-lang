@@ -71,7 +71,7 @@
 **取舍**：
 
 - 效果集合 v1 最小：`io`、`alloc<'r>`、`gc`、`div`（可能发散）、`unsafe`（仅在核心，表面不可写）。`proved` 的 `total` 函数要求 `div` 被排除。
-- 跨层规则（经 RFC 0002 修订）：`.linx`（GC 文件）默认 `trace` 纪律；`.lin`（无 GC 文件）默认 `owned`，导入 `.linx` 或任何效果含 `gc` 的符号时必须在模块头声明 `effect gc`。效果系统把"GC 边界"变成可检查的静态信息。
+- 跨层规则（经 RFC 0003 修订为单向依赖）：`.linx`（GC 档）默认 `trace` 纪律；`.lin`（无 GC 档）默认 `owned`；`.linx` MAY 导入 `.lin`，`.lin` MUST NOT 导入 `.linx`。因此 `.lin` 效果行永不含 `gc`，"GC 边界"就是 import 方向，静态可查。
 
 ## E. 编译速度
 
@@ -103,11 +103,22 @@
 - v1 只承诺 C ABI；Wasm 组件模型列为 M5+ 目标，不阻塞主线。
 - 多语言构建：`linx build` 可调度外部构建（cargo/cc）或只产出 `.a` + 头文件；lockfile 记录跨语言依赖与编译器/内核版本（借鉴 Nix 可复现构建）。
 
+## H. 双档分层、IDE-first、自举与内核化
+
+| 先例 | 机制 | 启示 |
+|---|---|---|
+| **`.c/.cpp`、`.m/.mm`、`.pyx`、`.ts/.js` 共存** | 同一项目按扩展名区分语义层级（C 与 C++、ObjC 与 ObjC++、Cython 与 Python），分层组合 | 扩展名编码"档位"有成熟生态先例；`.linx` → `.lin` 的单向依赖是其严格版本（RFC 0003） |
+| **Rust for Linux / `core`-only** | 内核代码只用 `core`（无 std、无 unwind、`panic=abort`、显式分配器、稳定布局），不依赖第三方运行时/包 | `.lin` 的"内核档"对标：`core`/`alloc`/`std` 分层 + allocator 能力 + `--target=*-none`（docs/08） |
+| **rust-analyzer / gopls / Roslyn / clangd** | 编译器内核按查询引擎组织；容错解析、快照、取消；LSP 与 CLI 共用语义层 | IDE-first：LSP 不是外挂，从 M1 与 CLI 共用 `linx-engine`（docs/07） |
+| **Rust 自举（stage0 → stage1 → stage2 固定点）** | 宿主编译器引导 → 自举 → 固定点校验；冻结"编译器只用到的语言子集" | 尽早自举的关键是 **Bootstrap 子集**小且冻结；Stage 0 当差分 oracle（docs/08） |
+| **Go 自举** | 编译器用 Go 写、自托管降低维护成本 | 编译器用 `.linx`（GC 档）写、运行时用 `.lin` 写 → 双档架构在自己的实现里被使用 |
+| **Rust 的 `unsafe` 审计与 ABI 稳定** | unsafe 审核规范、稳定 ABI 承诺、长期维护流程是进内核的门槛 | 内核化不是语言特性问题；文档须诚实列出差距与分阶段路径 |
+
 ## 设计启示汇总（先例 → 决定）
 
 | 启示 | 决定 |
 |---|---|
-| 同一语言切换 MM 可行但全局开关会碎片化（Nim） | 扩展名按文件声明生命周期（`.lin`/`.linx`）+ `effect gc` 边界 |
+| 同一语言切换 MM 可行但全局开关会碎片化（Nim） | 扩展名按文件声明档位与生命周期（`.lin`/`.linx`）+ 单向 import 边界 |
 | GC 是运行时策略（Nix） | `gc` 效果 + 可插拔运行时 GC 策略（mark-sweep 基线） |
 | 分配器显式化（Zig） | `alloc` 能力参数；容器对分配器参数化；跨 FFI 边界明确"调用方/被调方分配" |
 | 量词统一擦除/线性/无限制（QTT） | 核心采用 `0/1/ω`；三层共用，执行程度不同 |
@@ -117,3 +128,5 @@
 | 编译速度是设计约束（Go） | 分层精化；`base` 不读依赖体；验证按需、缓存、并行 |
 | 渐进验证（渐进类型） | 层级边界即契约边界，信任账本显式化 |
 | 互操作要有稳定基线与显式约定（C ABI / Wasm / FFI 事故根因） | C ABI 基线；`.lin` 作互操作内核；`extern` 带契约、所有权四选一、panic 不穿越、GC 引用不跨边界 |
+| 双档单向依赖有同类先例（.c/.cpp, .m/.mm, .ts/.js） | 扩展名定档；`.linx` → `.lin` 单向 import；共享类型系统 + 单一 ABI；过境三选一（copy/move/borrow view） |
+| IDE-first 与自举/内核化先例（rust-analyzer、Rust for Linux、Rust 自举） | LSP 共用查询引擎从 M1 交付；B 子集冻结 + 三阶段自举；`.lin` + `core`-only 内核档为目标 |

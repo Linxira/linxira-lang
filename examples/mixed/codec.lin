@@ -1,5 +1,5 @@
-// 混合示例 · 层 2：.lin（无 GC）+ checked（默认），safe 模块
-// 导入 .lin 模块必须带扩展名：在 import 行就能看出没有跨 GC 边界。
+// 混合示例 · 层 2：.lin（无 GC 档）+ checked（默认），safe 模块
+// 导入 .lin 模块必须带扩展名；.lin 只能导入 .lin，永远不导入 .linx。
 module codec safe
 
 import "math_core.lin"
@@ -15,5 +15,15 @@ pub fn encode_ratio(num: i64, den: i64) -> Result<Vec<u8>, string> {
     var out: Vec<u8> = Vec::new()
     out.push((n & 0xff) as u8)
     out.push((d & 0xff) as u8)
-    return Ok(out)
+    return Ok(out)                     // owned 值：move 过境给调用方
+}
+
+// 借用视图过境：调用方（.linx）把它的缓冲区以 &mut [u8] 零拷贝借给 .lin；
+// 借用只在调用期间有效（编译器插入临时借用，不产生 GC 引用过境）。
+pub fn format_ratio(num: i64, den: i64, out: &mut [u8]) -> usize {
+    // 写入 "num/den" 到 out，返回写入的字节数（实现略）
+    let text = "{num}/{den}"
+    let n = min(text.len(), out.len())
+    out[0..n].copy_from_slice(&text.as_bytes()[0..n])
+    return n
 }

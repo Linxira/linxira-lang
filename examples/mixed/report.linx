@@ -1,0 +1,21 @@
+// 混合示例 · 层 3：.linx（GC 档）+ base（默认）—— 单向依赖无 GC 档
+// .linx 可以 import .lin；反过来（.lin import .linx）会被编译器拒绝：E-UPWARD-IMPORT
+module report
+
+import "codec.lin"
+
+pub fn describe(num: i64, den: i64) -> string {
+    // 过境 ②：codec 返回的 owned Vec<u8> 被 move 到 GC 档，由 GC 档负责释放
+    match codec::encode_ratio(num, den) {
+        Ok(bytes) => return "ratio {num}/{den} = {bytes:?}",
+        Err(e) => return "err: {e}",
+    }
+}
+
+pub fn describe_into(num: i64, den: i64) -> string {
+    // 过境 ③：GC 档的缓冲区以 &mut [u8] 借用视图零拷贝借给 .lin 的 format_ratio，
+    // 借用仅在本次调用期间有效（base 档的临时借用，不能存入变量或返回）。
+    var buf = [0u8; 32]
+    let n = codec::format_ratio(num, den, &mut buf)
+    return "ratio = {buf[0..n]}"
+}

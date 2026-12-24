@@ -27,7 +27,7 @@ Linxira 的核心主张是"一门语言、保障可调"。要让这句话可执�
 
 ```
 module_attr ::= "@tier" "(" tier ("," "discipline" "=" discipline)? ")"
-              | "effect" "gc" | "safe"
+              | "safe"
 ```
 
 - 模块头中的 `@tier(...)` MAY 省略，缺省值由扩展名决定：`.linx` → `base`；`.lin` → `checked`（见 RFC 0002 §2）。
@@ -45,8 +45,8 @@ module_attr ::= "@tier" "(" tier ("," "discipline" "=" discipline)? ")"
 
 ### 4. 效果与跨层规则
 
-- `.lin` 且纪律为 `owned`/`region` 的模块，其函数效果行默认 MUST NOT 含 `gc`；需要调用 GC 代码时 MUST 按 RFC 0002 §4 在模块头声明 `effect gc`。
-- 效果传播：调用含 `gc` 效果的函数使调用方函数效果含 `gc`；导出函数若含 `gc` 效果 MUST 在 `.lani` 中体现。
+- `.lin` 模块（`owned`/`region`）的函数效果行 MUST NOT 含 `gc`；因为 `.lin` 不能导入 `.linx`（RFC 0003 §2），其依赖闭包内不存在 GC 代码，该性质是结构性保证而非声明。
+- 效果传播只在 `.linx` 档内部使用（调用含 `gc` 效果的 `.linx` 函数使调用方效果含 `gc`）；`.lin` 导出函数的效果行不含 `gc`。
 - `safe` 模块 MUST NOT 含 `unsafe` 记号（块、函数、导出），且 MUST 只依赖 `safe` 模块（传递闭包）；违反时 MUST 拒绝并指出破坏链条的路径。
 - `safe` 检查通过后，编译器 MUST 在 `.lani` 写入：
   ```
@@ -106,7 +106,7 @@ unsafe_attr ::= "unsafe" "[" ("pre" ":" prop)? ("," "post" ":" prop)? "]"
 
 1. 跨层泛型与单态化对 `.lani` 的影响（Q3）。
 2. 契约命题语言子集 v1 边界（一阶 + 序列/整数？是否允许 `spec fn` 递归）。
-3. 函数级 `effect gc` 标注是否必要（RFC 0002 未决问题 1）。
+3. 跨档过境（copy / move / borrow view）与 `base` 档隐式临时借用的交互（见 RFC 0003 未决问题与 Q3）。
 
 ## 向后兼容
 

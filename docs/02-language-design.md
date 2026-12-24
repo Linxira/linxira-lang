@@ -1,121 +1,137 @@
-# 02 · 语言设计：扩展名、两条轴、三种层级
+# 02 · 语言设计：双档、扩展名、层级
 
-> 本文是设计草案；规范性细节以 [RFC 0001](../rfcs/0001-rigor-tiers.md) 与 [RFC 0002](../rfcs/0002-extension-lifecycle.md) 为准。多语言组合与操作方式见 [06-interop.md](06-interop.md)。
+> 设计草案；规范性细节以 [RFC 0001](../rfcs/0001-rigor-tiers.md)、[RFC 0002](../rfcs/0002-extension-lifecycle.md)、[RFC 0003](../rfcs/0003-two-tier-architecture.md) 为准。多语言组合与操作方式见 [06-interop.md](06-interop.md)；工具链与 LSP 见 [07-tooling-lsp.md](07-tooling-lsp.md)；自举与内核档见 [08-bootstrap-and-kernel.md](08-bootstrap-and-kernel.md)。
 
-## 1. 两条正交的轴，各写在各处
+## 1. 双档与两条正交轴
+
+### 1.1 两档（角色固定）
+
+| 档 | 扩展名 | 角色 | 运行时 | 典型内容 |
+|---|---|---|---|---|
+| **GC 档** | `.linx` | 调用方（编排层） | 有：调度器 + GC + `std` | 应用逻辑、服务层、UI、并发任务、编译器/工具链自身 |
+| **无 GC 档** | `.lin` | 被调用方（内核层） | 无：不链接运行时，可独立编译 | 解析器、压缩、协议、驱动、热路径算法、GC 运行时自身 |
+
+**单向依赖**（RFC 0003 §2）：
+
+```
+.linx（GC 档）  ──import──▶  .lin（无 GC 档）        允许
+.lin（无 GC 档） ──import──▶  .linx（GC 档）        MUST NOT（E-UPWARD-IMPORT）
+```
+
+- `.linx` MAY 导入 `.lin`；`.lin` MUST NOT 导入 `.linx`；任何 `.lin` 模块的依赖闭包只含 `.lin`。
+- 因此 `.lin` 永远不需要 GC 运行时。`gc` 只是 `.linx` 档内部的核心效果，不再有模块头 `effect gc` 机制。
+
+### 1.2 两条正交轴
 
 | 轴 | 写在哪 | 取值 | 回答的问题 |
 |---|---|---|---|
 | **内存纪律**（生命周期） | **文件扩展名** | `.linx` → `trace`（GC）；`.lin` → `owned`（默认）或 `region` | 值怎么活、谁释放 |
 | **保障层级** | **模块头** `@tier(...)` | `.linx`：`base`(默认) / `checked` / `proved`；`.lin`：`checked`(默认) / `proved` | 怎么检查/证明它安全正确 |
 
-**内存纪律**：
-
 | 纪律 | 扩展名 | 语义 | 默认数量语义 |
 |---|---|---|---|
 | `trace` | `.linx` | 堆分配由追踪 GC 回收 | 全部 `ω`（无限制） |
 | `owned` | `.lin`（默认） | 仿射所有权；作用域末或 `drop` 处释放 | 资源 `1`（仿射），`Copy` 为 `ω` |
 | `region` | `.lin`，`discipline = region` | 词法区域；区域出口批量释放 | 区域句柄仿射 |
-| *候选* `rc` / `manual` | — | 引用计数 + 重用 / 仅供 unsafe·FFI | — |
-
-**保障层级**：
 
 | 层级 | 含义 | 检查内容 | 未证明的信任孔 |
 |---|---|---|---|
-| `base` | 简单安全 | 类型检查、空安全（无 `null`，用 `Option`）、GC 内存安全、并发隔离 | FFI |
+| `base` | 简单安全 | 类型检查、空安全（无 `null`）、GC 内存安全、并发隔离 | FFI |
 | `checked` | 静态内存安全 | 上述 + 所有权/区域/借用检查、`Send`/`Sync`、`unsafe` 契约、`safe` 认证 | 带契约的 `unsafe` 块 |
 | `proved` | 数学验证 | 上述 + 规格的证明义务被内核接受 | 内核 + 假定契约（信任账本） |
 
-**合法组合表**：
+**合法组合**：
 
 | 扩展名 | 层级 | 合法 | 画像 |
 |---|---|---|---|
 | `.linx` | `base`（默认） | ✅ | **Go 态** |
 | `.linx` | `checked` | ✅ | 加固 Go 态（带契约的 GC 代码） |
 | `.linx` | `proved` | ✅ | Dafny 态（GC 世界里的功能证明） |
-| `.lin` | `base` | ❌ 报错 | 无 GC 无法承载 base 的安全保证 |
+| `.lin` | `base` | ❌ `E-TIER-BASE-NOGC` | 无 GC 无法承载 base 的安全保证 |
 | `.lin` | `checked`（默认） | ✅ | **Rust 态** |
 | `.lin` | `proved` | ✅ | **Lean / Verus 态** |
 
-规则一句话：**扩展名决定"有没有 GC"，模块头决定"检查到哪一级"**；二者合法性互相约束，非法组合由编译器直接拒绝。
-
-## 2. 文件、模块头与导入
+## 2. 文件、模块头、导入、过境
 
 ```lin
-// main.linx —— 带 GC；没写 @tier → base
+// app.linx —— GC 档；没写 @tier → base（Go 态）
 module app
-import "codec.lin"          // 导入必须带扩展名：这一行就能看出是"无 GC 内核"
+import "codec.lin"           // 单向：.linx 可以导入 .lin
+
+fn main() {
+    let out = codec::encode_ratio(6, 8)   // 返回 owned 值：move 过境
+    println("{out:?}")
+}
 ```
 
 ```lin
-// buffer.lin —— 无 GC；没写 @tier → checked，纪律默认 owned；safe 可传递认证
+// buffer.lin —— 无 GC 档；没写 @tier → checked（Rust 态）；safe 可传递认证
 module buffer @tier(checked) safe
 ```
 
 ```lin
-// arena.lin —— 无 GC，区域纪律
+// arena.lin —— 无 GC 档，区域纪律
 module arena @tier(checked, discipline = region)
 
-// sort.lin —— 无 GC + 数学证明
+// sort.lin —— 无 GC 档 + 数学证明
 module sort @tier(proved)
-```
-
-```lin
-// report.lin —— .lin 导入 .linx，必须声明 effect gc（跨 GC 边界）
-module report effect gc
-import "format.linx"
 ```
 
 规则：
 
 - 源码扩展名只能是 `.lin` 或 `.linx`；一个文件一个模块；模块名 MUST 等于文件名主干；同目录不允许 `foo.lin` 与 `foo.linx` 并存。
-- 导入语句 MUST 带扩展名（`import "x.lin"` / `import "x.linx"`）。
-- `.lin` 模块导入 `.linx`（或任何含 `gc` 效果的符号）时，模块头 MUST 声明 `effect gc`；`.linx` 导入 `.lin` 无额外要求。
-- `.lin` 写 `@tier(base)` 报错；`.linx` 写 `discipline = ...` 报错；`safe` 只允许在 `.lin` 上。
+- 导入 MUST 带扩展名（`import "x.lin"` / `import "x.linx"`）；裸模块名导入报错。
+- `.lin` 导入 `.linx` 报错 `E-UPWARD-IMPORT`，诊断给出两条修复建议：逻辑上移到 `.linx` 档，或被调模块改为 `.lin`。
+- `.lin` 写 `@tier(base)` 报错；`.linx` 写 `discipline = ...` 报错；`safe` 只允许在 `.lin` 上；模块头 `effect gc` 已取消（`E-GC-NOT-IN-LIN`）。
+
+### 2.1 过境三选一（`.linx` 的值如何进入 `.lin`）
+
+| 方式 | 形式 | 规则 | 例子 |
+|---|---|---|---|
+| ① copy | `Copy` 类型 | 平凡复制 | `i64`、小 `repr(C)` 结构 |
+| ② move | `owned` 仿射值（`Box`/`Vec`/`string`…） | 所有权转移；接收方按来源分配器 `drop`；GC 堆对象 MUST NOT move，先显式 `to_owned()` | `.lin` 返回 owned 结果缓冲区给 `.linx` |
+| ③ borrow view | `&'a T` / `&'a mut T` / `&'a [T]`，`'a` 在 `.lin` 签名中声明 | 零拷贝；`.lin` 不得存储超过 `'a`；`.linx` 保证 owner 活到 `'a`；`base` 档只允许调用期临时借用 | GC 的 `string`/`Vec<u8>` 以 `&'a [u8]` 借给 `.lin` 解析器 |
+| 禁止 | GC 句柄 / GC 引用 / 带 GC 类型的容器 | 类型检查拒绝 `E-GC-VALUE-CROSS` | — |
+
+完整规则（返回值、回调、分配器来源、移动式 GC 的 pin 约束）见 RFC 0003 §5。
 
 ## 3. 层级细节
 
 ### 3.1 `base`（Go 态，仅 `.linx`）
 
-设计目标：**写法像 Go，编译像 Go 一样快**。
-
 - 类型：基础类型、struct、enum（`match`）、接口（名义接口 + 方法集）、泛型（约束 = 接口；**字典传递**，不做单态化）。
 - 变量：`let` 不可变，`var` 可变，`x := e` 为 `var` 的简写；局部类型推断。
-- 控制流：`if`/`for`/`match`；`for i := 0; i < n; i++`、`for x in xs`；无独立 `while` 关键字（`for cond {}`）。
-- 错误处理：无异常；`Result<T, E>` + `?` 传播；`?` 只做值传播，不做隐式转换。
-- 内存：隐式堆分配，追踪 GC；无生命周期/所有权标注；`alloc` 能力默认是 GC 堆（隐式传入）。
-- 并发：结构化并发（`scope { spawn ... }` + `chan`）；共享可变状态必须经 `Mutex<T>` 等同步类型；跨任务传递经 `chan` 转移所有权或克隆值。
+- 控制流：`if`/`for`/`match`；`for i := 0; i < n; i++`、`for x in xs`；无独立 `while` 关键字。
+- 错误处理：无异常；`Result<T, E>` + `?` 传播；`?` 只做值传播。
+- 内存：隐式堆分配，追踪 GC；无生命周期/所有权标注；`alloc` 能力默认是 GC 堆。
+- 并发：结构化并发（`scope { spawn ... }` + `chan`）；共享可变状态经 `Mutex<T>` 等同步类型。
 - 编译：不读依赖模块体，只读 `.lini`；不做跨过程内联；dev 走字节码解释器，release 走轻量后端。
+- 跨档：调用 `.lin` 时按过境三选一；`base` 只能做调用期临时借用，借用不得存入变量。
 
 ### 3.2 `checked`（Rust 态，默认 `.lin`）
 
-设计目标：**无 GC 的内存安全 + 可接受的标注负担**。
-
-- 所有权：非 `Copy` 类型移动语义；`&T` 共享借用、`&mut T` 唯一借用；生命周期**默认省略并推断**，仅需要时显式 `'a`。
+- 所有权：非 `Copy` 类型移动语义；`&T` 共享借用、`&mut T` 唯一借用；生命周期默认省略并推断，仅需要时显式 `'a`。
 - 区域：`'r` 为区域变量；`arena` 表达式引入词法区域；`alloc<'r>` 分配。
 - 借用检查：词法借用 + 区域约束求解（NLL 风格）；`Send`/`Sync` 自动派生；数据竞争编译期被拒。
 - `unsafe` 必须带契约（§4）；`safe` 模块不得含 `unsafe`（§4.3）。
-- 不链接 GC 运行时；可在 `.linx` 上写 `@tier(checked)`（此时带 GC，但已有 `checked` 级别检查与契约）。
+- `.lin` + `checked`：不链接 GC 运行时，可独立编译为静态库/目标文件/裸机产物（内核档，见 08）。
+- `.linx` + `checked`：带 GC，但已有 `checked` 级别检查与契约（加固 Go 态）。
 - 后端：C 或 Cranelift/LLVM；`drop` 在作用域出口与提前返回路径插入；`unsafe` 契约在调试构建编译为断言。
 
 ### 3.3 `proved`（Lean 态 / Verus 态 / Dafny 态）
 
-设计目标：**同一语法内写规格与证明，自动优先、tactic 逃生、内核裁决**。
-
 - 规格语言：`spec fn`（纯函数，量词 `0`，编译期擦除）；命题为一等类型；`forall`/`exists`、归纳定义谓词、序列/多重集标准库。
 - 规格子句：`requires`、`ensures`、`invariant`（循环）、`decreases`（终止度量）。
-- 证明方式：① 默认自动：VC → SMT（Z3/cvc5）或 CHC；② `proof { ... }` 块：结构化证明 / 引理；③ `admit` 显式标记未证明（入账本）；④ 全部证明落地为 `.linproof` 证明项，由**小内核**复核。
+- 证明方式：① 默认自动：VC → SMT（Z3/cvc5）或 CHC；② `proof { ... }` 块：结构化证明 / 引理；③ `admit` 显式标记未证明（入账本）；④ 全部证明落地为 `.linproof` 证明项，由小内核复核。
 - 幽灵代码：`ghost` 参数/变量由量词 `0` 擦除，运行时零开销。
-- `total` 函数：`spec fn` 要求终止（结构递归/良基度量），否则标 `partial`（仅可出现在允许 `div` 处）。
+- `total` 函数：`spec fn` 要求终止（结构递归/良基度量），否则标 `partial`。
 - `unsafe` 契约升级为证明义务：调用点证 `pre`，定义点证 `post`（`{P} e {Q}`）。
-- 验证顺序：先做 `owned + proved`（分离逻辑，`.lin`），再做 `trace + proved`（动态帧/幽灵堆，`.linx`）。
+- 验证顺序：先做 `.lin + proved`（分离逻辑，Verus 路线），再做 `.linx + proved`（动态帧/幽灵堆，Dafny 路线）。
 
 ## 4. safe / unsafe 模型与契约
 
-### 4.1 设计
-
 1. **没有裸 `unsafe`**：`unsafe` 只能在带契约的块/函数中出现，写 `unsafe[pre: P, post: Q]`（可只写其一）；两者皆空时写 `unsafe[pre: true, post: true]`，`linx audit` 标红警告。
-2. **契约语言**：`pre`/`post` 是纯逻辑命题（量词 `0`），可引用参数、返回值（绑定名 `result`）与纯辅助函数（`spec fn`）。`pre` 只可引用参数与 `self` 的公开逻辑视图。
+2. **契约语言**：纯逻辑命题（量词 `0`），可引用参数、`result`、`self` 的公开逻辑视图、纯 `spec fn`。
 3. **同一标注三种含义**：
 
 | 层级 | 调用点的 `pre` | 被调方的 `post` |
@@ -123,12 +139,11 @@ import "format.linx"
 | `base` / `checked` | 调试构建：运行时断言；发布构建：假定（入信任账本） | 实现者责任，不静态检查；调试构建可插入出入口断言 |
 | `proved` | 调用方的证明义务（VC） | 被调方的证明义务（VC） |
 
-### 4.2 粒度
+4. **粒度与 safe 模块**：
 
 ```lin
 module buf @tier(checked)
 
-// 带契约的 unsafe 函数：调用点须在 unsafe 块中并满足 pre
 unsafe[pre: idx < self.len, post: result == self.data[idx]]
 fn get_unchecked(&self, idx: usize) -> &T { ... }
 
@@ -141,41 +156,24 @@ pub fn get(&self, idx: usize) -> Option<&T> {
 }
 ```
 
-- 块级 `unsafe[pre] { ... }`：断言 `P` 后在块内激活 `unsafe` 能力（裸指针解引用、`transmute`、`extern` 调用、核心 intrinsics）。
-- 裸指针 `*const T` / `*mut T` 只在 `unsafe` 块内可解引用。
+- `safe`（仅 `.lin`）：模块不含任何 `unsafe` 且只依赖 `safe` 模块（传递闭包）；检查通过后在 `.lini` 写入 `safe: true` 与依赖哈希证书；任一依赖变更即重检。
 
-### 4.3 `safe` 模块：可传递认证
-
-1. **块级**：`unsafe[pre:, post:] { ... }` 是唯一信任孔；
-2. **函数级**：`unsafe[...] fn` 导出必须带契约，`.lini` 中标明 `unsafe` 与契约；
-3. **模块级**：`module m safe`（仅 `.lin`）声明"不含任何 `unsafe`，且只依赖 `safe` 模块"；编译器静态传递检查，通过后在 `.lini` 写入 `safe: true` 与依赖哈希证书。任一依赖变更为非 safe 或哈希变化，检查重跑。
-
-### 4.4 信任账本（`linx audit --trust`）
-
-| 来源 | 记录内容 | 可消除方式 |
-|---|---|---|
-| 空契约/假定契约的 `unsafe` | 签名、文件:行、契约文本 | 写强契约 → `proved` 下证明 |
-| `admit` / `assume` | 位置、命题 | 补证明 |
-| 调用未验证的 `proved` 模块 | 模块名、契约哈希、状态 `assumed` | 开启验证或引入 `.linproof` |
-| `extern` / FFI | 声明、ABI、边界契约 | 不变（固有信任口，可引用外部验证产物） |
-| 内核/求解器版本 | 标识 + 哈希 | 不变（TCB） |
+5. **信任账本**（`linx audit --trust`）：空契约 unsafe、`admit`、未验证的 proved 契约（`assumed`）、`extern`/FFI、内核与求解器版本。
 
 ## 5. 并发
 
 - **结构化并发**：`scope { spawn f(); spawn g() }`，作用域退出前等待全部子任务；无游离任务。
-- `base`：`chan<T>` 转移/克隆；共享可变状态经 `Mutex<T>`/`Atomic<T>`；类型系统禁止裸共享可变状态。
+- `base`：`chan<T>` 转移/克隆；共享可变状态经 `Mutex<T>`/`Atomic<T>`；禁止裸共享可变状态。
 - `checked`：`Send`/`Sync` 自动派生；`spawn` 要求闭包 `Send + 'scope`；`chan` 发送转移所有权；无数据竞争由借用检查 + `Send`/`Sync` 保证。
-- `proved`：v1 只做顺序正确性证明；并发功能正确性（线性化、Iris 风格）为长期研究问题（Q7）。
+- `proved`：v1 只做顺序正确性证明；并发功能正确性为长期研究问题（Q7）。
 
 ## 6. 语法取向
-
-原则：**一套语法服务所有层级；Go 的形，Rust 的骨，Lean 的皮（规格）**。
 
 - 关键字小写；无分号；`{}` 块；块尾表达式为值。
 - `fn name(params) -> Ret ! Eff { ... }`；泛型 `<T: Bound>`。
 - `spec fn` / `lemma` / `proof { ... }`（`proved` 层）。
 - `?` 传播错误；`match` 穷尽性检查；`if let` 可用作表达式；字符串插值 `"{x}"`。
-- 属性：模块头 `@tier(...)`、`discipline = region`、`effect gc`、`safe`；函数/类型上 `@[...]`（`@[inline]`、`@[export_c("...")]`、`@[admit]`）。
+- 属性：模块头 `@tier(...)`、`discipline = region`、`safe`；函数/类型上 `@[...]`（`@[inline]`、`@[export_c("...")]`、`@[admit]`）。
 
 ```lin
 // Go 态（.linx，默认 base）
@@ -213,28 +211,29 @@ fn insert_sort(xs: Vec<i32>) -> Vec<i32>
 
 ## 7. 效果系统（摘要）
 
-- 每个函数有效果行 `ε`：`io`、`alloc<'r>`、`gc`、`div`、`unsafe`（表面不可见，仅核心）。
+- 核心效果行 `ε`：`io`、`alloc<'r>`、`gc`、`div`、`unsafe`（表面不可见，仅核心）。
 - 效果多态：`fn map<A, B, E>(f: fn(A) -> B ! E, xs: Vec<A>) -> Vec<B> ! E + alloc`。
-- 校验：`.lin` 模块的函数效果不得含 `gc`，除非模块头声明 `effect gc`；`proved` 的 `total` 函数不得含 `div`；`safe` 模块不得含 `unsafe`。
-- **"切换 GC"的语言学表达**：GC 是 `alloc` 效果的一个运行时 handler。更换 handler（mark-sweep / 分代 / 阈值策略）不改变类型与语义；`--gc=mark-sweep|gen|off` 只影响 handler 实现（`off` 仅当构建图无 `gc` 效果时合法）。`--gc` 永远不能把 `.linx` 变成无 GC 文件——那是扩展名与编译图决定的。
+- 校验：`.lin` 模块的效果行 MUST NOT 含 `gc`（结构性保证：`.lin` 不可导入 `.linx`）；`proved` 的 `total` 函数不得含 `div`；`safe` 模块不得含 `unsafe`。
+- **"切换 GC"的语言学表达**：GC 是 `alloc` 效果在 `.linx` 档的一个运行时 handler。更换 handler（mark-sweep / 分代 / 阈值策略）不改变类型与语义；`--gc=mark-sweep|gen|off` 只影响 handler 实现（`off` 仅当构建图无 `.linx` 时合法）。**基线 GC 非移动**，保证跨档借用视图的载荷地址稳定（移动式 GC 的 pin 约束见 RFC 0003 §4）。
 
 ## 8. 模块系统与接口
 
 - 源文件 `foo.lin` / `foo.linx` 编译产生接口 `foo.lini`（人类可读，可入库），内容：
-  - 模块名、`source: lin | linx`、层级、纪律、`effect gc` 标记、`safe` 证书与依赖哈希；
-  - 擦除证明/幽灵后的导出类型与函数签名、效果行、契约（`requires/ensures`）；
+  - 模块名、`source: lin | linx`、层级、纪律、`safe` 证书与依赖哈希；
+  - 擦除证明/幽灵后的导出类型与函数签名、效果行（`.lin` 不含 `gc`）、契约（`requires/ensures`）；
   - `unsafe` 标记与契约、`proved` 状态（`verified` / `assumed`）。
-- **分层精化**：编译 `base` 模块只读依赖 `.lini`，不读依赖体；`checked` 借用检查只看本模块体 + 依赖接口（契约当假定）；`proved` 验证只看本模块体 + 依赖契约（非验证依赖入账本）。
+- **分层精化**：编译 `base` 只读依赖 `.lini`，不读依赖体；`checked` 借用检查只看本模块体 + 依赖接口；`proved` 验证只看本模块体 + 依赖契约。
 - 契约加严/放宽使下游验证缓存失效；证明缓存键 = 模块体哈希 + 规格哈希 + 依赖契约哈希 + 验证器版本。
 
-## 9. 工具链命令（约定，名字待定）
+## 9. 工具链命令（名字待定）
 
 ```
 linx check  [--min-tier=...]
-linx build  [--profile=dev|release] [--gc=mark-sweep|gen|off] [--no-gc]
+linx build  [--profile=dev|release] [--gc=mark-sweep|gen|off] [--no-gc] [--target=...] [--emit=obj|staticlib]
 linx run    file.linx | file.lin
 linx prove  [--async]
 linx audit  --trust
-linx ffi-header <file.lin>       # 生成 C 头文件（含契约注释）
-linx fmt / linx doc / linx lsp
+linx ffi-header <file.lin>
+linx lsp                          # stdio LSP 服务器（见 07）
+linx fmt / linx doc / linx self-check
 ```

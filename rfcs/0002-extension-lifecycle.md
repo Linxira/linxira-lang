@@ -1,9 +1,9 @@
 # RFC 0002 · 扩展名驱动的生命周期与 GC 边界（兼：多语言互操作边界）
 
-- **状态**：draft
+- **状态**：draft（**§4 与构建/`effect gc` 相关条款已由 [RFC 0003](0003-two-tier-architecture.md) 取代**）
 - **日期**：2026-12-24
 - **影响**：语法（文件/导入/模块头）/ 构建 / 接口文件 / 工具链 / FFI
-- **关系**：修订 RFC 0001 的 §2、§3、§4、§7、§8（凡与本文冲突之处以本文为准）
+- **关系**：修订 RFC 0001 的 §2、§3、§4、§7、§8；本文 §4 被 RFC 0003 取代后，导入方向以 RFC 0003 §2 为准
 
 ## 动机
 
@@ -34,16 +34,15 @@ RFC 0001 把"内存纪律"和"保障层级"都放在模块头 `@tier(...)` 里�
 ```
 module_decl ::= "module" ident module_attr*
 module_attr ::= "@tier" "(" tier ("," "discipline" "=" discipline)? ")"
-              | "effect" "gc"
               | "safe"
 tier        ::= "base" | "checked" | "proved"
 discipline  ::= "owned" | "region"
 ```
 
-| 文件 | `@tier` 缺省 | 允许的 tier | `discipline` | `safe` | `effect gc` |
-|---|---|---|---|---|---|
-| `.linx` | `base` | `base` / `checked` / `proved` | MUST NOT 出现 | MUST NOT 出现 | 隐含允许（GC 文件）；可省略 |
-| `.lin` | `checked` | `checked` / `proved` | 可选，缺省 `owned`，仅 `region` 可写 | MAY | 仅当导入/调用 GC 代码时 MUST 声明 |
+| 文件 | `@tier` 缺省 | 允许的 tier | `discipline` | `safe` |
+|---|---|---|---|---|
+| `.linx` | `base` | `base` / `checked` / `proved` | MUST NOT 出现 | MUST NOT 出现 |
+| `.lin` | `checked` | `checked` / `proved` | 可选，缺省 `owned`，仅 `region` 可写 | MAY |
 
 - `.lin` 写 `@tier(base)` MUST 报错（`error[E-TIER-BASE-NOGC]`）：无 GC 文件无法承载 `base` 的安全保证；修复建议为 `@tier(checked)`。
 - `.linx` 写 `discipline = ...` MUST 报错（`error[E-DISC-SET-BY-EXT]`）。
@@ -60,21 +59,19 @@ discipline  ::= "owned" | "region"
 | `.lin` | 未写 / `checked` / `proved` | 通过 |
 | `.lin` | `base` | 拒绝 `E-TIER-BASE-NOGC` |
 
-### 4. 导入与 GC 边界
+### 4. 导入方向与边界（由 RFC 0003 取代）
 
 - 导入语法 MUST 显式带扩展名：`import "relative/path/mod.lin"` 或 `import "relative/path/mod.linx"`。裸模块名导入 MUST 被拒绝。
-- 以下情形称为**跨 GC 边界**：`.lin` 模块（直接或经依赖）引用任何 `.linx` 模块的导出符号，或任何效果行含 `gc` 的符号。
-- 跨 GC 边界的 `.lin` 模块 MUST 在模块头声明 `effect gc`；否则报错（`error[E-GC-BOUNDARY]`），诊断 MUST 指出跨边界的导入路径与建议添加的声明。
-- 声明 `effect gc` 的 `.lin` 模块，其导出函数中实际含 `gc` 效果者 MUST 在 `.lini` 的效果行中标明；调用这些函数的 `.lin` 模块同样受本规则约束（效果传播）。
-- `.linx` 导入 `.lin` MUST NOT 产生额外声明要求。
-- `.linx` 导入 `.linx`、`.lin` 导入 `.lin`：无额外边界规则，按 RFC 0001 的层级规则处理。
+- **`.linx` MAY 导入 `.lin`；`.lin` MUST NOT 导入 `.linx`**（`error[E-UPWARD-IMPORT]`）。单向依赖的完整规则、过境三选一、共享类型系统与单一 ABI 见 **RFC 0003**。
+- `.lin` 模块的依赖闭包 MUST 只含 `.lin` 模块；其函数效果行 MUST NOT 含 `gc`。
+- 模块头 `effect gc` **取消**（写则报错 `error[E-GC-NOT-IN-LIN]`）；`gc` 仅作为 `.linx` 档内部的核心效果存在。
 
 ### 5. 构建、链接与产物
 
 - 编译单元 MUST 记录 `source: lin | linx` 到 `.lini`。
-- 构建图内**不存在**任何 `.linx` 模块、也不存在任何 `effect gc` 的 `.lin` 模块时，产物 MUST NOT 依赖 GC 运行时；编译器 MUST NOT 隐式链接 GC 运行时。
-- 构建图内存在 `.linx` 模块或 `effect gc` 的 `.lin` 模块时，产物 MUST 链接 GC 运行时（`--gc=<strategy>` 选择策略，缺省 `mark-sweep`）。
-- `linx build --no-gc`：若构建图含 `gc` 效果（无论来自 `.linx` 还是 `effect gc` 的 `.lin`），MUST 失败并列出引入 `gc` 的模块与路径。
+- 构建图内**不存在**任何 `.linx` 模块时，产物 MUST NOT 依赖 GC 运行时；编译器 MUST NOT 隐式链接 GC 运行时。
+- 构建图内存在 `.linx` 模块时，产物 MUST 链接 GC 运行时（`--gc=<strategy>` 选择策略，缺省 `mark-sweep`）。
+- `linx build --no-gc`：若构建图含任一 `.linx` 模块，MUST 失败并列出路径。
 - `linx build --min-tier=T`：同 RFC 0001 §8。
 - 扩展名是生命周期的唯一来源：**不存在**任何编译参数可以把 `.linx` 当作无 GC 文件编译，或把 `.lin` 当作 GC 文件编译。
 
@@ -103,7 +100,7 @@ discipline  ::= "owned" | "region"
 
 ## 未决问题
 
-1. `effect gc` 声明粒度：当前为模块头级（+ 效果传播）。是否需要函数级显式 `effect gc`（类似 Rust 的 `unsafe fn` 标注）？见 Q3。
+1. 过境三选一（copy / move / borrow view）的隐式借用规则、移动式 GC 与借用视图的 pin（由 RFC 0003 §5 与未决问题跟进，见 Q3）。
 2. `.lin` 的 `discipline` 取 `region` 时，是否还需要一个外部表达式选择分配器（`with alloc = arena { ... }`）？见 Q4。
 3. 同名 `.lin` / `.linx` 禁止并存后，如何在工程层提供"GC 版本 / 无 GC 版本"的双实现？候选：不同模块名 + 人工 facade；或未来 RFC 允许"facade 模块按目标选择实现"。→ 后续 RFC。
 4. FFI 句柄表与宿主根登记的运行时协议（让 `.linx` 对象可安全交给宿主）→ 后续 RFC。

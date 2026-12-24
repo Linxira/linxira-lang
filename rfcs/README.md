@@ -1,6 +1,6 @@
 # RFC 流程
 
-RFC（Request for Comments）记录**规范性**的设计决定：扩展名/导入规则、层级、契约、语法、类型规则、IR、工具链约定。设计讨论与研究笔记放 `docs/`，落地后的变更走 RFC。
+RFC（Request for Comments）记录**规范性**的设计决定：扩展名/导入规则、双档边界、层级、契约、语法、类型规则、IR、工具链约定。设计讨论与研究笔记放 `docs/`，落地后的变更走 RFC。
 
 ## 状态
 
@@ -16,5 +16,7 @@ RFC（Request for Comments）记录**规范性**的设计决定：扩展名/导�
 
 | 编号 | 标题 | 状态 |
 |---|---|---|
-| [0001](0001-rigor-tiers.md) | 保障层级与契约：模块头、非法组合、unsafe 契约与信任账本 | draft（经 0002 修订） |
-| [0002](0002-extension-lifecycle.md) | 扩展名驱动的生命周期与 GC 边界（兼：多语言互操作边界） | draft |
+| [0001](0001-rigor-tiers.md) | 保障层级与契约：模块头、非法组合、unsafe 契约与信任账本 | draft（经 0002、0003 修订） |
+| [0002](0002-extension-lifecycle.md) | 扩展名驱动的生命周期与 GC 边界（兼：多语言互操作边界） | draft（§4 由 0003 取代） |
+| [0003](0003-two-tier-architecture.md) | 双档架构：单向依赖、共享类型系统、单一 ABI 与过境三选一 | draft |
+| 0004（计划） | 自举子集（B 子集）与内核档（`core`-only / no_std 目标） | 待撰写 |

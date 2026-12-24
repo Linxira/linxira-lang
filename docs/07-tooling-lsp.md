@@ -1,0 +1,117 @@
+# 07 · 工具链与 LSP 服务器
+
+> 目标：**IDE-first，但不是另写一个分析器**——LSP 服务器与 CLI/CI 共用同一个编译器内核（同一套查询、同一套诊断、同一套规则），从 M1 就存在。
+
+## 1. 原则
+
+1. **一份引擎，三种入口**：`linx check/build`（CLI）、`linx lsp`（JSON-RPC over stdio）、CI（`--format=json`）都调用 `linx-engine`；不存在"编辑器里能过、CI 里报错"的漂移。
+2. **容错优先**：编辑器里的代码经常是半成品。解析器必须错误恢复并产出 CST（具体语法树），类型检查对残缺节点返回 `Ty::Error` 继续检查，绝不让一个语法错误吞掉整个文件的诊断。
+3. **查询驱动 + 增量**：按 salsa 风格把编译建模为查询图；编辑只重算受影响查询（红绿算法）；每次编辑生成不可变快照（snapshot），长时间操作可取消（cancellation）。
+4. **按需付费同样适用于 IDE**：`.linx`/base 的编辑路径绝不触发借用检查、VC 生成、SMT；`proved` 的义务验证异步、按保存/可配置触发，并有独立状态。
+5. **规则即 UI**：扩展名/单向依赖/默认层级不是"隐形魔法"，要在 hover、inlay hints、错误修复里显式展示给用户。
+
+## 2. 架构
+
+```
+linx-syntax   词法/递归下降解析/错误恢复/CST/AST/诊断数据结构（无依赖）
+linx-db       salsa 风格查询数据库：输入(file_text, ext, policy, config) → 各查询
+linx-engine   名称解析/模块图/导入解析/扩展名与层级校验/类型检查/借用检查/证明调度
+linx-core     LinxCore 精化 + 各层检查器 + 降级/后端（被 engine 调用）
+linx-lsp      LSP 传输层：生命周期/文档同步/JSON-RPC/feature 实现（薄壳，不含语义逻辑）
+linx-cli      check/build/run/prove/audit/fmt/lsp/ffi-header/self-check
+```
+
+**查询图（核心）**：
+
+```
+file_text(file, version)
+  └─ parse(file)                       容错解析 → CST + 语法诊断
+       └─ header(file)                 模块头解析 + 扩展名/层级合法性（RFC 0002/0003）
+            └─ imports(file)           导入带扩展名解析 + 方向检查（E-UPWARD-IMPORT）
+                 └─ item_tree / def_map
+                      └─ typeck(module, tier_config)        按档位/层级选检查器
+                           └─ check(module)              诊断集合
+                                └─ borrow(module)        仅 .lin / checked·proved
+                                └─ vc(module)            仅 proved（异步，可缓存）
+lsp features: hover / goto / completion / inlay_hints / semantic_tokens / code_actions …
+```
+
+- 文档覆盖层（overlay）：未保存缓冲区按 `(uri, version)` 覆盖磁盘文本；关闭且未保存时回退。
+- 文件事件：监听 `**/*.lin`、`**/*.linx`、`linx.toml`；**重命名事件**（`.linx`↔`.lin`）必须触发 header 校验与下游 import 重新解析。
+- 策略：`linx.toml` 的 `[policy]`（`min_tier`、`deny_linx`、`require_safe`）作为查询输入；编辑器里违规立即诊断（与 CI 同源）。
+- 取消与预算：hover/goto 等请求带 deadline；慢查询（borrow、proved）在输入变化时取消；证明任务在进程外/线程池执行，不阻塞主循环。
+
+## 3. 功能矩阵（按里程碑）
+
+| 功能 | M1（最小可用） | M2（base 完整体验） | M3（checked/互操作） | M4–M5（proved/内核） |
+|---|---|---|---|---|
+| 诊断（语法/名称/扩展名/层级/单向 import） | ✅（与 CLI 共用快照测试） | ✅ + 效果行展示 | ✅ + 借用/契约/`safe`/FFI | ✅ + 证明义务失败/反例 |
+| 跳转定义 / 引用 | ✅ | ✅ | ✅（含跨档符号） | ✅ |
+| hover | ✅ 显示生效层级及**来源**（"base（默认，来自 .linx）"）、模块 `source`、`safe` 徽标 | ✅ 类型/签名/效果行 | ✅ 借用视图 `'a` 约束、契约 | ✅ requires/ensures/证明状态 |
+| 补全 | 关键字、模块名 | import 路径（**按当前档过滤：`.lin` 不补 `.linx`**）、成员、类型 | 契约子句、unsafe 模板 | 规格/引理/tactic 片段 |
+| inlay hints | 生效层级（未写 `@tier` 时） | 推断类型、默认纪律 | 省略的生命周期、移动/借用标注、跨档过境方式（copy/move/borrow） | 幽灵参数、证明义务数 |
+| semantic tokens | 模块头/扩展名规则高亮 | 类型/函数/宏 | unsafe/契约/safe | spec/proof 区域 |
+| code actions | 见 §4 | 同上 | unsafe 契约模板、FFI 导出标注、`ffi-header` | 补引理/admit 标记 |
+| 格式化 | — | `linx fmt` 全量 | — | — |
+| code lens / 自定义 | — | — | 跨档调用图（`linx/boundaryGraph`） | 证明义务列表（`linx/obligations`）、信任账本（`linx/trustLedger`） |
+
+## 4. 规则相关的 quick fix（必须与 RFC 0002/0003 错误码一一对应）
+
+| 错误码 | 触发 | 快速修复 |
+|---|---|---|
+| `E-TIER-BASE-NOGC` | `.lin` 写了 `@tier(base)` | ① 改为 `@tier(checked)`；② 把文件重命名为 `.linx`（workspace edit：改文件名 + 更新所有 import 的扩展名） |
+| `E-UPWARD-IMPORT` | `.lin` 导入 `.linx` | ① 删除导入并把逻辑上移到 `.linx` 档（提示目标文件）；② 若被调模块无 GC 依赖，提供"下沉为 `.lin`"的批量重命名修复 |
+| `E-IMPORT-NO-EXT` | 裸模块名导入 | 补全为 `.lin` 或 `.linx`（按实际存在的文件） |
+| `E-GC-NOT-IN-LIN` | `.lin` 模块头写了 `effect gc` | 删除该属性；若确实需要 GC，建议整文件迁移为 `.linx` |
+| `E-DISC-SET-BY-EXT` | `.linx` 写了 `discipline = ...` | 删除属性（扩展名已决定 `trace`） |
+| `E-UNSAFE-NO-CONTRACT` | 裸 `unsafe` | 插入 `unsafe[pre: ..., post: ...]` 模板并把光标放到 `pre` |
+| `E-FFI-LAYOUT` | 跨 FFI 类型布局不稳定 | 建议加 `@[repr(C)]`/改用标量/句柄；拒绝时给出类型路径 |
+| `E-GC-VALUE-CROSS` | GC 引用作为 `.lin` 参数/返回 | 建议 ① `&'a T` 借用视图；② `to_owned()` 转 owned |
+
+`linx lsp` 的 rename 支持**文件重命名**（`workspace/willRenameFiles`）：重命名 `a.linx → a.lin` 时，批量更新所有 import 的扩展名，并给出迁移诊断（"需要 `@tier(checked)`；以下 3 处借用需标注生命周期"）。
+
+## 5. 证明层集成（M4+）
+
+- **code lens**：每个 `proved` 函数上方显示 "N obligations · k verified / m assumed"；点击展开义务列表（来源：`requires/ensures/invariant/decreases` 与 unsafe 契约）。
+- **失败 VC 定位**：诊断的 `range` 指向对应规格子句或循环不变式；`relatedInformation` 列出相关假设/反例模型；`linx prove --json` 输出可复现的 VC 与求解器统计。
+- **tactic 补全**：基于当前目标（goal）的上下文提供引理/策略片段；`proof { ... }` 内只做语法与名称检查，不在编辑时跑完整内核。
+- **自定义请求**（非标准 LSP，由 `linx/` 前缀命名空间）：`linx/obligations`、`linx/trustLedger`、`linx/boundaryGraph`（返回 `.linx→.lin` 调用图，用于"跨档边界"可视化）。
+- **性能隔离**：SMT/CHC/tactic 全部在异步任务里；编辑期间只展示上次结果并标记 `stale`。
+
+## 6. 协议与配置
+
+- 传输：`stdio` 的 JSON-RPC 2.0；文档同步用增量（`textDocument/didChange` incremental），支持 `workspace/didChangeWatchedFiles` 与 `workspace/willRenameFiles`。
+- 初始化：`initializationOptions.linx` 可传 `policy` 覆盖、`proveOnSave`、`gcStrategyHint`（仅展示用）；`workspace/configuration` 读取 `linx.toml`。
+- 诊断发布：`textDocument/publishDiagnostics` 带 `code`（即错误码，如 `E-UPWARD-IMPORT`）、`relatedInformation`、可选 `data`（用于 code action 解析）。
+- 多根工作区：每个 workspace folder 独立 `linx.toml` 与模块图；跨 folder 的 import 按路径解析。
+
+## 7. 性能预算（进入 CI 回归）
+
+| 场景 | 目标 |
+|---|---|
+| 小型工作区（≤ 50 文件）LSP 冷启动到首个诊断 | ≤ 300ms |
+| 编辑一个 `.linx` base 文件后的诊断延迟 p95 | ≤ 50ms（不触发 borrow/proved） |
+| 编辑一个 `.lin` checked 文件后的诊断延迟 p95 | ≤ 150ms（模块内借用检查） |
+| 请求取消（快速连续输入） | 旧请求必须在下一个事件循环前让出 |
+| 证明任务 | 永不阻塞编辑/诊断；默认保存后按需触发或手动 `linx prove` |
+
+## 8. 路线与风险
+
+- **M1**：`linx lsp` 最小版：诊断（含扩展名/层级/单向 import 规则）+ 跳转 + hover（生效层级来源）；共享 CLI 诊断快照；一个 VS Code 扩展（最小语法高亮 + 启动 LSP）。
+- **M2**：补全、inlay hints、semantic tokens、`linx.toml` 策略联动。
+- **M3**：code actions / 文件重命名迁移 / 跨档过境提示 / FFI 动作。
+- **M4–M5**：证明义务视图、信任账本、`boundaryGraph`；LSP 服务器本身用 `.linx` 重写（自举 dogfooding，见 08）。
+
+| 风险 | 缓解 |
+|---|---|
+| LSP 拖慢主线 | M1 只做"诊断+跳转+hover"，全部复用 engine；feature 增量交付 |
+| 查询图设计不当导致大范围重算 | 早期建立"单文件编辑只重算本模块 + 依赖接口哈希不变则短路"的测试用例（红绿算法验证） |
+| 编辑器/CLI 诊断不一致 | 诊断快照测试由两者共用；CI 同时跑 CLI 与 LSP 协议测试 |
+| proved 查询污染编辑路径 | 查询隔离：`vc` 查询只能由证明任务或显式请求触发 |
+
+## 9. 先例
+
+- **rust-analyzer**：salsa 增量查询 + 容错解析 + 取消机制 + IDE 专用语法树（green/red tree）；"IDE-first" 架构的直接参照。
+- **gopls**：快照（snapshot）+ 视图（view）+ 统一诊断；跨文件引用与接口实现分析的工程化。
+- **Roslyn / TypeScript Language Service**：语言服务与编译器共享语义层；增量解析与补全体验标杆。
+- **clangd**：基于编译数据库的 C++ 语言服务；大工程索引与后台索引模型。

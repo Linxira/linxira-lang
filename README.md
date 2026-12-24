@@ -1,85 +1,103 @@
-# Linxira（工作名，未最终确定）— 一门"保障可调"的现代编程语言
+# Linxira（工作名，未最终确定）— 一门"双档、保障可调"的现代编程语言
 
-> 工作名 **Linxira**；核心演算叫 **LinxCore**；命令行暂用 `linx`。名字未最终确定（见开放问题 Q11），先把机制定下来。
+> 工作名 **Linxira**；核心演算 **LinxCore**；命令行暂用 `linx`。名字未最终确定（Q11），机制先定。
 >
-> 用**一套语法、一个核心 IR**，覆盖从"Go 一样简洁、编译飞快"到"Lean 一样可做数学证明"的完整谱系；并且**文件扩展名就是生命周期边界**。
+> 一套语法、一个核心 IR，覆盖从"Go 一样简洁"到"Lean 一样可做数学证明"的谱系；**文件扩展名编码生命周期**；**双档单向依赖**；**工具链即语言的一部分**（LSP 同期交付、尽早自举、`.lin` 可进内核/裸机）。
 
 ## 三个关键设计
 
-1. **扩展名编码生命周期**（继承自用户诉求）：`.linx` = 带 GC（追踪回收），`.lin` = 无 GC（所有权/区域）。不是代码里的 pragma，也不是全局编译开关。
-2. **模块头编码保障层级**：`@tier(base | checked | proved)`。扩展名与层级组合后，非法组合直接由编译器拒绝（`.lin` 不能是 `base`）。
-3. **为多语言组合而生**：`.lin` 是无运行时、可静态链接的"互操作内核"；`.linx` 是胶水与应用层；与外部语言通过带契约的 `extern`（C ABI 为基线，Wasm 组件模型为目标）组合。
+1. **扩展名编码生命周期（档位）**：`.linx` = GC 档（带 GC，调用方/编排层）；`.lin` = 无 GC 档（无运行时，被调用方/内核层）。
+2. **模块头编码保障层级**：`@tier(base | checked | proved)`；非法组合由编译器拒绝（`.lin` 不能是 `base`）。
+3. **双档单向依赖**：`.linx` 可 `import` `.lin`；`.lin` **永不** `import` `.linx`（`E-UPWARD-IMPORT`）。共享类型系统、单一 ABI、跨档值只走"过境三选一"：
+
+| 过境方式 | 形式 | 规则 |
+|---|---|---|
+| ① copy | `Copy` 类型 | 平凡复制 |
+| ② move | `owned` 仿射值 | 所有权转移；GC 对象不可直接 move，须先 `to_owned()` |
+| ③ borrow view | `&'a T` / `&'a mut T` / `&'a [T]` | 零拷贝；`'a` 在 `.lin` 签名声明；`.lin` 不得存储超过 `'a` |
 
 ## 扩展名 × 层级 × 画像
 
-| 扩展名 | 生命周期 | 默认层级 | 可写层级 | 纪律 | 画像 |
+| 扩展名 | 档位 | 默认层级 | 可写层级 | 纪律 | 画像 |
 |---|---|---|---|---|---|
-| `.linx` | GC（追踪） | `base` | `base` · `checked` · `proved` | `trace`（隐含，不可显式指定他者） | **Go 态**（默认）、加固 Go 态、Dafny 态 |
-| `.lin` | 无 GC（静态） | `checked` | `checked` · `proved`（写 `base` 报错） | `owned`（默认）· `region` | **Rust 态**（默认）、**Lean / Verus 态** |
+| `.linx` | GC 档，调用方 | `base` | `base` · `checked` · `proved` | `trace`（隐含） | **Go 态**（默认）、加固 Go 态、Dafny 态 |
+| `.lin` | 无 GC 档，被调用方 | `checked` | `checked` · `proved`（写 `base` 报错） | `owned`（默认）· `region` | **Rust 态**（默认）、**Lean / Verus 态** |
 
 ```lin
-// app.linx  —— 带 GC，默认 base：Go 手感
+// app.linx —— GC 档，默认 base
 module app
-import "codec.lin"
+import "report.linx"
+fn main() { println(report::describe(6, 8)) }
+```
 
-fn main() {
-    println(codec::encode_ratio(6, 8))
+```lin
+// report.linx —— GC 档；可导入 .lin（单向）
+module report
+import "codec.lin"
+pub fn describe(num: i64, den: i64) -> string {
+    match codec::encode_ratio(num, den) { Ok(b) => return "{b:?}", Err(e) => return "{e}" }
 }
 ```
 
 ```lin
-// codec.lin  —— 无 GC，默认 checked：Rust 手感；safe 模块可传递认证
+// codec.lin —— 无 GC 档，默认 checked；safe 可传递认证；不可导入 .linx
 module codec safe
 import "math_core.lin"
-
 pub fn encode_ratio(num: i64, den: i64) -> Result<Vec<u8>, string> { ... }
 ```
 
 ```lin
-// math_core.lin —— 无 GC，@tier(proved)：写规格与证明
+// math_core.lin —— 无 GC 档 + @tier(proved)
 module math_core @tier(proved)
-
 pub fn gcd(a: i64, b: i64) -> i64
     requires a > 0 && b > 0
     ensures  gcd_rel(a, b, result)
 { ... }
 ```
 
-几条不可违反的规则（详见 [RFC 0002](rfcs/0002-extension-lifecycle.md)）：
+硬规则（见 [RFC 0002](rfcs/0002-extension-lifecycle.md)、[RFC 0003](rfcs/0003-two-tier-architecture.md)）：
 
-- **导入必须带扩展名**：`import "foo.lin"` / `import "foo.linx"` —— 是否跨 GC 边界在 import 行就能看见。
-- `.lin` 导入 `.linx` 时，模块头**必须**写 `effect gc`；`.linx` 导入 `.lin` 自由。
-- `.lin` 的编译产物不链接 GC 运行时；只要构建图里有 `.linx`（或 `effect gc` 模块），产物必须链接 GC 运行时。
-- `safe` 属性只允许出现在 `.lin` 上；`.linx` 不能声明 `safe`。
-- 一个文件一个模块，模块名 = 文件名主干；同目录不允许同名 `.lin` 与 `.linx` 并存。
+- 导入必须带扩展名；模块名 = 文件名主干；每文件一个模块；同目录不允许同名 `.lin`/`.linx`。
+- `.lin` 写 `@tier(base)` 报错；`.lin` 导入 `.linx` 报错；模块头 `effect gc` 已取消；`safe` 只允许 `.lin`。
+- `.lin` 的依赖闭包只含 `.lin`，因此永远不链接 GC 运行时；构建图含 `.linx` 才链接 GC 运行时；`linx build --no-gc` 遇到 `.linx` 直接失败。
+- `.linx` 与 `.lin` 共享类型系统与单一 ABI（直接调用、无胶水/封送）；基线 GC 非移动，保证借用视图地址稳定。
 
-## 保障的三条统一机制
+## 保障与信任
 
 - **同一标注，三种含义**：`unsafe[pre: idx < self.len, post: result == self.data[idx]]` 在 base/checked 是调试断言或假定，在 proved 是证明义务；不存在裸 `unsafe`。
-- **safe 模块传递认证**：`module m safe` 通过编译器校验后，`.lini` 接口写入 `safe: true` 与依赖哈希。
-- **信任账本**：`linx audit --trust` 列出全部未证明假定（空契约 unsafe、`admit`、未验证的 proved 契约、FFI、内核版本）。
+- **safe 模块传递认证**：`module m safe` 通过校验后 `.lini` 写入 `safe: true` 与依赖哈希。
+- **信任账本**：`linx audit --trust` 列出空契约 unsafe、`admit`、未验证的 proved 契约、FFI、内核/求解器版本。
+
+## 工具链、自举、内核档
+
+- **LSP 同期交付**：`linx lsp` 与 CLI/CI 共用同一查询引擎（容错解析、salsa 风格增量、快照、取消），从 M1 起有诊断/跳转/hover（hover 显示生效层级及其来源）；规则错误码对应 quick fix；proved 层有义务视图（[docs/07-tooling-lsp.md](docs/07-tooling-lsp.md)）。
+- **尽早自举**：Stage 0 宿主（Rust）→ Stage 1 用冻结的 **Bootstrap 子集**重写前端（M3）→ Stage 2 固定点（M4，`linx self-check`）。编译器用 `.linx`（base，GC）写，运行时用 `.lin`（checked）写——双档与单向依赖在自己的实现里被使用。
+- **内核档**：`.lin` + 只用 `core`（+ 可选 `alloc`）+ 无 GC/无运行时/无 libc/无第三方包 + `--target=*-none` + `--panic=abort` + 显式分配器能力；产物自包含是硬目标。诚实说明差距：`core` 审计、稳定 ABI 承诺、后端裸机支持与社区流程需要长期工作（[docs/08-bootstrap-and-kernel.md](docs/08-bootstrap-and-kernel.md)）。
 
 ## 文档地图
 
 | 文档 | 内容 |
 |---|---|
-| [docs/00-vision.md](docs/00-vision.md) | 愿景、设计原则、非目标、可检验的成功判据、命名 |
-| [docs/01-research-landscape.md](docs/01-research-landscape.md) | 先例与文献：可切换内存管理、safe/unsafe、验证、效果系统、编译速度、渐进验证、多语言互操作 |
-| [docs/02-language-design.md](docs/02-language-design.md) | 语言设计：扩展名规则、两条轴、三种层级、契约、并发、语法、接口、命令 |
-| [docs/03-core-ir.md](docs/03-core-ir.md) | LinxCore 核心演算、三层如何共用核心、编译管线、形式化计划、可信基 |
-| [docs/04-roadmap.md](docs/04-roadmap.md) | 路线图 M0–M5、实验度量、风险、第一周任务 |
-| [docs/05-open-questions.md](docs/05-open-questions.md) | 开放问题 Q1–Q12 |
-| [docs/06-interop.md](docs/06-interop.md) | **多语言组合**：互操作层次、边界所有权/分配器、错误与 panic、契约、渐进采用、操作方式 |
-| [rfcs/0001-rigor-tiers.md](rfcs/0001-rigor-tiers.md) | 层级、契约、safe 模块、信任账本（经 0002 修订） |
-| [rfcs/0002-extension-lifecycle.md](rfcs/0002-extension-lifecycle.md) | **扩展名驱动生命周期**、GC 边界、导入规则、构建链接规则 |
-| [examples/](examples/) | 设计样例：`.linx`/`.lin` 分层、混合工程（`mixed/`）、C ABI 互操作（`interop/`） |
+| [docs/00-vision.md](docs/00-vision.md) | 愿景、七条原则、非目标、可检验的成功判据、命名 |
+| [docs/01-research-landscape.md](docs/01-research-landscape.md) | 先例：可切换内存管理、safe/unsafe、验证、效果系统、编译速度、渐进验证、互操作、双档/IDE/自举/内核 |
+| [docs/02-language-design.md](docs/02-language-design.md) | 双档、扩展名、层级细节、契约、并发、语法、效果、接口、命令 |
+| [docs/03-core-ir.md](docs/03-core-ir.md) | LinxCore 核心演算、三层共用核心、编译管线、形式化计划、可信基 |
+| [docs/04-roadmap.md](docs/04-roadmap.md) | 路线图 M0–M5（含 LSP、自举、内核档）、实验度量、风险 |
+| [docs/05-open-questions.md](docs/05-open-questions.md) | 开放问题 Q1–Q13 |
+| [docs/06-interop.md](docs/06-interop.md) | 多语言组合：C ABI 基线、Wasm 目标、边界契约、渐进采用、操作方式 |
+| [docs/07-tooling-lsp.md](docs/07-tooling-lsp.md) | LSP 架构、查询图、功能矩阵、quick fix、证明层集成、性能预算 |
+| [docs/08-bootstrap-and-kernel.md](docs/08-bootstrap-and-kernel.md) | 三阶段自举、B 子集、内核档硬指标、Linux 内核路径与差距清单 |
+| [rfcs/0001-rigor-tiers.md](rfcs/0001-rigor-tiers.md) | 层级、契约、safe 模块、信任账本 |
+| [rfcs/0002-extension-lifecycle.md](rfcs/0002-extension-lifecycle.md) | 扩展名与默认层级、导入带扩展名、构建链接、FFI |
+| [rfcs/0003-two-tier-architecture.md](rfcs/0003-two-tier-architecture.md) | **双档单向依赖、共享类型系统、单一 ABI、过境三选一** |
+| [examples/](examples/) | `.linx`/`.lin` 分层、`mixed/`（单向依赖）、`interop/`（C ABI） |
 
 ## 当前状态
 
-**M0：调研与设计。** 已完成愿景、调研、设计草案、RFC 0001–0002 与设计样例；编译器尚未实现。
+**M0：调研与设计。** 已完成 00–08 文档、RFC 0001–0003、设计样例；编译器尚未实现。
 
 ## 下一步
 
-- 用 `git mv` 语义确认：切换 GC 是"重命名文件 + 按层级规则补标注"，属显式变更（见 06 的操作方式）
-- 原型路径：`base` 子集解释器（只跑 `.linx`）→ LinxCore → 借用检查 → VC 生成；详见 roadmap
-- 形式化：在 Lean 4 中机械化 LinxCore 小核心
+- 最小规则检查（扩展名/模块名/`@tier`/import 方向/`effect gc` 拒绝）+ `linx lsp` 最小版
+- B 子集写成 RFC 0004 并冻结；搭建 `compiler/` Rust workspace（`linx-syntax`、`linx-db`、`linx-engine`、`linx-core`、`linx-runtime`、`linx-lsp`、`linx-cli`）
+- 详见 roadmap 「立项后第一周建议」

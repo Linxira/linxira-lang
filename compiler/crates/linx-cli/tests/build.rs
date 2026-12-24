@@ -420,3 +420,99 @@ fn main() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn build_supports_vec_i64_core_methods() {
+    let dir = std::env::temp_dir().join(format!("linx_build_vec_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("build_vec.linx");
+    std::fs::write(
+        &src,
+        r#"module build_vec
+
+fn main() {
+    var v: Vec<i64> = Vec::new()
+    v.push(5)
+    v.push(1)
+    v.push(3)
+    v[1] = 7
+    v[0] += 2
+    v.sort()
+    let n = v.len()
+    let has = v.contains(7)
+    let empty = v.is_empty()
+    var sum = 0
+    for x in v {
+        sum += x
+    }
+    let idx = 1
+    let got = v[idx]
+    println("n={n} has={has} empty={empty} sum={sum} got={got}")
+    v.clear()
+    let len2 = v.len()
+    println("cleared={len2}")
+}
+"#,
+    )
+    .unwrap();
+    let c_path = dir.join("out.c");
+    let out = Command::new(bin())
+        .args([
+            "build",
+            "--emit=c",
+            "-o",
+            c_path.to_string_lossy().as_ref(),
+            src.to_string_lossy().as_ref(),
+        ])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout={stdout} stderr={stderr}");
+    let c = std::fs::read_to_string(&c_path).unwrap();
+    for needle in [
+        "typedef struct LinxVec { int64_t* data; size_t len; size_t cap; } LinxVec;",
+        "static void linx_vec_push(LinxVec* v, int64_t x)",
+        "static void linx_vec_sort(LinxVec* v)",
+        "LinxVec v = linx_vec_new();",
+        "linx_vec_set(&(v), (int64_t)(1), 7);",
+        "linx_vec_set(&(v), (int64_t)(0), linx_vec_get(&(v), (int64_t)(0)) + (2));",
+        "for (size_t __vi",
+        "int64_t x = (v).data[",
+        "linx_vec_len(&(v))",
+        "linx_vec_contains(&(v), 7)",
+        "linx_vec_is_empty(&(v))",
+        "linx_vec_clear(&(v))",
+    ] {
+        assert!(c.contains(needle), "缺少 `{needle}`：\n{c}");
+    }
+
+    if let Ok(v) = Command::new("gcc").arg("--version").output() {
+        if v.status.success() {
+            let exe = dir.join(if cfg!(windows) { "prog.exe" } else { "prog" });
+            let cc = Command::new("gcc")
+                .args([
+                    "-std=c11",
+                    "-O0",
+                    c_path.to_string_lossy().as_ref(),
+                    "-o",
+                    exe.to_string_lossy().as_ref(),
+                ])
+                .output()
+                .unwrap();
+            assert!(
+                cc.status.success(),
+                "gcc 编译失败：{}",
+                String::from_utf8_lossy(&cc.stderr)
+            );
+            let run = Command::new(&exe).output().unwrap();
+            assert!(run.status.success());
+            let got = String::from_utf8_lossy(&run.stdout).replace("\r\n", "\n");
+            assert_eq!(
+                got.trim(),
+                "n=3 has=1 empty=0 sum=17 got=7\ncleared=0"
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

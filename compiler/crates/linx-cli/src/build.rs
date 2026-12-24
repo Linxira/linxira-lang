@@ -113,6 +113,7 @@ enum CType {
     Str,
     Struct(String),
     Enum(String),
+    VecI64,
 }
 
 #[derive(Clone)]
@@ -155,6 +156,7 @@ fn c_type(t: &CType) -> String {
         CType::Int => "int64_t".to_string(),
         CType::Str => "const char*".to_string(),
         CType::Struct(name) | CType::Enum(name) => name.clone(),
+        CType::VecI64 => "LinxVec".to_string(),
     }
 }
 
@@ -164,6 +166,15 @@ fn resolve_type(
     enums: &HashMap<String, EnumInfo>,
 ) -> Result<CType, String> {
     match t {
+        Type::Named { path, args } if path == "Vec" && args.len() == 1 => {
+            match resolve_type(&args[0], structs, enums)? {
+                CType::Int => Ok(CType::VecI64),
+                other => Err(format!(
+                    "C 后端 Vec 目前只支持 Vec<i64>，得到 Vec<{}>",
+                    c_type(&other)
+                )),
+            }
+        }
         Type::Named { path, args } if args.is_empty() => {
             if matches!(path.as_str(), "i64" | "i32" | "isize" | "int") {
                 Ok(CType::Int)
@@ -412,6 +423,22 @@ pub(crate) fn generate_c(module: &Module) -> Result<String, String> {
     proto.push_str("    memcpy(out + la, b, lb + 1);\n");
     proto.push_str("    return out;\n");
     proto.push_str("}\n\n");
+    proto.push_str("typedef struct LinxVec { int64_t* data; size_t len; size_t cap; } LinxVec;\n");
+    proto.push_str("static LinxVec linx_vec_new(void) {\n    LinxVec v; v.data = NULL; v.len = 0; v.cap = 0; return v;\n}\n");
+    proto.push_str("static void linx_vec_reserve(LinxVec* v, size_t need) {\n");
+    proto.push_str("    if (need <= v->cap) return;\n");
+    proto.push_str("    size_t cap = v->cap ? v->cap * 2 : 4;\n");
+    proto.push_str("    while (cap < need) cap *= 2;\n");
+    proto.push_str("    v->data = (int64_t*)realloc(v->data, cap * sizeof(int64_t));\n");
+    proto.push_str("    v->cap = cap;\n}\n");
+    proto.push_str("static void linx_vec_push(LinxVec* v, int64_t x) { linx_vec_reserve(v, v->len + 1); v->data[v->len++] = x; }\n");
+    proto.push_str("static int64_t linx_vec_len(const LinxVec* v) { return (int64_t)v->len; }\n");
+    proto.push_str("static int64_t linx_vec_is_empty(const LinxVec* v) { return v->len == 0 ? 1 : 0; }\n");
+    proto.push_str("static void linx_vec_clear(LinxVec* v) { v->len = 0; }\n");
+    proto.push_str("static int64_t linx_vec_get(const LinxVec* v, int64_t i) { return (i >= 0 && (size_t)i < v->len) ? v->data[i] : 0; }\n");
+    proto.push_str("static void linx_vec_set(LinxVec* v, int64_t i, int64_t x) { if (i >= 0 && (size_t)i < v->len) v->data[i] = x; }\n");
+    proto.push_str("static int64_t linx_vec_contains(const LinxVec* v, int64_t x) { for (size_t i = 0; i < v->len; i++) if (v->data[i] == x) return 1; return 0; }\n");
+    proto.push_str("static void linx_vec_sort(LinxVec* v) { for (size_t i = 1; i < v->len; i++) { int64_t key = v->data[i]; size_t j = i; while (j > 0 && v->data[j-1] > key) { v->data[j] = v->data[j-1]; j--; } v->data[j] = key; } }\n\n");
     // 结构体 typedef 必须先于函数原型（按名字排序保证输出稳定）。
     let mut struct_names: Vec<&String> = structs.keys().collect();
     struct_names.sort();
@@ -618,13 +645,23 @@ fn expr_ctype(g: &Gen, e: &Expr) -> Option<CType> {
                     None
                 } else if let Some((ename, _, _, _)) = resolve_variant(g, name) {
                     Some(CType::Enum(ename))
+                } else if name == "Vec::new" || name == "Vec::with_capacity" {
+                    Some(CType::VecI64)
                 } else {
                     g.fns.get(name).and_then(|r| r.clone())
                 }
             }
             _ => None,
         },
-        Expr::MethodCall { name, .. } if name == "len" => Some(CType::Int),
+        Expr::MethodCall { name, args, .. }
+            if matches!(name.as_str(), "len" | "is_empty") && args.is_empty() =>
+        {
+            Some(CType::Int)
+        }
+        Expr::MethodCall { name, .. } if name == "contains" => Some(CType::Int),
+        Expr::Index { recv, .. } if expr_ctype(g, recv) == Some(CType::VecI64) => {
+            Some(CType::Int)
+        }
         Expr::Field { recv, name } => match expr_ctype(g, recv)? {
             CType::Struct(s) => g.structs.get(&s)?.field(name).cloned(),
             _ => None,
@@ -683,6 +720,9 @@ fn emit_binding(
                 CType::Str => return Err("C 后端字符串变量需要初始化表达式".to_string()),
                 CType::Struct(_) | CType::Enum(_) => {
                     out.push_str(&format!("{pad}{decl} {name} = {{0}};\n"))
+                }
+                CType::VecI64 => {
+                    out.push_str(&format!("{pad}LinxVec {name} = linx_vec_new();\n"))
                 }
             }
         }
@@ -744,6 +784,30 @@ fn gen_stmt(g: &mut Gen, stmt: &Stmt, indent: usize, out: &mut String) -> Result
             emit_binding(g, name, ty.as_ref(), init.as_ref(), indent, out)?;
         }
         Stmt::Assign { target, op, value } => {
+            if let Expr::Index { recv, index } = target {
+                if expr_ctype(g, recv) == Some(CType::VecI64) {
+                    let base = gen_expr(g, recv)?;
+                    let idx = gen_expr(g, index)?;
+                    let val = gen_expr_into_temp(g, value, indent, out)?;
+                    match op.as_str() {
+                        "=" => out.push_str(&format!(
+                            "{pad}linx_vec_set(&({base}), (int64_t)({idx}), {val});\n"
+                        )),
+                        "+=" | "-=" | "*=" => {
+                            let cop = &op[..1];
+                            out.push_str(&format!(
+                                "{pad}linx_vec_set(&({base}), (int64_t)({idx}), linx_vec_get(&({base}), (int64_t)({idx})) {cop} ({val}));\n"
+                            ));
+                        }
+                        _ => {
+                            return Err(format!(
+                                "C 后端 Vec 下标不支持赋值运算符 `{op}`"
+                            ))
+                        }
+                    }
+                    return Ok(());
+                }
+            }
             let lv = gen_lvalue(g, target)?;
             let val = gen_expr_into_temp(g, value, indent, out)?;
             let cop = match op.as_str() {
@@ -765,8 +829,34 @@ fn gen_stmt(g: &mut Gen, stmt: &Stmt, indent: usize, out: &mut String) -> Result
             let Pattern::Ident(name) = pat else {
                 return Err("C 后端 for-in 仅支持标识符循环变量".to_string());
             };
+            if expr_ctype(g, iter) == Some(CType::VecI64) {
+                if !matches!(iter, Expr::Path(_)) {
+                    return Err("C 后端 for-in 遍历 Vec 仅支持变量路径".to_string());
+                }
+                let base = gen_expr(g, iter)?;
+                let idx = format!("__vi{}", g.next_temp);
+                g.next_temp += 1;
+                let prev = g.locals.insert(name.clone(), CType::Int);
+                out.push_str(&format!(
+                    "{pad}for (size_t {idx} = 0; {idx} < ({base}).len; {idx}++) {{\n"
+                ));
+                out.push_str(&format!(
+                    "{pad}    int64_t {name} = ({base}).data[{idx}];\n"
+                ));
+                gen_block(g, body, indent + 1, out, &None)?;
+                out.push_str(&format!("{pad}}}\n"));
+                match prev {
+                    Some(old) => {
+                        g.locals.insert(name.clone(), old);
+                    }
+                    None => {
+                        g.locals.remove(name);
+                    }
+                }
+                return Ok(());
+            }
             let Expr::Binary { op, lhs, rhs } = iter else {
-                return Err("C 后端 for-in 仅支持 `a..b` / `a..=b` 范围".to_string());
+                return Err("C 后端 for-in 仅支持 `a..b` 范围或 Vec<i64> 遍历".to_string());
             };
             if op != ".." && op != "..=" {
                 return Err(format!("C 后端 for-in 不支持迭代 `{op}` 表达式"));
@@ -1100,6 +1190,12 @@ fn gen_expr_stmt(g: &mut Gen, e: &Expr, indent: usize, out: &mut String) -> Resu
                                         "C 后端 println 不支持直接打印枚举 `{s}`（请 match 后打印）"
                                     ))
                                 }
+                                Some(CType::VecI64) => {
+                                    return Err(
+                                        "C 后端 println 暂不支持直接打印 Vec（请打印其元素）"
+                                            .to_string(),
+                                    )
+                                }
                                 None => {
                                     return Err(format!(
                                         "C 后端无法推断 println 参数类型：{other:?}"
@@ -1205,6 +1301,11 @@ fn gen_println_str(g: &Gen, s: &str, indent: usize, out: &mut String) -> Result<
                     return Err(format!(
                         "C 后端插值不支持直接打印枚举 `{sn}`（请 match 后插值）"
                     ))
+                }
+                CType::VecI64 => {
+                    return Err(
+                        "C 后端插值暂不支持直接打印 Vec（请插值其元素）".to_string()
+                    )
                 }
             }
             i = j + 1;
@@ -1413,6 +1514,20 @@ fn gen_expr(g: &mut Gen, e: &Expr) -> Result<String, String> {
             let Expr::Path(name) = callee.as_ref() else {
                 return Err("C 后端仅支持直接函数调用".to_string());
             };
+            if name == "Vec::new" {
+                if !args.is_empty() {
+                    return Err("Vec::new 不接受参数".to_string());
+                }
+                return Ok("linx_vec_new()".to_string());
+            }
+            if name == "Vec::with_capacity" {
+                if args.len() != 1 {
+                    return Err("Vec::with_capacity 需要 1 个参数".to_string());
+                }
+                // 原型：忽略容量提示，语义等价于空 Vec。
+                let _ = gen_expr(g, &args[0])?;
+                return Ok("linx_vec_new()".to_string());
+            }
             if let Some((ename, _idx, vname, kind)) = resolve_variant(g, name) {
                 let mut parts = Vec::new();
                 for a in args {
@@ -1481,11 +1596,59 @@ fn gen_expr(g: &mut Gen, e: &Expr) -> Result<String, String> {
             Ok(format!("{name}({})", parts.join(", ")))
         }
         Expr::MethodCall { recv, name, args } if name == "len" && args.is_empty() => {
-            if expr_ctype(g, recv) == Some(CType::Str) {
-                let v = gen_expr(g, recv)?;
-                return Ok(format!("((int64_t)strlen({v}))"));
+            match expr_ctype(g, recv) {
+                Some(CType::Str) => {
+                    let v = gen_expr(g, recv)?;
+                    Ok(format!("((int64_t)strlen({v}))"))
+                }
+                Some(CType::VecI64) => {
+                    let v = gen_expr(g, recv)?;
+                    Ok(format!("linx_vec_len(&({v}))"))
+                }
+                _ => Err("C 后端 .len() 目前仅支持字符串与 Vec<i64>".to_string()),
             }
-            Err("C 后端方法调用目前仅支持字符串的 .len()".to_string())
+        }
+        Expr::MethodCall { recv, name, args } if name == "is_empty" && args.is_empty() => {
+            if expr_ctype(g, recv) == Some(CType::VecI64) {
+                let v = gen_expr(g, recv)?;
+                return Ok(format!("linx_vec_is_empty(&({v}))"));
+            }
+            Err("C 后端 .is_empty() 仅支持 Vec<i64>".to_string())
+        }
+        Expr::MethodCall { recv, name, args } if name == "push" && args.len() == 1 => {
+            if expr_ctype(g, recv) != Some(CType::VecI64) {
+                return Err("C 后端 .push() 仅支持 Vec<i64>".to_string());
+            }
+            let v = gen_expr(g, recv)?;
+            let x = gen_expr(g, &args[0])?;
+            Ok(format!("linx_vec_push(&({v}), {x})"))
+        }
+        Expr::MethodCall { recv, name, args } if name == "contains" && args.len() == 1 => {
+            if expr_ctype(g, recv) != Some(CType::VecI64) {
+                return Err("C 后端 .contains() 仅支持 Vec<i64>".to_string());
+            }
+            let v = gen_expr(g, recv)?;
+            let x = gen_expr(g, &args[0])?;
+            Ok(format!("linx_vec_contains(&({v}), {x})"))
+        }
+        Expr::MethodCall { recv, name, args } if name == "sort" && args.is_empty() => {
+            if expr_ctype(g, recv) != Some(CType::VecI64) {
+                return Err("C 后端 .sort() 仅支持 Vec<i64>".to_string());
+            }
+            let v = gen_expr(g, recv)?;
+            Ok(format!("linx_vec_sort(&({v}))"))
+        }
+        Expr::MethodCall { recv, name, args } if name == "clear" && args.is_empty() => {
+            if expr_ctype(g, recv) != Some(CType::VecI64) {
+                return Err("C 后端 .clear() 仅支持 Vec<i64>".to_string());
+            }
+            let v = gen_expr(g, recv)?;
+            Ok(format!("linx_vec_clear(&({v}))"))
+        }
+        Expr::Index { recv, index } if expr_ctype(g, recv) == Some(CType::VecI64) => {
+            let v = gen_expr(g, recv)?;
+            let idx = gen_expr(g, index)?;
+            Ok(format!("linx_vec_get(&({v}), (int64_t)({idx}))"))
         }
         Expr::If { .. } => {
             return Err("C 后端暂不支持 if 表达式（可用 while/条件运算替代）".to_string());

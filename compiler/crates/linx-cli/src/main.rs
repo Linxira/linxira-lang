@@ -19,6 +19,7 @@ fn main() -> ExitCode {
         }
         "parse" => cmd_parse(&args[1..]),
         "check" => cmd_check(&args[1..]),
+        "run" => cmd_run(&args[1..]),
         other => {
             eprintln!("error: 未知子命令 `{other}`");
             print_help();
@@ -29,17 +30,70 @@ fn main() -> ExitCode {
 
 fn print_help() {
     println!(
-        "linx {VERSION} — Linxira 工具链（语法原型）
+        "linx {VERSION} — Linxira 工具链（语法原型 + base 解释器）
 
 用法:
   linx parse [--dump] <文件.lin|.linx>...   解析并校验语法
   linx check <文件.lin|.linx>...            语法 + 文件头/扩展名/导入方向规则（RFC 0002/0003）
+  linx run <文件.linx>                      运行 .linx 的 base 子集（M1 原型，暂无 GC/借用检查）
   linx version                              版本
 
 说明:
   --dump   打印 AST（调试用）
-  退出码：0 成功；1 有诊断；2 用法错误"
+  退出码：0 成功；1 有诊断/运行错误；2 用法错误"
     );
+}
+
+fn cmd_run(args: &[String]) -> ExitCode {
+    let files: Vec<String> = args
+        .iter()
+        .filter(|a| !a.starts_with("--"))
+        .cloned()
+        .collect();
+    if files.is_empty() {
+        eprintln!("error: 缺少文件路径\n\n用法: linx run <文件.linx>");
+        return ExitCode::from(2);
+    }
+    let mut failed = false;
+    for file in &files {
+        if !file.ends_with(".linx") {
+            eprintln!("error[E-RUN-TIER] {file}: 原型只支持运行 .linx 的 base 子集（.lin 的 checked 检查尚未实现）");
+            failed = true;
+            continue;
+        }
+        let ok = match run_check(file) {
+            Ok(diags) => {
+                for d in &diags {
+                    eprintln!(
+                        "error[{code}] {file}: {msg}",
+                        code = d.code,
+                        msg = d.message
+                    );
+                }
+                diags.is_empty()
+            }
+            Err(()) => false,
+        };
+        if !ok {
+            failed = true;
+            continue;
+        }
+        match linx_eval::Interp::run_file(Path::new(file)) {
+            Ok(outcome) => {
+                print!("{}", outcome.stdout);
+                eprint!("{}", outcome.stderr);
+            }
+            Err(e) => {
+                eprintln!("error[E-RUNTIME] {file}: {e}");
+                failed = true;
+            }
+        }
+    }
+    if failed {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    }
 }
 
 fn want_dump(args: &[String]) -> (bool, Vec<String>) {

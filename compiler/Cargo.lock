@@ -6,6 +6,14 @@ version = 4
 name = "linx-cli"
 version = "0.0.1"
 dependencies = [
+ "linx-eval",
+ "linx-syntax",
+]
+
+[[package]]
+name = "linx-eval"
+version = "0.0.1"
+dependencies = [
  "linx-syntax",
 ]
 

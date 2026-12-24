@@ -4,7 +4,7 @@
 >
 > 组织：`Linxira` · 仓库：`linxira-lang` · 命令行：`linx` · 核心演算：`LinxCore` · 扩展名：`.linx`（带 GC）/ `.lin`（无 GC）
 >
-> 状态：**研究原型**——语法 v0 已冻结并由 parser 验证（`linx parse` / `linx check` 可运行）；运行、验证与调试器仍是设计稿；命名已按 GitHub 组织现状核对确定为 Linxira（见 [Q11](docs/05-open-questions.md)）。
+> 状态：**研究原型**——语法 v0 已冻结并由 parser 验证（`linx parse` / `linx check` 可运行）；`linx run` 已能运行 `.linx` 的 `base` 子集解释器原型（暂无 GC、借用检查与 `proved` 验证）；LSP 与调试器仍是设计稿；命名已按 GitHub 组织现状核对确定为 Linxira（见 [Q11](docs/05-open-questions.md)）。
 
 一门"双档、保障可调"的系统级编程语言（**设计探索**）：
 
@@ -75,13 +75,16 @@ fn insert_sort(xs: Vec<i32>) -> Vec<i32>
 
 ## 快速开始（语法原型）
 
-`compiler/` 是零第三方依赖的 Rust workspace；当前包含语法前端与规则检查：
+`compiler/` 是零第三方依赖的 Rust workspace；当前包含语法前端、规则检查与 `base` 子集解释器原型：
 
 ```bash
 cd compiler
-cargo test                       # 解析全部 examples/ 并跑单元测试
+cargo test                       # 解析全部 examples/ 并跑单元测试/解释器测试
 cargo run -- parse ../examples/hello.linx
 cargo run -- check ../examples/mixed/app.linx
+cargo run -- run ../examples/hello.linx
+cargo run -- run ../examples/ringbuf.linx
+cargo run -- run ../examples/tour/base.linx
 cargo run -- parse --dump ../examples/tour/base.linx | head -40
 ```
 
@@ -105,7 +108,7 @@ cargo run -- parse --dump ../examples/tour/base.linx | head -40
 | 路径 | 内容 |
 |---|---|
 | [`grammar/linxira.ebnf`](grammar/linxira.ebnf) | 表面语法（规范性，v0） |
-| [`compiler/`](compiler/) | Rust workspace：`linx-syntax`（词法/解析/AST）、`linx-cli`（`linx parse` / `linx check`） |
+| [`compiler/`](compiler/) | Rust workspace：`linx-syntax`（词法/解析/AST）、`linx-eval`（`base` 子集解释器原型）、`linx-cli`（`linx parse` / `check` / `run`） |
 | [`examples/`](examples/) | 全部示例；`tour/` 是语法巡览，`mixed/` 是单向依赖，`interop/` 是 C ABI |
 | [`docs/`](docs/README.md) | 设计文档 00–10（入口：[docs/README.md](docs/README.md)） |
 | [`rfcs/`](rfcs/) | 规范草案：层级与契约、扩展名与导入、双档单向依赖 |
@@ -121,12 +124,13 @@ cargo run -- parse --dump ../examples/tour/base.linx | head -40
 
 ## 现状与下一步
 
-- **已完成**：设计文档 00–10、RFC 0001–0003、语法 v0（EBNF + parser + 12 个示例全部解析通过）、规则检查（`linx check`）。
+- **已完成**：设计文档 00–10、RFC 0001–0003、语法 v0（EBNF + parser + 12 个示例全部解析通过）、规则检查（`linx check`）、`base` 子集解释器原型（`linx run` 可运行 `hello.linx` / `ringbuf.linx` / `tour/base.linx`；暂无 GC、借用检查与 `proved` 验证；`spawn` 目前同步执行、`Chan` 为无界队列）。
 - **下一步（M1 进行中）**：
-  1. 类型检查与 `base` 子集解释器（含非移动 mark-sweep GC），跑通 `linx run examples/hello.linx`；
+  1. 把解释器的临时共享模型换成可插拔分配器接口，再接入非移动 mark-sweep GC（先只做这一种）；
   2. `linx debug` CLI 最小闭环（断点/步进/变量/调用栈，脚本模式），再接 TUI 与 `linx repl`；
   3. `linx lsp` 最小版（诊断、跳转、hover 显示生效层级来源）；
-  4. 语言名候选与扩展名冲突核对（[Q11](docs/05-open-questions.md)）。
+  4. `.lin checked` 最小所有权/借用子集与 `proved` 验证；
+  5. 语言名候选与扩展名冲突核对（[Q11](docs/05-open-questions.md)）。
 
 ## 约定
 

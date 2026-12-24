@@ -3,7 +3,7 @@ pub mod lexer;
 pub mod parser;
 pub mod token;
 
-pub use parser::parse;
+pub use parser::{parse, parse_expr};
 pub use token::{Diagnostic, Tok, Token};
 
 /// 解析结果摘要（给 CLI 用）。

@@ -20,6 +20,22 @@ pub fn parse(src: &str) -> Result<Module, Diagnostic> {
     p.parse_file()
 }
 
+/// 解析单个表达式（供字符串插值等场景复用）。
+pub fn parse_expr(src: &str) -> Result<Expr, Diagnostic> {
+    let toks = lex(src)?;
+    let mut p = Parser {
+        toks,
+        pos: 0,
+        no_struct: false,
+        no_fat_arrow: false,
+    };
+    let e = p.parse_expr()?;
+    if !p.at(&Tok::Eof) {
+        return Err(p.err("表达式后有多余内容"));
+    }
+    Ok(e)
+}
+
 impl Parser {
     // ----------------------------- 基础操作 -----------------------------
 

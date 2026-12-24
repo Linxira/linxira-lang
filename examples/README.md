@@ -1,6 +1,6 @@
 # 示例说明
 
-本目录的所有 `.lin` / `.linx` 文件都是**可被 `linx parse` 解析的真实 v0 语法**（`cargo test` 会遍历本目录逐个解析并检查"模块名 = 文件名主干"）。`base` 子集解释器原型已能让 `.linx` 的最小例子运行（`hello.linx`、`ringbuf.linx`、`tour/base.linx`、`mixed/app.linx`、`gc_stress.linx`）；其余示例目前仍只验证语法与文件头规则，语义执行器随 M1 推进补齐。
+本目录的所有 `.lin` / `.linx` 文件都是**可被 `linx parse` 解析、并被 `linx check` 做规则 + 类型检查的真实 v0 语法**（`cargo test` 会遍历本目录逐个解析并做类型检查）。`base` 子集解释器原型已能让 `.linx` 的最小例子运行（`hello.linx`、`ringbuf.linx`、`tour/base.linx`、`mixed/app.linx`、`gc_stress.linx`）；其余示例目前仍只验证语法、规则与类型，语义执行器随 M1 推进补齐。
 
 ## 语法巡览 `tour/`（推荐先读）
 

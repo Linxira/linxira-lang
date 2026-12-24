@@ -9,4 +9,5 @@ path = "src/main.rs"
 
 [dependencies]
 linx-syntax = { path = "../linx-syntax" }
+linx-types = { path = "../linx-types" }
 linx-eval = { path = "../linx-eval" }

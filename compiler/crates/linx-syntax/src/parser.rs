@@ -972,7 +972,7 @@ impl Parser {
                 })
             }
             Tok::Ident(_) | Tok::Kw(Kw::SelfUpper) | Tok::Kw(Kw::SelfLower) => {
-                let path = self.parse_path_name()?;
+                let path = self.parse_type_path_bare()?;
                 let args = if self.at(&Tok::Lt) {
                     self.parse_type_args()?
                 } else {
@@ -989,6 +989,24 @@ impl Parser {
                 ))
             }
         }
+    }
+
+    /// 解析类型中的 `a::b::c` 路径，**不吞掉**后面的泛型实参：
+    /// `Chan<i64>` 应得到 `Named { path: "Chan", args: [i64] }`。
+    fn parse_type_path_bare(&mut self) -> Result<String, Diagnostic> {
+        let mut s = self.parse_segment_name()?;
+        while self.at(&Tok::ColonColon)
+            && matches!(
+                self.peek_nth(1).kind,
+                Tok::Ident(_) | Tok::Kw(Kw::SelfUpper) | Tok::Kw(Kw::SelfLower)
+            )
+        {
+            self.bump();
+            let seg = self.parse_segment_name()?;
+            s.push_str("::");
+            s.push_str(&seg);
+        }
+        Ok(s)
     }
 
     /// 解析 `a::b::c` 风格的名称路径（类型、效果、模式中使用）。

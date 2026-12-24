@@ -34,9 +34,9 @@ fn print_help() {
 
 用法:
   linx parse [--dump] <文件.lin|.linx>...   解析并校验语法
-  linx check <文件.lin|.linx>...            语法 + 文件头/扩展名/导入方向规则（RFC 0002/0003）
+  linx check <文件.lin|.linx>...            语法 + 文件头/扩展名/导入方向规则 + 类型检查
   linx run [--gc=mark-sweep|off] [--gc-stats] <文件.linx>
-                                           运行 .linx 的 base 子集（M1 原型：托管堆 + mark-sweep GC）
+                                           类型检查后运行 .linx 的 base 子集（托管堆 + mark-sweep GC）
   linx version                              版本
 
 说明:
@@ -235,7 +235,19 @@ fn run_check(file: &str) -> Result<Vec<Diag>, ()> {
             return Err(());
         }
     };
-    Ok(check_rules(file, &module))
+    let mut diags = check_rules(file, &module);
+    for td in linx_types::check_module(&module) {
+        let message = if td.context.is_empty() {
+            td.message
+        } else {
+            format!("{}: {}", td.context, td.message)
+        };
+        diags.push(Diag {
+            code: td.code,
+            message,
+        });
+    }
+    Ok(diags)
 }
 
 struct Diag {

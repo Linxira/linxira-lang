@@ -4,7 +4,7 @@
 >
 > 组织：`Linxira` · 仓库：`linxira-lang` · 命令行：`linx` · 核心演算：`LinxCore` · 扩展名：`.linx`（带 GC）/ `.lin`（无 GC）
 >
-> 状态：**研究原型**——语法 v0 已冻结并由 parser 验证（`linx parse` / `linx check` 可运行）；`linx run` 已能运行 `.linx` 的 `base` 子集，运行时使用**托管堆 + 可插拔 GC**（缺省非移动 mark-sweep，`--gc=off` 可关闭对照）；`.lin` 借用检查、`proved` 验证、LSP 与调试器仍是设计稿；命名已按 GitHub 组织现状核对确定为 Linxira（见 [Q11](docs/05-open-questions.md)）。
+> 状态：**研究原型**——语法 v0 已冻结并由 parser 验证（`linx parse` / `linx check` 可运行）；`linx check` 已包含 `base` 子集的最小静态类型检查；`linx run` 先做规则与类型检查，再在**托管堆 + 可插拔 GC** 上解释执行（缺省非移动 mark-sweep，`--gc=off` 可关闭对照）；`.lin` 借用检查、`proved` 验证、LSP 与调试器仍是设计稿；命名已按 GitHub 组织现状核对确定为 Linxira（见 [Q11](docs/05-open-questions.md)）。
 
 一门"双档、保障可调"的系统级编程语言（**设计探索**）：
 
@@ -75,11 +75,11 @@ fn insert_sort(xs: Vec<i32>) -> Vec<i32>
 
 ## 快速开始（语法原型）
 
-`compiler/` 是零第三方依赖的 Rust workspace；当前包含语法前端、规则检查与 `base` 子集解释器原型：
+`compiler/` 是零第三方依赖的 Rust workspace；当前包含语法前端、规则与类型检查、`base` 子集解释器原型：
 
 ```bash
 cd compiler
-cargo test                       # 解析全部 examples/ 并跑单元测试/解释器测试
+cargo test                       # 解析 + 类型检查全部 examples/，跑单元/集成测试（27 个）
 cargo run -- parse ../examples/hello.linx
 cargo run -- check ../examples/mixed/app.linx
 cargo run -- run ../examples/hello.linx
@@ -94,7 +94,7 @@ cargo run -- parse --dump ../examples/tour/base.linx | head -40
 
 > Windows 上若默认 MSVC 工具链缺少链接器，可用 `cargo +stable-x86_64-pc-windows-gnu ...`（需 MSYS2 gcc 在 PATH 中）。
 
-`linx check` 已实现的规则（全部只看文件头与 import 行）：
+`linx check` 的文件头/导入规则（只看文件头与 import 行）：
 
 | 错误码 | 触发 |
 |---|---|
@@ -107,12 +107,31 @@ cargo run -- parse --dump ../examples/tour/base.linx | head -40
 | `E-SAFE-ONLY-LIN` | `.linx` 写 `@safe` |
 | `E-SYNTAX` | 词法/语法错误（含行:列） |
 
+`linx check` 的类型检查（`linx-types` crate，单模块、`base` 子集；外部模块调用与规格表达式按宽松处理）：
+
+| 错误码 | 触发 |
+|---|---|
+| `E-TYPE-MISMATCH` / `E-ASSIGN-TYPE` | 绑定/字段/赋值/实参/返回值类型不一致 |
+| `E-ARITY` / `E-ARG-TYPE` | 调用参数个数或类型不对 |
+| `E-RETURN-TYPE` | `return` 或函数体尾表达式与返回类型不符 |
+| `E-COND-NOT-BOOL` | `if` / `while` / `for` / `match` 守卫条件不是 `bool` |
+| `E-ASSIGN-IMMUTABLE` | 给 `let` 绑定或常量赋值（应改用 `var`） |
+| `E-UNDEFINED-VAR` | 未定义变量（含结构体字面量简写字段） |
+| `E-NO-FIELD` / `E-NO-METHOD` | 访问不存在的字段/方法 |
+| `E-STRUCT-FIELD` / `E-STRUCT-MISSING` / `E-STRUCT-UNKNOWN` | 结构体字面量字段错误 |
+| `E-ENUM-VARIANT` | 不存在的枚举变体 |
+| `E-PATTERN-TYPE` | 模式与匹配值类型不符 |
+| `E-BINOP` / `E-UNOP` / `E-INDEX-TYPE` / `E-NOT-INDEXABLE` / `E-NOT-ITERABLE` | 运算符/索引/迭代类型错误 |
+| `E-TRY-NON-RESULT` | `?` 用在非 `Result`/`Option` 上 |
+| `E-MATCH-ARM` / `E-IF-BRANCH` / `E-ARRAY-ELEM` | 分支/元素类型不一致 |
+| `E-NOT-CALLABLE` | 调用非函数值 |
+
 ## 仓库结构
 
 | 路径 | 内容 |
 |---|---|
 | [`grammar/linxira.ebnf`](grammar/linxira.ebnf) | 表面语法（规范性，v0） |
-| [`compiler/`](compiler/) | Rust workspace：`linx-syntax`（词法/解析/AST）、`linx-eval`（`base` 子集解释器：托管堆、可插拔 GC）、`linx-cli`（`linx parse` / `check` / `run`） |
+| [`compiler/`](compiler/) | Rust workspace：`linx-syntax`（词法/解析/AST）、`linx-types`（`base` 子集最小类型检查：统一 + 推断变量 + 泛型实例化）、`linx-eval`（`base` 子集解释器：托管堆、可插拔 GC）、`linx-cli`（`linx parse` / `check` / `run`） |
 | [`examples/`](examples/) | 全部示例；`tour/` 是语法巡览，`mixed/` 是单向依赖，`interop/` 是 C ABI |
 | [`docs/`](docs/README.md) | 设计文档 00–10（入口：[docs/README.md](docs/README.md)） |
 | [`rfcs/`](rfcs/) | 规范草案：层级与契约、扩展名与导入、双档单向依赖 |
@@ -128,13 +147,14 @@ cargo run -- parse --dump ../examples/tour/base.linx | head -40
 
 ## 现状与下一步
 
-- **已完成**：设计文档 00–10、RFC 0001–0003、语法 v0（EBNF + parser + 全部示例解析通过）、规则检查（`linx check`）、`base` 子集解释器原型（`linx run` 可运行 `hello.linx` / `ringbuf.linx` / `tour/base.linx`）、**托管堆 + 可插拔 GC**（缺省非移动 mark-sweep；`--gc=off` 对照；`examples/gc_stress.linx` 压测：2000 次迭代分配 6001 个对象、666 轮回收、存活 7 个）。仍缺：`.lin` 借用检查、`proved` 验证、调试器/LSP；`spawn` 同步执行、`Chan` 为无界队列。
+- **已完成**：设计文档 00–10、RFC 0001–0003、语法 v0（EBNF + parser + 全部示例解析通过）、规则检查（`linx check`）、**最小静态类型检查**（`linx-types`：let/var 与赋值、函数调用参数/返回值、条件必须 bool、字段/方法/变体存在性、`?` 位置、模式绑定、泛型按调用点实例化、`let` 不可变检查；全部 13 个示例通过，15 个类型测试）、`base` 子集解释器原型（`linx run` 可运行 `hello.linx` / `ringbuf.linx` / `tour/base.linx` / `gc_stress.linx`）、**托管堆 + 可插拔 GC**（缺省非移动 mark-sweep；`--gc=off` 对照；`examples/gc_stress.linx` 压测：2000 次迭代分配 6001 个对象、666 轮回收、存活 7 个）。仍缺：跨模块类型检查（导入模块签名解析）、`.lin` 借用检查、`proved` 验证、调试器/LSP；`spawn` 同步执行、`Chan` 为无界队列；类型诊断暂无行列号（AST 尚无 span）。
 - **下一步（M1 进行中）**：
-  1. `linx debug` CLI 最小闭环（断点/步进/变量/调用栈/脚本模式，复用解释器与 `gc-stats`），再接 TUI 与 `linx repl`；
-  2. `linx lsp` 最小版（诊断、跳转、hover 显示生效层级来源）；
-  3. `.lin checked` 最小所有权/借用子集与 `proved` 验证；
-  4. GC 调度器整合（`spawn` 真并发、`Chan` 容量与 safepoint）与更多策略的对照实验；
-  5. 语言名候选与扩展名冲突核对（[Q11](docs/05-open-questions.md)）。
+  1. `linx debug` CLI 最小闭环（断点/步进/变量/调用栈/脚本模式，复用解释器与 `gc-stats`；需先给 AST 补行号），再接 TUI 与 `linx repl`；
+  2. 类型检查补跨模块签名解析（按 `import` 读取依赖模块的导出签名）与更精确的内建方法类型；
+  3. `linx lsp` 最小版（诊断、跳转、hover 显示生效层级来源）；
+  4. `.lin checked` 最小所有权/借用子集与 `proved` 验证；
+  5. GC 调度器整合（`spawn` 真并发、`Chan` 容量与 safepoint）与更多策略的对照实验；
+  6. 语言名候选与扩展名冲突核对（[Q11](docs/05-open-questions.md)）。
 
 ## 约定
 

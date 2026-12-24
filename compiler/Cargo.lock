@@ -8,6 +8,7 @@ version = "0.0.1"
 dependencies = [
  "linx-eval",
  "linx-syntax",
+ "linx-types",
 ]
 
 [[package]]
@@ -20,3 +21,10 @@ dependencies = [
 [[package]]
 name = "linx-syntax"
 version = "0.0.1"
+
+[[package]]
+name = "linx-types"
+version = "0.0.1"
+dependencies = [
+ "linx-syntax",
+]

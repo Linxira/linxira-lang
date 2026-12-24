@@ -1,6 +1,6 @@
-// Rust 态：owned + checked
+// Rust 态：.lin 扩展名 = 无 GC；未写 @tier 时默认 checked、纪律默认 owned。
 // 目标：无 GC 的内存安全；unsafe 必须带契约；safe 模块可传递认证。
-module buffer @tier(checked, discipline = owned) safe
+module buffer @tier(checked) safe
 
 pub struct Buffer {
     data: Vec<u8>,

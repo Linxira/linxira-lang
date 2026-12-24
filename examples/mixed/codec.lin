@@ -1,0 +1,19 @@
+// 混合示例 · 层 2：.lin（无 GC）+ checked（默认），safe 模块
+// 导入 .lin 模块必须带扩展名：在 import 行就能看出没有跨 GC 边界。
+module codec safe
+
+import "math_core.lin"
+
+// 调用 proved 模块：其 ensures 作为契约被信任；若未随本次构建验证，
+// 在信任账本中标记为 assumed。
+pub fn encode_ratio(num: i64, den: i64) -> Result<Vec<u8>, string> {
+    if num <= 0 || den <= 0 {
+        return Err("non-positive")
+    }
+    let g = math_core::gcd(num, den)   // 前置条件由分支保证；proved 下会是证明义务
+    let (n, d) = (num / g, den / g)
+    var out: Vec<u8> = Vec::new()
+    out.push((n & 0xff) as u8)
+    out.push((d & 0xff) as u8)
+    return Ok(out)
+}

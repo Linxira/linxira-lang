@@ -1,0 +1,22 @@
+// 混合示例 · 层 4：.linx（带 GC）+ base —— 应用入口，只要 Go 的手感
+// 导入的扩展名一目了然：.lin 是不带 GC 的内核，.linx 是带 GC 的胶水。
+module app
+
+import "codec.lin"
+import "report.lin"
+
+fn main() {
+    let pairs = [(6, 8), (10, 4), (7, 13)]
+    for (n, d) in pairs {
+        println(report::describe(n, d))
+    }
+}
+
+// 说明：
+//  - app.linx 是 base 层，调用 checked 的 codec.lin / report.lin 无需额外声明（高层向下调用自由）。
+//  - report.lin 是 .lin，却 import 了 format.linx，所以必须写 `effect gc`；不写会编译报错。
+//  - app.linx 自身带 GC；只要构建图含任一 .linx，产物就会链接 GC 运行时。
+//  - `linx audit --trust examples/mixed/app.linx` 预期列出：
+//      1) math_core::gcd 的 ensures（状态取决于是否随本次构建验证：verified / assumed）
+//      2) 任何空契约 unsafe（本案无）
+//      3) 内核与求解器版本

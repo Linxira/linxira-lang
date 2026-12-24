@@ -1,0 +1,6 @@
+// 混合示例 · 层 3：.linx（带 GC）+ base（默认）—— Go 式格式化工具
+module format
+
+pub fn fmt_ratio(n: i64, d: i64) -> string {
+    return "{n}/{d}"
+}

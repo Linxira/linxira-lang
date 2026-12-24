@@ -1,6 +1,6 @@
-// Lean 态：owned + proved（Verus 路线）
+// Lean 态：.lin（无 GC、owned）+ @tier(proved)（Verus 路线）
 // 目标：同一语法中写规格与证明；自动优先、tactic 逃生、内核裁决。
-module insert_sort @tier(proved, discipline = owned)
+module insert_sort @tier(proved)
 
 import logic.seq
 

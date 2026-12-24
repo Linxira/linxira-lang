@@ -1,4 +1,4 @@
-# 03 · LanCore：统一核心演算与编译管线
+# 03 · LinxCore：统一核心演算与编译管线
 
 > 目标：让 `base` / `checked` / `proved` 共享**同一个核心**上的不同类型/检查过程。表面语法可以有糖，但语义、健全性证明、后端只针对这一个核心。
 
@@ -106,6 +106,8 @@
 
 ## 3. 三层如何共用核心
 
+**配置的来源**（RFC 0002）：文件扩展名给定纪律（`.linx` → `trace`；`.lin` → `owned` / `region`），模块头 `@tier(...)` 与 `effect gc` 补齐层级与边界声明；二者在精化前被合成为"核心配置"，注入同一套规则。下表即该配置对各核心特性的处理方式：
+
 | 核心特性 | `base` | `checked` | `proved` |
 |---|---|---|---|
 | 量词 `0/1/ω` | 忽略（一律 `ω`） | 检查 `1`（仿射） | 全检查；`0` 幽灵/证明 |
@@ -122,12 +124,12 @@
 
 ```mermaid
 flowchart TD
-    S[源文件 .lan] --> P[解析 + 名称解析 + 模块图]
+    S[源文件 .lin / .linx] --> P[解析 + 名称解析 + 模块图]
     P --> E[分层精化 Elaboration]
-    E --> C[LanCore]
+    E --> C[LinxCore]
     C -->|base| B[擦除 + GC 降级]
     C -->|checked| K[所有权/区域/借用检查]
-    C -->|proved| V[VC 生成 → SMT / CHC / tactic → .lanproof]
+    C -->|proved| V[VC 生成 → SMT / CHC / tactic → .linproof]
     V -->|内核复核| V2[证明通过，擦除证明/幽灵]
     V2 --> K2[复用 checked 降级]
     K --> R[后端: 字节码 / Cranelift / LLVM]
@@ -139,9 +141,9 @@ flowchart TD
 阶段说明：
 
 1. **解析**：hand-written 递归下降（诊断友好，易做错误恢复）；CST → AST。
-2. **分层精化**：`base` 跑轻量精化（无依赖项类型）；`checked` 跑带区域/量词的精化；`proved` 跑完整依赖精化 + 规格内嵌。精化结果统一为 LanCore。
+2. **分层精化**：`base` 跑轻量精化（无依赖项类型）；`checked` 跑带区域/量词的精化；`proved` 跑完整依赖精化 + 规格内嵌。精化结果统一为 LinxCore。
 3. **检查**：每层一个检查器（见 §3 表），共享核心的头部/变量/应用规则实现；`unsafe`/效果/`safe` 模块规则作为独立 pass。
-4. **验证**（仅 `proved`）：VCgen 把 `{P} e {Q}` 拆成带标签的证明义务；分派 SMT/CHC；未解者尝试 tactic 块；全部落地为 `.lanproof`（证明项序列），由独立内核复核（内核不含 SMT 求解器）。
+4. **验证**（仅 `proved`）：VCgen 把 `{P} e {Q}` 拆成带标签的证明义务；分派 SMT/CHC；未解者尝试 tactic 块；全部落地为 `.linproof`（证明项序列），由独立内核复核（内核不含 SMT 求解器）。
 5. **擦除 + 降级**：`spec`/`proof`/`ghost`/量词 `0` 全擦除；`trace` 降级到 GC 运行时调用（分配、safepoint 轮询）；`owned`/`region` 降级到显式释放/区域出口批量释放。
 6. **后端**：dev 模式字节码解释器（快启动）；release 模式 C 或 Cranelift（快编译）或 LLVM（优化）。后端选择可按模块？v1 全程序统一。
 
@@ -149,12 +151,12 @@ flowchart TD
 
 - 前端按查询系统（salsa 风格）组织：`parse(file) → resolve(mod) → typecheck(mod, iface deps) → check(mod) → lower(mod)`。
 - `base` 的 `typecheck` 只读依赖 `.lani`；`checked`/`proved` 的验证查询键含依赖契约哈希。
-- 证明缓存：`(module_hash, spec_hash, dep_contract_hashes, solver_version, kernel_version)` → `.lanproof` 哈希。未变则跳过求解与内核复核。
+- 证明缓存：`(module_hash, spec_hash, dep_contract_hashes, solver_version, kernel_version)` → `.linproof` 哈希。未变则跳过求解与内核复核。
 - 并行：模块级并行；验证任务按证明义务级并行；SMT 超时预算可配置（默认每义务数秒，超时转 tactic 或标记 `unknown` 供用户决定）。
 
 ## 5. 形式化计划（研究主线）
 
-**要研究的"现代编程语言逻辑"落在这里**：把 LanCore 的核心做成可机检的元理论。
+**要研究的"现代编程语言逻辑"落在这里**：把 LinxCore 的核心做成可机检的元理论。
 
 1. **小核心**：`λ^q + Σ + inductive + fix`（QTT 子集）的语法与类型规则；进展 + 保持（用 Lean 4 形式化，约 M4 前完成小核心版本）。
 2. **效果行**：效果行的健全性（行包含检查正确）；`gc` 效果与 `alloc` 效果的关系；`total` 与 `div` 的语义。
@@ -167,7 +169,7 @@ flowchart TD
 
 按信任程度从高到低：
 
-1. **内核**（证明项检查器）：小、独立、可审计；版本哈希进入 `.lanproof`。
+1. **内核**（证明项检查器）：小、独立、可审计；版本哈希进入 `.linproof`。
 2. **运行时**：分配器、GC、线程/同步原语（`trace` 层的内存安全依赖它）。
 3. **FFI / extern**：固有信任，封装函数需契约。
 4. **边界上的未检查契约**：不属于 TCB，但属于"条件保证"的前提，由信任账本显式列出。

@@ -1,0 +1,16 @@
+// 混合示例 · 层 1：.lin（无 GC）+ proved —— 核心算法，带证明
+module math_core @tier(proved)
+
+pub spec fn gcd_rel(a: i64, b: i64, g: i64) -> Prop {
+    g > 0 && a % g == 0 && b % g == 0 && forall |d: i64| (d > 0 && a % d == 0 && b % d == 0) => d <= g
+}
+
+pub fn gcd(a: i64, b: i64) -> i64
+    requires a > 0 && b > 0
+    ensures  gcd_rel(a, b, result)
+{
+    // 欧几里得算法（实现略）
+    ...
+} proof {
+    ...
+}

@@ -20,15 +20,16 @@
 - 宿主语言：**Rust**（推荐；理由：借用检查/区域/验证器本身是我们要研究的，用 Rust 写可以复用经验；生态有 Cranelift、LLVM、Z3 绑定、salsa、codespan/ariadne 诊断）
   - 备选：OCaml / Haskell（PL 原型更快，ADT + 模式匹配 + GC 省事）——若目标转向"3 个月内出论文级形式化"，建议前端用 OCaml，形式化用 Lean 4。
 - 交付：
+  - 文件类型与扩展名规则先落地：`.linx` = 带 GC（默认 `base`），`.lin` = 无 GC（默认 `checked`）；导入带扩展名（RFC 0002 的一个最小子集先实现，验证工具链手感）
   - 手写递归下降 parser + AST + 诊断（错误恢复）
   - `base` 子集解释器：变量/控制流/函数/struct/enum/match/接口/泛型（字典传递）/`Result` + `?`
   - 追踪 GC 解释器内建（heap 对象图 + mark-sweep）
-  - `lan run examples/base_hello.lan` 可运行
+  - `linx run examples/base_hello.linx` 可运行
 - **退出判据**：能跑 3 个 100–300 行的 `base` 程序（含一个有 GC 压力的循环分配程序）；单文件冷启动解析+类型检查 < 50ms（开发机基准）。
 
-## M2 · LanCore 落地 + `base` 层完善
+## M2 · LinxCore 落地 + `base` 层完善
 
-- 设计并实现 AST → LanCore 的精化（先 `base` 配置）；`base` 精化不涉及依赖类型
+- 设计并实现 AST → LinxCore 的精化（先 `base` 配置）；`base` 精化不涉及依赖类型
 - 模块系统：`.lani` 接口生成与读取；`base` 只读接口
 - 泛型字典传递；结构化并发（scope + chan）的最小实现
 - 编译时延基准套件（`bench/compile/`）：按模块规模、依赖数、泛型深度度量
@@ -41,6 +42,7 @@
 - `unsafe[pre:, post:]` 契约：语法、调试断言降级、信任账本基础版
 - `safe` 模块传递检查 + `.lani` 证书
 - 降级后端：先 C 后端（可读、可调试、快落地），后 Cranelift/LLVM
+- **互操作基线（与 C 后端同步）**：`extern "C"` 声明/导出 + `unsafe[pre:, post:]` 契约；`repr(C)` 类型白名单；`linx ffi-header` 生成 C 头文件；`examples/interop/crc32.lin` 可被外部 C 宿主调用；FFI 入信任账本
 - `Send`/`Sync` 与结构化并发整合
 - **退出判据**：典型悬垂/双重释放/数据竞争用例被拒且诊断可读；`checked` 示例（`ringbuf`、`find`）可编译运行；`unsafe` 断言在 debug 构建触发。
 
@@ -55,12 +57,12 @@
 
 ## M5 · 内核 + 证明产物 + 混合程序
 
-- 独立小内核（证明项检查器，无 SMT）；`.lanproof` 格式与复核工具
-- `proof { ... }` 块 / `lemma` / `admit`；`lan audit --trust`
+- 独立小内核（证明项检查器，无 SMT）；`.linproof` 格式与复核工具
+- `proof { ... }` 块 / `lemma` / `admit`；`linx audit --trust`
 - 混合程序：`base`/`checked`/`proved` 同工程构建；跨层效果规则落地；信任账本输出
-- 验证缓存与并行（`lan prove --async`）
-- 形式化：Lean 4 中完成 LanCore 小核心的进展/保持（研究产出，可与实现并行）
-- **退出判据**：`lan audit` 能精确列出混合示例的假定契约；内核可独立复核全部 `.lanproof`。
+- 验证缓存与并行（`linx prove --async`）
+- 形式化：Lean 4 中完成 LinxCore 小核心的进展/保持（研究产出，可与实现并行）
+- **退出判据**：`linx audit` 能精确列出混合示例的假定契约；内核可独立复核全部 `.linproof`。
 
 ## 横向实验（贯穿各阶段）
 
@@ -71,6 +73,7 @@
 | 运行时开销 | `base` vs `owned`（同算法）；GC 策略切换（mark-sweep vs 分代/阈值） | 基准套件 |
 | 证明自动化率 | 首次 SMT 通过比例、平均耗时、需 tactic 的比例 | `insert_sort`、二分查找、链表不变式等 |
 | 诊断质量 | 借用/验证失败的定位准确率（人工评分） | — |
+| 互操作成本 | FFI 边界代码行数、跨边界调用开销、`ffi-header` 生成正确率 | 等价 C 库手写绑定 |
 
 ## 风险与缓解
 
@@ -86,8 +89,9 @@
 
 ## 立项后第一周建议
 
-1. 写 EBNF（`docs` 或 `grammar/lan.ebnf`）并生成 parser 骨架
-2. 搭 `compiler/` Rust workspace：`lan-syntax`、`lan-core`、`lan-check`、`lan-runtime`、`lan-cli`
-3. 先做 `lan run examples/base_hello.lan`
+1. 写 EBNF（`docs` 或 `grammar/linx.ebnf`）并生成 parser 骨架
+2. 搭 `compiler/` Rust workspace：`linx-syntax`、`linx-core`、`linx-check`、`linx-runtime`、`linx-cli`
+3. 先做 `linx run examples/base_hello.linx`
 4. 建 `bench/compile/` 数据集与脚本
-5. 开一篇研究笔记：LanCore 的量词/效果/区域三合一是否有一致性障碍（对应开放问题 Q1）
+5. 选一个外部 C 库（如 zlib/crc32）写 `extern "C"` 绑定草稿，演练边界契约与所有权约定
+6. 开一篇研究笔记：LinxCore 的量词/效果/区域三合一是否有一致性障碍（对应开放问题 Q1）

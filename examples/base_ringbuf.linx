@@ -1,5 +1,5 @@
-// Go 态并发：结构化并发 + chan 所有权转移 + 追踪 GC
-module ringbuf_worker @tier(base)
+// Go 态并发：.linx + base；结构化并发 + chan 所有权转移 + 追踪 GC
+module ringbuf_worker
 
 fn producer(n: int, ch: Chan<int>) {
     for i in 0..n {

@@ -1,6 +1,6 @@
-// Go 态：trace + base
+// Go 态：.linx 扩展名 = 带 GC；未写 @tier 时默认 base。
 // 目标：无任何生命周期/所有权标注，读起来像 Go。
-module hello @tier(base)
+module hello
 
 fn divide(a: i64, b: i64) -> Result<i64, string> {
     if b == 0 {

@@ -6,6 +6,8 @@
 > ③ 标准库提供 `std.cli` 与 `std.tui`，让用本语言写的程序本身能是 CLI / TUI 应用。
 >
 > 原则：**一份调试内核，四种入口**——`linx debug`（CLI）、`linx debug --ui=tui`（TUI）、`linx dap`（编辑器，DAP over stdio）、脚本/CI（`--script` / `--trace-events`）。命令语言在 CLI 与 TUI 里完全一致，不存在"TUI 里能做的事 CLI 做不了"。
+>
+> **实现状态（M1）**：CLI 调试器已落地（`compiler/crates/linx-cli/src/debug.rs` + `linx-eval` 的调试内核 `debug.rs` / `interp.rs`）。已实现：语句与尾表达式行号、调用帧与环境快照、行/函数/条件/命中次数断点、`continue/next/step/finish/until`、`print`（含 `{expr:?}` 与无副作用检查）、`locals`/`args`、`backtrace`、`frame/up/down`、`watch/unwatch`、`list`、`gc-stats`、`delete/list-breaks`、`help/quit`、`--script`、`--break`、`--break-fn`、`--stop-on-entry`、`--trace-events`、`--keep-going`、`--allow-call`。TUI、DAP、`break-contract`、`memory`、`tasks` 与 `.lin` 跨档步进留待后续里程碑。实现细节见 §2.4。
 
 ## 1. 调试信息与运行时约定
 
@@ -76,6 +78,17 @@ linx debug --script debug.cmds examples/hello.linx
 - `--script <file>` 按行执行命令；`#` 开头为注释；脚本执行失败（未知命令/断点无效/求值失败）立即以退出码 2 结束，`--keep-going` 可忽略继续。
 - `--trace-events`：向 stdout 输出 NDJSON 事件流（`session-started`、`stopped`、`breakpoint-hit`、`step-finished`、`output`、`exited`），供 CI 断言与编辑器适配。
 - 调试命令可复现：`--sched=deterministic` + 固定 GC 策略 → 同一程序同一断点序列得到同一停点。
+
+### 2.4 当前实现约定（M1）
+
+- **脚本的启动前阶段**：`--script` 启动时先执行脚本里的"设置类"命令（`break`/`break-fn`/`delete`/`list-breaks`/`help`），遇到第一个继续类命令（`continue`/`next`/`step`/`finish`/`until`）才开始运行；若先遇到需要调用帧的命令（`print`/`locals` 等），则自动停在入口（`main` 第一条语句）再执行该命令。脚本读到 EOF 且尚未退出时等价于 `continue`（跑完剩余程序）；交互式 stdin EOF 等价于 `quit`。
+- **断点语义**：行断点按"规范化路径相等 / 路径后缀 / 文件名"匹配；语句行与块尾表达式行都可命中。`--hit N` 在条件为真的第 N 次命中时停下（`hits` 在条件通过时递增）。条件表达式求值出错按"未命中"处理并向 stderr 记一条 `breakpoint <id> condition error`。
+- **单步语义**：`next` 在调用栈深度 ≤ 当前深度时停下（跳过函数调用）；`step` 在任意语句停下（进入被调函数首条语句）；`finish` 在深度 < 当前深度时停下；`until file:line` 在深度 ≤ 当前深度且命中该行时停下。
+- **`print` 副作用检查**：默认只允许字面量、路径、字段/索引、纯算术/逻辑、纯内建函数（`min/max/abs/len/...`）与非修改型方法；调用用户函数或已知修改型方法（`push/pop/send/recv/...`）需 `--allow-call`。`print {expr:?}` 以 debug 形式输出（字符串带引号）。
+- **`locals` / `args`**：按名字排序、内层遮蔽外层；格式 `name: type = value`（可变绑定追加 `(var)`）；`args` 只列参数（含 `self`）。
+- **`bt` 格式**：`#0` 为最内层，`> #n` 标记 `frame/up/down` 选中的帧；帧带档位标注（当前原型为 `.linx · base`）。
+- **`--trace-events` 事件**：stdout 只输出 NDJSON（人类可读文本与命令回显被抑制，错误走 stderr）：`session-started`（`program`,`gc`）、`output`（`stream`,`text`）、`stopped`（`reason:"entry"`）、`breakpoint-hit`（`id`,`hits`,`fn`,`file`,`line`）、`step-finished`、`eval`（`expr`,`value`，对应 `print`）、`exited`（`code`）。
+- **退出码**：正常结束或 `quit` 为 0；目标运行错误为 1；脚本错误（未知命令/断点无效/求值失败，未加 `--keep-going`）或用法错误为 2。`--ui=tui` 当前明确报错并返回 2（M2 实现）。
 
 ### 2.3 DAP（编辑器）
 
@@ -173,7 +186,7 @@ linx debug --script debug.cmds examples/hello.linx
 
 | 阶段 | 调试（CLI / TUI） | 标准库 CLI/TUI |
 |---|---|---|
-| **M1** | dev 行表 + `linx debug` CLI 最小：`break`/`break-fn`、`continue`、`next`、`step`、`print`、`locals`、`bt`、`list`、`quit`；`--script`、`--break`、`--trace-events`；会话快照测试 | — |
+| **M1** | ✅ dev 行表 + `linx debug` CLI 最小：`break`/`break-fn`、`continue`、`next`、`step`、`print`、`locals`、`bt`、`list`、`quit`（另含 `finish/until/frame/watch/args/gc-stats/delete`）；`--script`、`--break`、`--trace-events`；7 个会话快照测试 | — |
 | **M2** | `linx debug --ui=tui`（五窗格、键位表、共用命令）；TUI 伪终端金屏测试；`linx repl`（CLI）；`linx dap` 最小（launch/断点/栈/变量/continue/step） | `std.cli` 最小（`Args`、`--help`、`exit`）；`linx new --template=cli` |
 | **M3** | `break-contract`、`memory`、跨 `.linx`→`.lin` 步入、`--sched=deterministic` 任务视图；DAP 补全条件断点/监视/求值 | `std.tui` 最小（`Terminal`、`Event`、`Buffer`、`Block`、`Paragraph`、`List`、`Input`、`Gauge`）；`linx new --template=tui` |
 | **M4+** | proved 层：`print` 显示规格值与证明状态（只读）；证明失败时可停在失败 VC 对应行（与 `linx prove` 定位一致） | 表格/滚动区域/粘贴/鼠标；REPL TUI 完整版 |

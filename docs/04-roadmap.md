@@ -21,13 +21,15 @@
 - 宿主语言：**Rust**（推荐；借用检查/区域/验证器是研究对象，用 Rust 写可复用经验；生态有 Cranelift/LLVM/Z3 绑定、salsa、codespan/ariadne；rust-analyzer 的架构可直接借鉴）
   - 备选：OCaml/Haskell（PL 原型更快）——若 3 个月内要出论文级形式化，前端用 OCaml、形式化用 Lean 4
 - 已完成（原第一周任务）：EBNF（`grammar/linxira.ebnf`）、`compiler/` workspace 骨架（`linx-syntax`、`linx-cli`）、规则检查（`linx check`）、示例按新语法统一并通过 parser 测试
-- 交付：
-  - 手写递归下降 parser（已在 `linx-syntax` 中实现）→ 下一步接 CST/错误恢复 + 类型检查
-  - `base` 子集解释器：变量/控制流/函数/struct/enum/match/接口/泛型（字典传递）/`Result` + `?`/`scope`+`Chan`
-  - 追踪 GC 解释器内建（heap 对象图 + mark-sweep，非移动）
-  - **`linx debug` CLI 最小版**：dev 行表 + 断点（行/函数）、`continue/next/step/finish`、`print/locals/bt/list`、`--script`、`--break`、`--trace-events`（见 [10-cli-tui.md](10-cli-tui.md) §2）
+- 已完成（M1 进行中）：
+  - `base` 子集解释器（`linx-eval`：变量/控制流/函数/struct/enum/match/闭包/泛型/`Result`+`?`/`scope`+`Chan`）
+  - 托管堆 + 可插拔 GC（缺省非移动 mark-sweep，`--gc=off` 对照，`--gc-stats`）
+  - 最小静态类型检查（`linx-types`，诊断带行号）
+  - **`linx debug` CLI 最小闭环**：AST 语句/尾表达式行号、调用帧与环境快照、行/函数/条件/命中次数断点、`continue/next/step/finish/until`、`print/locals/args/bt/frame/up/down/list/watch/gc-stats`、`--script`（启动前设置命令 + 暂停后命令）、`--break`、`--break-fn`、`--stop-on-entry`、`--trace-events`（NDJSON）、`--keep-going`、`--allow-call`；7 个 CLI 集成测试
+- 交付（待做）：
   - **`linx lsp` 最小版**：stdio JSON-RPC；诊断（与 CLI 共用快照）、跳转定义、hover（显示生效层级及其来源）
   - 最小 VS Code 扩展（语法高亮 + 启动 LSP）
+  - 类型检查跨模块签名解析；`linx repl` 与 TUI 调试器留待 M2
 - **退出判据**：`linx run examples/hello.linx` 可运行；规则错误码的黄金测试全绿；`linx debug --script` 在 `examples/hello.linx` 命中指定断点并断言变量值；LSP 能对打开的文件发布诊断并响应 hover/goto；单文件冷启动解析+检查 < 50ms。
 
 ## M2 · LinxCore 落地 + `base` 完善 + LSP 基础 + B 子集冻结
@@ -112,8 +114,8 @@
 
 1. ~~写 EBNF + 规则错误码表~~ → 已完成：`grammar/linxira.ebnf`、`docs/09-syntax.md`、README 错误码表
 2. ~~搭 `compiler/` Rust workspace 骨架~~ → 已完成 `linx-syntax`、`linx-cli`；`linx-db`、`linx-engine`、`linx-core`、`linx-runtime`、`linx-lsp` 随 M1/M2 加入
-3. ~~规则检查~~（扩展名/模块名/`@tier`/import 方向）→ 已完成 `linx check`；待做 `linx run examples/hello.linx`
-4. 下一步：`base` 子集解释器（含非移动 mark-sweep GC）+ `linx debug` CLI 最小闭环
+3. ~~规则检查~~（扩展名/模块名/`@tier`/import 方向）→ 已完成 `linx check`；~~`linx run examples/hello.linx`~~ → 已完成（`linx-eval`：解释器 + 托管堆 + mark-sweep GC）
+4. ~~`base` 子集解释器（含非移动 mark-sweep GC）+ `linx debug` CLI 最小闭环~~ → 已完成（含最小类型检查与带行号诊断；7 个调试器集成测试）
 5. 起 `linx lsp` 最小版（诊断 + hover 生效层级 + 跳转），VS Code 最小扩展
 6. 建 `bench/compile/` 数据集与脚本；建诊断快照测试骨架（CLI 与 LSP 共用）
 7. 选一个外部 C 库（如 zlib/crc32）补全 `examples/interop/crc32.lin` 的绑定实现，演练所有权四选一

@@ -19,8 +19,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use linx_syntax::ast::*;
-use linx_syntax::parse;
+use linx_syntax::{parse, parse_expr};
 
+use crate::debug::*;
 use crate::env::Env;
 use crate::heap::{empty_chan, GcPolicy, Heap, MarkSweep, NoGc, Obj, ObjId, Roots};
 use crate::value::*;
@@ -30,6 +31,8 @@ pub enum Signal {
     Return(Value),
     Break,
     Continue,
+    /// 调试会话中用户执行 `quit`：中止目标程序（不算错误）。
+    DebugQuit,
 }
 
 type EvalResult<T> = Result<T, Signal>;
@@ -85,6 +88,22 @@ pub struct Interp {
     temps: Vec<Value>,
     collections: u64,
     collected_total: u64,
+    // ---- 调试器状态 ----
+    /// 调用帧栈（仅调试模式下保留完整帧；非调试模式下不压栈以省开销）。
+    call_stack: Vec<CallFrame>,
+    /// 暂停回调：前端在回调里执行命令并返回继续方式。
+    debug: Option<Box<dyn FnMut(&mut Interp, &Pause) -> Resume>>,
+    breakpoints: Vec<Breakpoint>,
+    next_bp_id: u32,
+    step: StepMode,
+    stop_on_entry: bool,
+    entry_pending: bool,
+    pending_fn_bp: Option<(u32, usize)>,
+    /// 模块名 -> 规范文件路径（供调用帧显示来源文件）。
+    module_files: HashMap<String, String>,
+    /// 规范文件路径 -> 源码行（供 `list` 与暂停时显示源码行）。
+    sources: HashMap<String, Vec<String>>,
+    debug_quit: bool,
 }
 
 impl Default for Interp {
@@ -120,6 +139,17 @@ impl Interp {
             temps: Vec::new(),
             collections: 0,
             collected_total: 0,
+            call_stack: Vec::new(),
+            debug: None,
+            breakpoints: Vec::new(),
+            next_bp_id: 1,
+            step: StepMode::None,
+            stop_on_entry: false,
+            entry_pending: false,
+            pending_fn_bp: None,
+            module_files: HashMap::new(),
+            sources: HashMap::new(),
+            debug_quit: false,
         })
     }
 
@@ -268,6 +298,10 @@ impl Interp {
             .map_err(|d| format!("{}:{}:{}: {}", path.display(), d.line, d.col, d.message))?;
         let name = module.name.clone();
         self.module_paths.insert(path.to_path_buf(), name.clone());
+        let canon_str = normalize_canon(path);
+        self.module_files.insert(name.clone(), canon_str.clone());
+        self.sources
+            .insert(canon_str, src.lines().map(|l| l.to_string()).collect());
         self.register_module(&module);
 
         let imports = module.imports.clone();
@@ -335,6 +369,26 @@ impl Interp {
         }
     }
 
+    /// 调试模式运行前的加载入口：解析目标文件及其 import，不执行。
+    pub fn load_main(&mut self, path: &Path) -> Result<String, String> {
+        let canon =
+            fs::canonicalize(path).map_err(|e| format!("无法读取 {}: {e}", path.display()))?;
+        self.load_file(&canon)
+    }
+
+    /// 运行已加载模块的 `main`（供调试器分步驱动）。
+    pub fn run_module_main(&mut self, module: &str) -> Result<(), String> {
+        self.run_main(module)
+    }
+
+    /// 取出并清空当前缓冲的程序输出（调试器在暂停/结束时刷新）。
+    pub fn take_output(&mut self) -> (String, String) {
+        (
+            std::mem::take(&mut self.stdout),
+            std::mem::take(&mut self.stderr),
+        )
+    }
+
     fn run_main(&mut self, module: &str) -> Result<(), String> {
         let f = self
             .fns
@@ -345,6 +399,7 @@ impl Interp {
             Ok(_) => Ok(()),
             Err(Signal::Error(e)) => Err(e),
             Err(Signal::Return(_)) => Ok(()),
+            Err(Signal::DebugQuit) => Ok(()),
             Err(Signal::Break) | Err(Signal::Continue) => {
                 Err("`break`/`continue` 出现在函数外".to_string())
             }
@@ -390,7 +445,12 @@ impl Interp {
                 args.len()
             ));
         }
-        self.eval_fn_body(f, &env)
+        let pushed = self.push_frame(&f.name, module, &f.params, &env, f.line);
+        let r = self.eval_fn_body(f, &env);
+        if pushed {
+            self.call_stack.pop();
+        }
+        r
     }
 
     fn call_method_fn(
@@ -422,7 +482,12 @@ impl Interp {
         if idx < args.len() {
             return err(format!("方法 `{}` 实参过多", f.name));
         }
-        self.eval_fn_body(f, &env)
+        let pushed = self.push_frame(&f.name, module, &f.params, &env, f.line);
+        let r = self.eval_fn_body(f, &env);
+        if pushed {
+            self.call_stack.pop();
+        }
+        r
     }
 
     fn eval_fn_body(&mut self, f: &FnItem, env: &Env) -> EvalResult<Value> {
@@ -442,10 +507,14 @@ impl Interp {
     }
 
     fn eval_block_inner(&mut self, block: &Block, env: &Env) -> EvalResult<Value> {
-        for stmt in &block.stmts {
-            self.eval_stmt(stmt, env)?;
+        for s in &block.stmts {
+            self.before_stmt(s.line, env)?;
+            self.eval_stmt(&s.stmt, env)?;
         }
         if let Some(tail) = &block.tail {
+            if let Some(line) = block.tail_line {
+                self.before_stmt(line, env)?;
+            }
             self.eval_expr(tail, env)
         } else {
             Ok(Value::Unit)
@@ -1129,11 +1198,16 @@ impl Interp {
             env.define(name, v.clone(), true);
         }
         self.env_stack.push(env.clone());
+        let pnames: Vec<String> = params.iter().map(|(n, _)| n.clone()).collect();
+        let pushed = self.push_frame_raw("<closure>", &env.module, pnames, &env, 0);
         let r = match self.eval_expr(&body, &env) {
             Ok(v) => Ok(v),
             Err(Signal::Return(v)) => Ok(v),
             Err(other) => Err(other),
         };
+        if pushed {
+            self.call_stack.pop();
+        }
         self.env_stack.pop();
         r
     }
@@ -1641,6 +1715,643 @@ impl Interp {
         }
         Ok(Value::Str(out))
     }
+}
+
+// ------------------------------- 调试器 -------------------------------
+
+impl Interp {
+    /// 安装暂停回调；安装后解释器进入调试模式（维护调用帧、检查断点与单步）。
+    pub fn set_debug_hook(&mut self, hook: Box<dyn FnMut(&mut Interp, &Pause) -> Resume>) {
+        self.debug = Some(hook);
+    }
+
+    pub fn is_debugging(&self) -> bool {
+        self.debug.is_some()
+    }
+
+    /// 是否在入口处停下（`--stop-on-entry`，或缺省停在 `main` 首条语句）。
+    pub fn set_stop_on_entry(&mut self, on: bool) {
+        self.stop_on_entry = on;
+        self.entry_pending = on;
+    }
+
+    /// 用户是否用 `quit` 中止了目标程序。
+    pub fn was_debug_quit(&self) -> bool {
+        self.debug_quit
+    }
+
+    pub fn add_breakpoint(
+        &mut self,
+        kind: BreakKind,
+        condition: Option<String>,
+        hit_target: Option<u64>,
+    ) -> u32 {
+        let id = self.next_bp_id;
+        self.next_bp_id += 1;
+        self.breakpoints.push(Breakpoint {
+            id,
+            kind,
+            condition,
+            hit_target,
+            hits: 0,
+            enabled: true,
+        });
+        id
+    }
+
+    /// 添加源码行断点（`file` 为相对/绝对路径均可），返回断点编号。
+    pub fn add_line_breakpoint(
+        &mut self,
+        file: &str,
+        line: u32,
+        condition: Option<String>,
+        hit_target: Option<u64>,
+    ) -> u32 {
+        let canon = fs::canonicalize(file).ok().map(|p| normalize_canon(&p));
+        self.add_breakpoint(
+            BreakKind::Line {
+                file: file.replace('\\', "/"),
+                line,
+                canon,
+            },
+            condition,
+            hit_target,
+        )
+    }
+
+    pub fn add_fn_breakpoint(&mut self, name: &str) -> u32 {
+        self.add_breakpoint(
+            BreakKind::Fn {
+                name: name.to_string(),
+            },
+            None,
+            None,
+        )
+    }
+
+    pub fn delete_breakpoint(&mut self, id: u32) -> bool {
+        let before = self.breakpoints.len();
+        self.breakpoints.retain(|b| b.id != id);
+        self.breakpoints.len() != before
+    }
+
+    pub fn clear_breakpoints(&mut self) {
+        self.breakpoints.clear();
+    }
+
+    pub fn breakpoints(&self) -> &[Breakpoint] {
+        &self.breakpoints
+    }
+
+    // ---- 调用帧与求值 ----
+
+    pub fn frame_count(&self) -> usize {
+        self.call_stack.len()
+    }
+
+    /// 调用栈摘要：`#0` 为最内层（当前帧）。
+    pub fn frames(&self) -> Vec<FrameInfo> {
+        let n = self.call_stack.len();
+        self.call_stack
+            .iter()
+            .enumerate()
+            .rev()
+            .map(|(i, fr)| FrameInfo {
+                index: n - 1 - i,
+                fn_name: fr.fn_name.clone(),
+                module: fr.module.clone(),
+                file: fr.display.clone(),
+                line: fr.line,
+                tier: fr.tier.clone(),
+            })
+            .collect()
+    }
+
+    fn frame_by_index(&self, idx: usize) -> Option<&CallFrame> {
+        let n = self.call_stack.len();
+        if idx >= n {
+            None
+        } else {
+            Some(&self.call_stack[n - 1 - idx])
+        }
+    }
+
+    /// 某一帧的变量绑定（按名字排序，内层遮蔽外层）。
+    pub fn frame_bindings(&self, idx: usize) -> Vec<BindingInfo> {
+        let fr = match self.frame_by_index(idx) {
+            Some(f) => f,
+            None => return Vec::new(),
+        };
+        fr.env
+            .visible_bindings()
+            .into_iter()
+            .map(|(name, v, mutable)| {
+                let value = debug_value(&self.heap, &v);
+                let type_name = v.type_name().to_string();
+                let is_param = fr.param_names.iter().any(|p| p == &name);
+                BindingInfo {
+                    name,
+                    type_name,
+                    value,
+                    mutable,
+                    is_param,
+                }
+            })
+            .collect()
+    }
+
+    /// 某一帧源码窗口：`center` 行前后各 `radius` 行（1 起算）。
+    pub fn frame_source_window(&self, idx: usize, center: u32, radius: u32) -> Vec<(u32, String)> {
+        let fr = match self.frame_by_index(idx) {
+            Some(f) => f,
+            None => return Vec::new(),
+        };
+        let lines = match self.sources.get(&fr.file) {
+            Some(l) => l,
+            None => return Vec::new(),
+        };
+        if lines.is_empty() {
+            return Vec::new();
+        }
+        let center = if center == 0 { 1 } else { center };
+        let start = center.saturating_sub(radius).max(1);
+        let end = center.saturating_add(radius).min(lines.len() as u32);
+        (start..=end)
+            .map(|ln| (ln, lines[ln as usize - 1].clone()))
+            .collect()
+    }
+
+    /// 在指定帧的作用域里求值表达式（`print` / 条件断点 / 监视共用）。
+    ///
+    /// 默认只允许无副作用表达式；`allow_call = true` 时允许调用用户函数（等价于 `--allow-call`）。
+    /// 返回 `display` 形式的字符串（字符串不加引号）。
+    pub fn eval_in_frame(
+        &mut self,
+        idx: usize,
+        src: &str,
+        allow_call: bool,
+    ) -> Result<String, String> {
+        self.eval_in_frame_fmt(idx, src, allow_call, false)
+    }
+
+    /// 同 [`Self::eval_in_frame`]，但以 `debug` 形式格式化（字符串带引号，供 `{expr:?}`）。
+    pub fn eval_in_frame_debug(
+        &mut self,
+        idx: usize,
+        src: &str,
+        allow_call: bool,
+    ) -> Result<String, String> {
+        self.eval_in_frame_fmt(idx, src, allow_call, true)
+    }
+
+    fn eval_in_frame_fmt(
+        &mut self,
+        idx: usize,
+        src: &str,
+        allow_call: bool,
+        debug: bool,
+    ) -> Result<String, String> {
+        let env = match self.frame_by_index(idx) {
+            Some(f) => f.env.clone(),
+            None => return Err(format!("没有帧 #{idx}")),
+        };
+        let expr = parse_expr(src).map_err(|d| format!("无法解析表达式: {d}"))?;
+        if !allow_call {
+            check_pure(&expr)?;
+        }
+        let base = self.temps.len();
+        let r = self.eval_expr(&expr, &env);
+        self.temps.truncate(base);
+        match r {
+            Ok(v) => Ok(if debug {
+                debug_value(&self.heap, &v)
+            } else {
+                display_value(&self.heap, &v)
+            }),
+            Err(Signal::Error(e)) => Err(e),
+            Err(_) => Err("求值被中断".to_string()),
+        }
+    }
+
+    // ---- 执行期钩子 ----
+
+    fn before_stmt(&mut self, line: u32, env: &Env) -> EvalResult<()> {
+        if let Some(fr) = self.call_stack.last_mut() {
+            fr.line = line;
+            fr.env = env.clone();
+        }
+        if self.debug.is_none() {
+            return Ok(());
+        }
+        // 函数入口断点（只在对应帧的第一条语句触发）
+        if let Some((id, d)) = self.pending_fn_bp {
+            if d > self.call_stack.len() {
+                self.pending_fn_bp = None;
+            } else if d == self.call_stack.len() {
+                self.pending_fn_bp = None;
+                self.entry_pending = false;
+                let hits = match self
+                    .breakpoints
+                    .iter_mut()
+                    .find(|b| b.id == id && b.enabled)
+                {
+                    Some(bp) => {
+                        bp.hits += 1;
+                        bp.hits
+                    }
+                    None => 0,
+                };
+                self.step = StepMode::None;
+                return self.pause(PauseKind::Breakpoint { id, hits }, line, env);
+            }
+        }
+        if self.entry_pending {
+            self.entry_pending = false;
+            self.step = StepMode::None;
+            return self.pause(PauseKind::Entry, line, env);
+        }
+        // 行断点
+        if let Some((id, hits)) = self.hit_line_breakpoint(line, env) {
+            self.step = StepMode::None;
+            return self.pause(PauseKind::Breakpoint { id, hits }, line, env);
+        }
+        // 单步
+        let should_pause = match &self.step {
+            StepMode::None => false,
+            StepMode::StepIn => true,
+            StepMode::Next { depth } => self.call_stack.len() <= *depth,
+            StepMode::Finish { depth } => self.call_stack.len() < *depth,
+            StepMode::Until {
+                file,
+                line: l,
+                depth,
+            } => self.call_stack.len() <= *depth && line == *l && self.cur_frame_file_matches(file),
+        };
+        if should_pause {
+            self.step = StepMode::None;
+            return self.pause(PauseKind::Step, line, env);
+        }
+        Ok(())
+    }
+
+    fn hit_line_breakpoint(&mut self, line: u32, env: &Env) -> Option<(u32, u64)> {
+        let frame_file = self.call_stack.last()?.file.clone();
+        let cands: Vec<(u32, Option<String>, Option<u64>)> = self
+            .breakpoints
+            .iter()
+            .filter(|b| b.enabled)
+            .filter_map(|b| match &b.kind {
+                BreakKind::Line {
+                    file,
+                    line: l,
+                    canon,
+                } if *l == line && file_matches(&frame_file, file, canon) => {
+                    Some((b.id, b.condition.clone(), b.hit_target))
+                }
+                _ => None,
+            })
+            .collect();
+        for (id, cond, hit_target) in cands {
+            let cond_ok = match &cond {
+                None => true,
+                Some(c) => match self.eval_condition(c, env) {
+                    Ok(b) => b,
+                    Err(e) => {
+                        self.stderr
+                            .push_str(&format!("breakpoint {id} condition error: {e}\n"));
+                        false
+                    }
+                },
+            };
+            if !cond_ok {
+                continue;
+            }
+            if let Some(bp) = self.breakpoints.iter_mut().find(|b| b.id == id) {
+                bp.hits += 1;
+                let hits = bp.hits;
+                let stop = match hit_target {
+                    Some(n) => hits == n,
+                    None => true,
+                };
+                if stop {
+                    return Some((id, hits));
+                }
+            }
+        }
+        None
+    }
+
+    fn eval_condition(&mut self, src: &str, env: &Env) -> Result<bool, String> {
+        let expr = parse_expr(src).map_err(|d| format!("{d}"))?;
+        let base = self.temps.len();
+        let r = self.eval_expr(&expr, env);
+        self.temps.truncate(base);
+        match r {
+            Ok(v) => as_bool(&v).map_err(|e| e.to_string()),
+            Err(Signal::Error(e)) => Err(e),
+            Err(_) => Err("条件求值被中断".to_string()),
+        }
+    }
+
+    fn cur_frame_file_matches(&self, file: &str) -> bool {
+        match self.call_stack.last() {
+            Some(fr) => file_matches(&fr.file, file, &None),
+            None => false,
+        }
+    }
+
+    fn pause(&mut self, kind: PauseKind, line: u32, env: &Env) -> EvalResult<()> {
+        let _ = env;
+        let (fn_name, module, display, depth, source) = {
+            let fr = match self.call_stack.last() {
+                Some(f) => f,
+                None => return Ok(()),
+            };
+            let source = if line >= 1 {
+                self.sources
+                    .get(&fr.file)
+                    .and_then(|ls| ls.get(line as usize - 1))
+                    .cloned()
+            } else {
+                None
+            };
+            (
+                fr.fn_name.clone(),
+                fr.module.clone(),
+                fr.display.clone(),
+                self.call_stack.len(),
+                source,
+            )
+        };
+        let pause = Pause {
+            kind,
+            fn_name,
+            module,
+            file: display,
+            line,
+            depth,
+            source,
+        };
+        let mut hook = match self.debug.take() {
+            Some(h) => h,
+            None => return Ok(()),
+        };
+        let resume = hook(self, &pause);
+        self.debug = Some(hook);
+        match resume {
+            Resume::Continue => self.step = StepMode::None,
+            Resume::StepIn => self.step = StepMode::StepIn,
+            Resume::Next => {
+                self.step = StepMode::Next {
+                    depth: self.call_stack.len(),
+                }
+            }
+            Resume::Finish => {
+                self.step = StepMode::Finish {
+                    depth: self.call_stack.len(),
+                }
+            }
+            Resume::Until { file, line } => {
+                self.step = StepMode::Until {
+                    file,
+                    line,
+                    depth: self.call_stack.len(),
+                }
+            }
+            Resume::Quit => {
+                self.debug_quit = true;
+                return Err(Signal::DebugQuit);
+            }
+        }
+        Ok(())
+    }
+
+    fn push_frame(
+        &mut self,
+        name: &str,
+        module: &str,
+        params: &[Param],
+        env: &Env,
+        line: u32,
+    ) -> bool {
+        let pnames: Vec<String> = params
+            .iter()
+            .map(|p| match &p.kind {
+                ParamKind::Receiver(_) => "self".to_string(),
+                ParamKind::Normal { name, .. } => name.clone(),
+            })
+            .collect();
+        self.push_frame_raw(name, module, pnames, env, line)
+    }
+
+    fn push_frame_raw(
+        &mut self,
+        name: &str,
+        module: &str,
+        param_names: Vec<String>,
+        env: &Env,
+        line: u32,
+    ) -> bool {
+        if self.debug.is_none() {
+            return false;
+        }
+        let file = self.module_files.get(module).cloned().unwrap_or_default();
+        let display = short_path(&file);
+        let tier = tier_label(&file);
+        let depth_after = self.call_stack.len() + 1;
+        if let Some(id) = self
+            .breakpoints
+            .iter()
+            .find(|b| b.enabled && matches!(&b.kind, BreakKind::Fn { name: n } if n == name))
+            .map(|b| b.id)
+        {
+            self.pending_fn_bp = Some((id, depth_after));
+        }
+        self.call_stack.push(CallFrame {
+            fn_name: name.to_string(),
+            module: module.to_string(),
+            file,
+            display,
+            line,
+            env: env.clone(),
+            param_names,
+            tier,
+        });
+        true
+    }
+}
+
+fn file_matches(frame_file: &str, bp_file: &str, canon: &Option<String>) -> bool {
+    if let Some(c) = canon {
+        if c == frame_file {
+            return true;
+        }
+    }
+    let fwd = bp_file.replace('\\', "/");
+    if frame_file == fwd || frame_file.ends_with(&format!("/{fwd}")) {
+        return true;
+    }
+    match (
+        Path::new(frame_file).file_name().and_then(|s| s.to_str()),
+        Path::new(&fwd).file_name().and_then(|s| s.to_str()),
+    ) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    }
+}
+
+fn normalize_canon(path: &Path) -> String {
+    let s = path.to_string_lossy();
+    let s = s.strip_prefix(r"\\?\").unwrap_or(&s);
+    s.replace('\\', "/")
+}
+
+fn short_path(canon: &str) -> String {
+    if canon.is_empty() {
+        return String::new();
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        let cwd = normalize_canon(&cwd);
+        let prefix = format!("{cwd}/");
+        if let Some(rest) = canon.strip_prefix(&prefix) {
+            return rest.to_string();
+        }
+    }
+    canon.to_string()
+}
+
+fn tier_label(file: &str) -> String {
+    if file.ends_with(".linx") {
+        ".linx · base".to_string()
+    } else if file.ends_with(".lin") {
+        ".lin · checked".to_string()
+    } else {
+        "unknown".to_string()
+    }
+}
+
+/// 调试 `print` 的副作用检查：默认只允许字面量、局部变量、字段/索引、
+/// 纯内建函数/方法；调用用户函数或已知会修改状态的方法需要 `--allow-call`。
+fn check_pure(expr: &Expr) -> Result<(), String> {
+    match expr {
+        Expr::Call { callee, args } => {
+            if let Expr::Path(name) = callee.as_ref() {
+                const PURE_FUNCS: &[&str] = &[
+                    "min", "max", "abs", "Some", "Ok", "Err", "len", "str", "int", "float", "bool",
+                ];
+                if !PURE_FUNCS.contains(&name.as_str()) {
+                    return Err(format!(
+                        "调用 `{name}` 可能有副作用；如需在 print 中调用请加 --allow-call"
+                    ));
+                }
+            } else {
+                check_pure(callee)?;
+            }
+            for a in args {
+                check_pure(a)?;
+            }
+            Ok(())
+        }
+        Expr::MethodCall { recv, name, args } => {
+            const IMPURE_METHODS: &[&str] = &[
+                "push", "pop", "insert", "remove", "clear", "send", "recv", "close", "push_str",
+                "extend", "set", "sort", "write", "append", "truncate",
+            ];
+            if IMPURE_METHODS.contains(&name.as_str()) {
+                return Err(format!(
+                    "方法 `{name}` 可能有副作用；如需在 print 中调用请加 --allow-call"
+                ));
+            }
+            check_pure(recv)?;
+            for a in args {
+                check_pure(a)?;
+            }
+            Ok(())
+        }
+        Expr::Spawn(_) | Expr::Unsafe { .. } | Expr::Scope(_) => {
+            Err("该表达式可能有副作用；如需在 print 中求值请加 --allow-call".to_string())
+        }
+        Expr::Unary { expr, .. } | Expr::Cast { expr, .. } | Expr::Try(expr) => check_pure(expr),
+        Expr::Binary { lhs, rhs, .. } => {
+            check_pure(lhs)?;
+            check_pure(rhs)
+        }
+        Expr::Field { recv, .. } | Expr::TupleIndex { recv, .. } => check_pure(recv),
+        Expr::Index { recv, index } => {
+            check_pure(recv)?;
+            check_pure(index)
+        }
+        Expr::If { cond, then, else_ } => {
+            check_pure(cond)?;
+            check_pure_block(then)?;
+            if let Some(e) = else_ {
+                check_pure(e)?;
+            }
+            Ok(())
+        }
+        Expr::IfLet {
+            value, then, else_, ..
+        } => {
+            check_pure(value)?;
+            check_pure_block(then)?;
+            if let Some(e) = else_ {
+                check_pure(e)?;
+            }
+            Ok(())
+        }
+        Expr::Match { scrutinee, arms } => {
+            check_pure(scrutinee)?;
+            for a in arms {
+                check_pure(&a.body)?;
+            }
+            Ok(())
+        }
+        Expr::Array(items) | Expr::Tuple(items) => {
+            for i in items {
+                check_pure(i)?;
+            }
+            Ok(())
+        }
+        Expr::ArrayRepeat { value, len } => {
+            check_pure(value)?;
+            check_pure(len)
+        }
+        Expr::StructLit { fields, .. } => {
+            for (_, f) in fields {
+                if let Some(e) = f {
+                    check_pure(e)?;
+                }
+            }
+            Ok(())
+        }
+        Expr::Closure { body, .. } => check_pure(body),
+        Expr::Quant { body, .. } => check_pure(body),
+        Expr::Block(b) => check_pure_block(b),
+        Expr::Return(Some(e)) => check_pure(e),
+        _ => Ok(()),
+    }
+}
+
+fn check_pure_block(block: &Block) -> Result<(), String> {
+    for s in &block.stmts {
+        match &s.stmt {
+            Stmt::Let { init, .. } => check_pure(init)?,
+            Stmt::Var {
+                init: Some(init), ..
+            } => check_pure(init)?,
+            Stmt::Var { init: None, .. } => {}
+            Stmt::Expr(e) => check_pure(e)?,
+            _ => {
+                return Err(
+                    "该代码块包含赋值或循环；如需在 print 中求值请加 --allow-call".to_string(),
+                )
+            }
+        }
+    }
+    if let Some(tail) = &block.tail {
+        check_pure(tail)?;
+    }
+    Ok(())
 }
 
 // ------------------------------- 模式匹配 -------------------------------

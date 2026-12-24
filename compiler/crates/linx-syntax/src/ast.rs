@@ -57,6 +57,8 @@ pub enum ItemKind {
 pub struct FnItem {
     pub contract: Option<Contract>,
     pub name: String,
+    /// 函数声明所在行（1 起算；用于断点与调用栈）。
+    pub line: u32,
     pub generics: Generics,
     pub params: Vec<Param>,
     pub ret: Option<Type>,
@@ -282,8 +284,17 @@ pub enum Type {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Block {
-    pub stmts: Vec<Stmt>,
+    pub stmts: Vec<SpannedStmt>,
     pub tail: Option<Box<Expr>>,
+    /// 尾表达式所在行（1 起算）；无尾表达式时为 `None`。
+    pub tail_line: Option<u32>,
+}
+
+/// 带行号的语句（行号 1 起算，指向语句首个 token）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpannedStmt {
+    pub stmt: Stmt,
+    pub line: u32,
 }
 
 #[derive(Debug, Clone, PartialEq)]

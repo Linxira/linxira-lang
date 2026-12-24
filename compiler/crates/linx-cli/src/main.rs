@@ -4,6 +4,8 @@ use std::process::ExitCode;
 use linx_syntax::ast::{AttrArg, ItemKind, Module};
 use linx_syntax::parse;
 
+mod debug;
+
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn main() -> ExitCode {
@@ -20,6 +22,7 @@ fn main() -> ExitCode {
         "parse" => cmd_parse(&args[1..]),
         "check" => cmd_check(&args[1..]),
         "run" => cmd_run(&args[1..]),
+        "debug" => debug::cmd_debug(&args[1..]),
         other => {
             eprintln!("error: 未知子命令 `{other}`");
             print_help();
@@ -37,6 +40,10 @@ fn print_help() {
   linx check <文件.lin|.linx>...            语法 + 文件头/扩展名/导入方向规则 + 类型检查
   linx run [--gc=mark-sweep|off] [--gc-stats] <文件.linx>
                                            类型检查后运行 .linx 的 base 子集（托管堆 + mark-sweep GC）
+  linx debug [--script <file>] [--break <file:line>]... [--break-fn <name>]
+             [--stop-on-entry] [--trace-events] [--gc=<strategy>]
+             [--keep-going] [--allow-call] <文件.linx>
+                                           CLI 调试器（断点/单步/print/locals/bt/list，支持脚本与 NDJSON 事件）
   linx version                              版本
 
 说明:
@@ -78,13 +85,7 @@ fn cmd_run(args: &[String]) -> ExitCode {
         }
         let ok = match run_check(file) {
             Ok(diags) => {
-                for d in &diags {
-                    eprintln!(
-                        "error[{code}] {file}: {msg}",
-                        code = d.code,
-                        msg = d.message
-                    );
-                }
+                print_diags(file, &diags);
                 diags.is_empty()
             }
             Err(()) => false,
@@ -193,13 +194,7 @@ fn cmd_check(args: &[String]) -> ExitCode {
     for file in &files {
         let ok = match run_check(file) {
             Ok(diags) => {
-                for d in &diags {
-                    eprintln!(
-                        "error[{code}] {file}: {msg}",
-                        code = d.code,
-                        msg = d.message
-                    );
-                }
+                print_diags(file, &diags);
                 if diags.is_empty() {
                     println!("ok {file}");
                     true
@@ -244,20 +239,42 @@ fn run_check(file: &str) -> Result<Vec<Diag>, ()> {
         };
         diags.push(Diag {
             code: td.code,
+            line: td.line,
             message,
         });
     }
     Ok(diags)
 }
 
-struct Diag {
-    code: &'static str,
-    message: String,
+fn print_diags(file: &str, diags: &[Diag]) {
+    for d in diags {
+        if d.line > 0 {
+            eprintln!(
+                "error[{code}] {file}:{line}: {msg}",
+                code = d.code,
+                line = d.line,
+                msg = d.message
+            );
+        } else {
+            eprintln!(
+                "error[{code}] {file}: {msg}",
+                code = d.code,
+                msg = d.message
+            );
+        }
+    }
+}
+
+pub(crate) struct Diag {
+    pub(crate) code: &'static str,
+    pub(crate) line: u32,
+    pub(crate) message: String,
 }
 
 fn diag(code: &'static str, message: impl Into<String>) -> Diag {
     Diag {
         code,
+        line: 0,
         message: message.into(),
     }
 }

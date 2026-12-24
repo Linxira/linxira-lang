@@ -52,4 +52,9 @@ cargo run -- run ../examples/ringbuf.linx
 cargo run -- run ../examples/tour/base.linx
 cargo run -- run --gc-stats ../examples/gc_stress.linx
 cargo run -- run --gc=off --gc-stats ../examples/gc_stress.linx
+
+# CLI 调试器（断点 / 单步 / 变量 / 调用栈 / 脚本 / NDJSON 事件）
+cargo run -- debug --stop-on-entry ../examples/hello.linx
+cargo run -- debug --break ../examples/hello.linx:18 --trace-events ../examples/hello.linx
+cargo run -- debug --script debug.cmds ../examples/hello.linx   # 脚本示例见 README「快速开始」
 ```

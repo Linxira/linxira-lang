@@ -341,6 +341,7 @@ impl Parser {
     }
 
     fn parse_fn_item(&mut self) -> Result<FnItem, Diagnostic> {
+        let line = self.peek().line;
         let contract = if self.at_kw(Kw::Unsafe) {
             Some(self.parse_contract()?)
         } else {
@@ -370,6 +371,7 @@ impl Parser {
         Ok(FnItem {
             contract,
             name,
+            line,
             generics,
             params,
             ret,
@@ -1067,6 +1069,7 @@ impl Parser {
         self.expect(&Tok::LBrace, "`{`")?;
         let mut stmts = Vec::new();
         let mut tail = None;
+        let mut tail_line = None;
         loop {
             self.skip_semis();
             if self.at(&Tok::RBrace) {
@@ -1075,6 +1078,7 @@ impl Parser {
             if self.at(&Tok::Eof) {
                 return Err(self.err("块未闭合：缺少 `}`"));
             }
+            let line = self.peek().line;
 
             let ghost = self.at_kw(Kw::Ghost);
             if ghost || self.at_kw(Kw::Let) || self.at_kw(Kw::Var) {
@@ -1094,11 +1098,14 @@ impl Parser {
                     if is_let {
                         self.expect(&Tok::Eq, "`=`")?;
                         let init = self.parse_expr()?;
-                        stmts.push(Stmt::Let {
-                            ghost,
-                            pat,
-                            ty,
-                            init,
+                        stmts.push(SpannedStmt {
+                            stmt: Stmt::Let {
+                                ghost,
+                                pat,
+                                ty,
+                                init,
+                            },
+                            line,
                         });
                     } else {
                         let init = if self.eat(&Tok::Eq) {
@@ -1106,11 +1113,14 @@ impl Parser {
                         } else {
                             None
                         };
-                        stmts.push(Stmt::Var {
-                            ghost,
-                            pat,
-                            ty,
-                            init,
+                        stmts.push(SpannedStmt {
+                            stmt: Stmt::Var {
+                                ghost,
+                                pat,
+                                ty,
+                                init,
+                            },
+                            line,
                         });
                     }
                     continue;
@@ -1124,7 +1134,10 @@ impl Parser {
                 let cond = self.parse_expr_cond()?;
                 let specs = self.parse_specs()?;
                 let body = self.parse_block()?;
-                stmts.push(Stmt::While { cond, specs, body });
+                stmts.push(SpannedStmt {
+                    stmt: Stmt::While { cond, specs, body },
+                    line,
+                });
                 continue;
             }
 
@@ -1149,21 +1162,27 @@ impl Parser {
                     };
                     let step = self.parse_expr()?;
                     let body = self.parse_block()?;
-                    stmts.push(Stmt::ForC {
-                        init_name,
-                        init,
-                        cond,
-                        step_name,
-                        step_op,
-                        step,
-                        body,
+                    stmts.push(SpannedStmt {
+                        stmt: Stmt::ForC {
+                            init_name,
+                            init,
+                            cond,
+                            step_name,
+                            step_op,
+                            step,
+                            body,
+                        },
+                        line,
                     });
                 } else {
                     let pat = self.parse_pattern()?;
                     self.expect_kw(Kw::In, "`in`")?;
                     let iter = self.parse_expr_cond()?;
                     let body = self.parse_block()?;
-                    stmts.push(Stmt::ForIn { pat, iter, body });
+                    stmts.push(SpannedStmt {
+                        stmt: Stmt::ForIn { pat, iter, body },
+                        line,
+                    });
                 }
                 continue;
             }
@@ -1173,11 +1192,14 @@ impl Parser {
                 let name = self.expect_ident()?;
                 self.bump();
                 let init = self.parse_expr()?;
-                stmts.push(Stmt::Var {
-                    ghost: false,
-                    pat: Pattern::Ident(name),
-                    ty: None,
-                    init: Some(init),
+                stmts.push(SpannedStmt {
+                    stmt: Stmt::Var {
+                        ghost: false,
+                        pat: Pattern::Ident(name),
+                        ty: None,
+                        init: Some(init),
+                    },
+                    line,
                 });
                 continue;
             }
@@ -1186,20 +1208,31 @@ impl Parser {
             if let Some(op) = self.peek().kind.assign_op() {
                 self.bump();
                 let value = self.parse_expr()?;
-                stmts.push(Stmt::Assign {
-                    target: expr,
-                    op: op.to_string(),
-                    value,
+                stmts.push(SpannedStmt {
+                    stmt: Stmt::Assign {
+                        target: expr,
+                        op: op.to_string(),
+                        value,
+                    },
+                    line,
                 });
             } else if self.at(&Tok::RBrace) {
                 tail = Some(Box::new(expr));
+                tail_line = Some(line);
                 break;
             } else {
-                stmts.push(Stmt::Expr(expr));
+                stmts.push(SpannedStmt {
+                    stmt: Stmt::Expr(expr),
+                    line,
+                });
             }
         }
         self.expect(&Tok::RBrace, "`}`")?;
-        Ok(Block { stmts, tail })
+        Ok(Block {
+            stmts,
+            tail,
+            tail_line,
+        })
     }
 
     fn parse_expr_cond(&mut self) -> Result<Expr, Diagnostic> {

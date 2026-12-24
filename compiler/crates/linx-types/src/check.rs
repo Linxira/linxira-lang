@@ -18,6 +18,8 @@ pub struct TypeDiag {
     pub code: &'static str,
     /// 出错的条目，如 `fn main`、`impl Buffer::push`、`const MAX_ITEMS`。
     pub context: String,
+    /// 语句行号（1 起算；0 表示未能定位）。
+    pub line: u32,
     pub message: String,
 }
 
@@ -119,6 +121,7 @@ pub struct Checker {
     infer: Infer,
     diags: Vec<TypeDiag>,
     cur: Option<FnCtx>,
+    cur_line: u32,
 }
 
 impl Checker {
@@ -134,6 +137,7 @@ impl Checker {
             infer: Infer::new(),
             diags: Vec::new(),
             cur: None,
+            cur_line: 0,
         }
     }
 
@@ -476,6 +480,7 @@ impl Checker {
             ret: ret.clone(),
             generics,
         });
+        self.cur_line = f.line;
         let body_ty = self.check_block(&f.body, &mut env);
         if f.body.tail.is_some() {
             self.expect(&ret, &body_ty, "E-RETURN-TYPE", "函数体尾表达式");
@@ -494,6 +499,7 @@ impl Checker {
         self.diags.push(TypeDiag {
             code,
             context,
+            line: self.cur_line,
             message: msg.into(),
         });
     }
@@ -544,10 +550,16 @@ impl Checker {
     fn check_block(&mut self, b: &Block, env: &mut Env) -> Ty {
         env.push();
         for s in &b.stmts {
-            self.check_stmt(s, env);
+            self.cur_line = s.line;
+            self.check_stmt(&s.stmt, env);
         }
         let ty = match &b.tail {
-            Some(e) => self.infer_expr(e, env),
+            Some(e) => {
+                if let Some(line) = b.tail_line {
+                    self.cur_line = line;
+                }
+                self.infer_expr(e, env)
+            }
             None => Ty::Unit,
         };
         env.pop();

@@ -56,6 +56,20 @@ impl Env {
         }
     }
 
+    /// 当前可见的绑定（内层遮蔽外层），按名字排序，供调试器 `locals`/`args` 使用。
+    pub fn visible_bindings(&self) -> Vec<(String, Value, bool)> {
+        let mut map: HashMap<String, (Value, bool)> = HashMap::new();
+        for scope in &self.scopes {
+            for (k, b) in scope.borrow().iter() {
+                map.insert(k.clone(), (b.value.clone(), b.mutable));
+            }
+        }
+        let mut out: Vec<(String, Value, bool)> =
+            map.into_iter().map(|(k, (v, m))| (k, v, m)).collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
     pub fn get(&self, name: &str) -> Option<Value> {
         for scope in self.scopes.iter().rev() {
             if let Some(b) = scope.borrow().get(name) {

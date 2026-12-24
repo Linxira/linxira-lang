@@ -219,7 +219,7 @@ fn insert_sort(xs: Vec<i32>) -> Vec<i32>
 - 核心效果行 `ε`：`io`、`alloc<'r>`、`gc`、`div`、`unsafe`（表面不可见，仅核心）。
 - 效果多态：`fn map<A, B, E>(f: fn(A) -> B ! E, xs: Vec<A>) -> Vec<B> ! E + alloc`。
 - 校验：`.lin` 模块的效果行 MUST NOT 含 `gc`（结构性保证：`.lin` 不可导入 `.linx`）；`proved` 的 `total` 函数不得含 `div`；`safe` 模块不得含 `unsafe`。
-- **"切换 GC"的语言学表达**：GC 是 `alloc` 效果在 `.linx` 档的一个运行时 handler。更换 handler（mark-sweep / 分代 / 阈值策略）不改变类型与语义；`--gc=mark-sweep|gen|off` 只影响 handler 实现（`off` 仅当构建图无 `.linx` 时合法）。**基线 GC 非移动**，保证跨档借用视图的载荷地址稳定（移动式 GC 的 pin 约束见 RFC 0003 §4）。
+- **"切换 GC"的语言学表达**：GC 是 `alloc` 效果在 `.linx` 档的一个运行时 handler。更换 handler（mark-sweep / 分代 / 阈值策略）不改变类型与语义；`--gc=mark-sweep|generational|off` 只影响 handler 实现（`off` 仅当构建图无 `.linx` 时合法）。**基线 GC 非移动**，保证跨档借用视图的载荷地址稳定（移动式 GC 的 pin 约束见 RFC 0003 §4）。
 
 ## 8. 模块系统与接口
 
@@ -236,7 +236,7 @@ fn insert_sort(xs: Vec<i32>) -> Vec<i32>
 
 ```
 linx check  [--min-tier=...]
-linx build  [--profile=dev|release] [--gc=mark-sweep|gen|off] [--no-gc] [--target=...] [--emit=obj|staticlib]
+linx build  [--profile=dev|release] [--gc=mark-sweep|generational|off] [--no-gc] [--target=...] [--emit=obj|staticlib]
 linx run    [--debug] file.linx | file.lin
 linx debug  [--ui=cli|tui|auto] [--script <file>] [--break file:line] [--trace-events] [--sched=deterministic] file
 linx repl   [--ui=cli|tui]                # .linx base 子集交互求值

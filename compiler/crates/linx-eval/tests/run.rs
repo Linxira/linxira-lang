@@ -67,7 +67,74 @@ fn gc_off_keeps_semantics_but_never_collects() {
 }
 
 #[test]
+fn generational_gc_matches_mark_sweep_semantics() {
+    let ms = run_full("gc_stress.linx", "mark-sweep");
+    let gen = run_full("gc_stress.linx", "generational");
+    let off = run_full("gc_stress.linx", "off");
+    assert_eq!(ms.stdout, gen.stdout, "mark-sweep / generational 输出必须一致");
+    assert_eq!(ms.stdout, off.stdout, "开/关 GC 输出必须一致");
+    assert_eq!(gen.gc.policy, "generational");
+    assert!(gen.gc.collections > 0, "分代策略应触发回收: {:?}", gen.gc);
+    assert!(gen.gc.minor_collections > 0, "应发生次回收: {:?}", gen.gc);
+    assert!(gen.gc.promoted > 0, "存活对象应晋升老年代: {:?}", gen.gc);
+    assert!(gen.gc.collected > 0, "应回收垃圾对象: {:?}", gen.gc);
+    assert!(
+        gen.gc.live_objects < 500,
+        "分代回收后存活对象应受限，实际 {}: {:?}",
+        gen.gc.live_objects,
+        gen.gc
+    );
+    assert_eq!(ms.gc.minor_collections, 0);
+    assert!(ms.gc.major_collections > 0);
+}
+
+#[test]
+fn generational_gc_major_collects_retained_growth() {
+    let dir = std::env::temp_dir().join(format!("linx_gen_keep_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("gen_keep.linx");
+    std::fs::write(
+        &path,
+        r#"module gen_keep
+
+fn main() {
+    var keep: Vec<Vec<i64>> = Vec::new()
+    var i = 0
+    while i < 2500 {
+        var v: Vec<i64> = Vec::new()
+        var j = 0
+        while j < 64 {
+            v.push(j)
+            j += 1
+        }
+        keep.push(v)
+        i += 1
+    }
+    let n = keep.len()
+    println("kept={n}")
+}
+"#,
+    )
+    .unwrap();
+    let ms = Interp::run_file_with(&path, "mark-sweep").expect("mark-sweep 运行");
+    let gen = Interp::run_file_with(&path, "generational").expect("generational 运行");
+    assert_eq!(ms.stdout, "kept=2500\n");
+    assert_eq!(ms.stdout, gen.stdout);
+    assert!(
+        gen.gc.major_collections > 0,
+        "老年代增长应触发主回收: {:?}",
+        gen.gc
+    );
+    assert!(gen.gc.minor_collections > 0, "应发生次回收: {:?}", gen.gc);
+    assert!(gen.gc.promoted > 0, "应有对象晋升: {:?}", gen.gc);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn unknown_gc_policy_is_rejected() {
     let err = Interp::with_gc("bogus").err().expect("未知策略应报错");
-    assert!(err.contains("mark-sweep") && err.contains("off"), "{err}");
+    assert!(
+        err.contains("mark-sweep") && err.contains("generational") && err.contains("off"),
+        "{err}"
+    );
 }

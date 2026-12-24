@@ -5,3 +5,4 @@ edition.workspace = true
 
 [dependencies]
 linx-syntax = { path = "../linx-syntax" }
+linx-runtime = { path = "../linx-runtime" }

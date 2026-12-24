@@ -23,7 +23,9 @@ use linx_syntax::{parse, parse_expr};
 
 use crate::debug::*;
 use crate::env::Env;
-use crate::heap::{empty_chan, GcPolicy, Heap, MarkSweep, NoGc, Obj, ObjId, Roots};
+use crate::heap::{
+    empty_chan, CollectKind, GcPolicy, Generational, Heap, MarkSweep, NoGc, Obj, ObjId, Roots,
+};
 use crate::value::*;
 
 pub enum Signal {
@@ -51,8 +53,14 @@ struct MethodEntry {
 #[derive(Debug, Clone, Default)]
 pub struct GcCounters {
     pub policy: String,
-    /// 已执行的回收轮数。
+    /// 已执行的回收轮数（次回收 + 主回收）。
     pub collections: u64,
+    /// 次回收轮数（仅分代策略；`mark-sweep` 恒为 0）。
+    pub minor_collections: u64,
+    /// 主回收 / 全量回收轮数。
+    pub major_collections: u64,
+    /// 累计晋升到老年代的对象数（仅分代策略）。
+    pub promoted: u64,
     /// 累计回收的对象数。
     pub collected: u64,
     /// 当前存活对象数。
@@ -87,6 +95,9 @@ pub struct Interp {
     /// 求值临时值：跨子表达式求值期间需要保活的值。
     temps: Vec<Value>,
     collections: u64,
+    minor_collections: u64,
+    major_collections: u64,
+    promoted_total: u64,
     collected_total: u64,
     // ---- 调试器状态 ----
     /// 调用帧栈（仅调试模式下保留完整帧；非调试模式下不压栈以省开销）。
@@ -117,12 +128,17 @@ impl Interp {
         Self::with_gc("mark-sweep").expect("缺省 GC 策略 mark-sweep 必须存在")
     }
 
-    /// 按策略名构造解释器：`mark-sweep`（缺省）或 `off`（关闭回收，对照用）。
+    /// 按策略名构造解释器：`mark-sweep`（缺省）、`generational`（分代对照）或 `off`（关闭回收）。
     pub fn with_gc(gc: &str) -> Result<Self, String> {
         let policy: Box<dyn GcPolicy> = match gc {
             "mark-sweep" => Box::new(MarkSweep),
+            "generational" | "gen" => Box::new(Generational),
             "off" => Box::new(NoGc),
-            other => return Err(format!("未知 GC 策略 `{other}`（支持 mark-sweep / off）")),
+            other => {
+                return Err(format!(
+                    "未知 GC 策略 `{other}`（支持 mark-sweep / generational / off）"
+                ))
+            }
         };
         Ok(Self {
             fns: HashMap::new(),
@@ -138,6 +154,9 @@ impl Interp {
             env_stack: Vec::new(),
             temps: Vec::new(),
             collections: 0,
+            minor_collections: 0,
+            major_collections: 0,
+            promoted_total: 0,
             collected_total: 0,
             call_stack: Vec::new(),
             debug: None,
@@ -157,6 +176,9 @@ impl Interp {
         GcCounters {
             policy: self.gc.name().to_string(),
             collections: self.collections,
+            minor_collections: self.minor_collections,
+            major_collections: self.major_collections,
+            promoted: self.promoted_total,
             collected: self.collected_total,
             live_objects: self.heap.live,
             bytes_live: self.heap.bytes_live,
@@ -199,6 +221,12 @@ impl Interp {
         };
         let stats = self.gc.collect(&mut self.heap, &roots);
         self.collections += 1;
+        match stats.kind {
+            CollectKind::Minor => self.minor_collections += 1,
+            CollectKind::Major => self.major_collections += 1,
+            CollectKind::Off => {}
+        }
+        self.promoted_total += stats.promoted as u64;
         self.collected_total += stats.collected as u64;
     }
 

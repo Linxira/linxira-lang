@@ -65,6 +65,15 @@ struct MethodInfo {
     has_receiver: bool,
 }
 
+/// 一个依赖模块对外可见的签名集合（仅 `pub` 条目）。
+#[derive(Clone, Default)]
+struct DepExports {
+    fns: HashMap<String, FnInfo>,
+    consts: HashMap<String, Ty>,
+    structs: HashMap<String, StructInfo>,
+    enums: HashMap<String, EnumInfo>,
+}
+
 #[derive(Clone)]
 struct Local {
     ty: Ty,
@@ -104,12 +113,163 @@ impl Env {
     }
 }
 
-/// 对单个模块做类型检查，返回诊断列表（空 = 通过）。
+/// 对单个模块做类型检查（不解析导入，外部调用按 `Any` 宽松处理）。
 pub fn check_module(module: &Module) -> Vec<TypeDiag> {
+    check_module_with_deps(module, &[])
+}
+
+/// 对单个模块做类型检查，并利用已解析的直接依赖模块导出签名检查跨模块调用。
+pub fn check_module_with_deps(module: &Module, deps: &[crate::deps::DepModule]) -> Vec<TypeDiag> {
     let mut c = Checker::new(module);
     c.collect();
+    for dep in deps {
+        let ex = collect_dep_exports(dep);
+        for (name, si) in &ex.structs {
+            c.structs.entry(name.clone()).or_insert_with(|| si.clone());
+        }
+        for (name, ei) in &ex.enums {
+            c.enums.entry(name.clone()).or_insert_with(|| ei.clone());
+        }
+        c.deps.insert(dep.name.clone(), ex);
+    }
     c.check_items();
     c.diags
+}
+
+/// 从依赖模块收集 `pub` 导出：函数、常量/静态量、结构体、枚举，并把其中引用的
+/// 依赖模块自身类型名限定为 `mod::Type`，避免与其他模块同名类型冲突。
+fn collect_dep_exports(dep: &crate::deps::DepModule) -> DepExports {
+    let mut dc = Checker::new(&dep.module);
+    dc.collect();
+    let mut ex = DepExports::default();
+    let mut type_names: HashSet<String> = HashSet::new();
+    for item in &dep.module.items {
+        match &item.kind {
+            ItemKind::Struct(s) => {
+                type_names.insert(s.name.clone());
+            }
+            ItemKind::Enum(e) => {
+                type_names.insert(e.name.clone());
+            }
+            _ => {}
+        }
+    }
+    for item in &dep.module.items {
+        if !item.is_pub {
+            continue;
+        }
+        match &item.kind {
+            ItemKind::Fn(f) => {
+                if let Some(info) = dc.fns.get(&f.name).cloned() {
+                    ex.fns.insert(f.name.clone(), info);
+                }
+            }
+            ItemKind::Const(c) | ItemKind::Static(c) => {
+                if let Some(t) = dc.consts.get(&c.name).cloned() {
+                    ex.consts.insert(c.name.clone(), t);
+                }
+            }
+            ItemKind::Struct(s) => {
+                if let Some(si) = dc.structs.get(&s.name).cloned() {
+                    let si = StructInfo {
+                        generics: si.generics,
+                        fields: si
+                            .fields
+                            .iter()
+                            .map(|(n, t)| (n.clone(), qualify_dep_ty(t, &dep.name, &type_names)))
+                            .collect(),
+                    };
+                    ex.structs.insert(format!("{}::{}", dep.name, s.name), si);
+                }
+            }
+            ItemKind::Enum(e) => {
+                if let Some(ei) = dc.enums.get(&e.name).cloned() {
+                    let variants = ei
+                        .variants
+                        .iter()
+                        .map(|(vn, kind)| {
+                            let kind = match kind {
+                                VariantKind::Unit => VariantKind::Unit,
+                                VariantKind::Tuple(ts) => VariantKind::Tuple(
+                                    ts.iter()
+                                        .map(|t| qualify_dep_ty(t, &dep.name, &type_names))
+                                        .collect(),
+                                ),
+                                VariantKind::Struct(fs) => VariantKind::Struct(
+                                    fs.iter()
+                                        .map(|(n, t)| {
+                                            (n.clone(), qualify_dep_ty(t, &dep.name, &type_names))
+                                        })
+                                        .collect(),
+                                ),
+                            };
+                            (vn.clone(), kind)
+                        })
+                        .collect();
+                    ex.enums.insert(
+                        format!("{}::{}", dep.name, e.name),
+                        EnumInfo {
+                            generics: ei.generics,
+                            variants,
+                        },
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+    for info in ex.fns.values_mut() {
+        for p in &mut info.params {
+            *p = qualify_dep_ty(p, &dep.name, &type_names);
+        }
+        info.ret = qualify_dep_ty(&info.ret, &dep.name, &type_names);
+    }
+    for t in ex.consts.values_mut() {
+        *t = qualify_dep_ty(t, &dep.name, &type_names);
+    }
+    ex
+}
+
+fn qualify_dep_ty(t: &Ty, dep_name: &str, type_names: &HashSet<String>) -> Ty {
+    match t {
+        Ty::Named(n, args) => {
+            let name = if type_names.contains(n) {
+                format!("{dep_name}::{n}")
+            } else {
+                n.clone()
+            };
+            Ty::Named(
+                name,
+                args.iter()
+                    .map(|a| qualify_dep_ty(a, dep_name, type_names))
+                    .collect(),
+            )
+        }
+        Ty::Param(_) | Ty::Any | Ty::Var(_) | Ty::Unit | Ty::Never | Ty::Bool | Ty::Char
+        | Ty::Str | Ty::Int | Ty::Float => t.clone(),
+        Ty::Tuple(ts) => Ty::Tuple(
+            ts.iter()
+                .map(|x| qualify_dep_ty(x, dep_name, type_names))
+                .collect(),
+        ),
+        Ty::Array(x) => Ty::Array(Box::new(qualify_dep_ty(x, dep_name, type_names))),
+        Ty::Slice(x) => Ty::Slice(Box::new(qualify_dep_ty(x, dep_name, type_names))),
+        Ty::Ref { mutable, inner } => Ty::Ref {
+            mutable: *mutable,
+            inner: Box::new(qualify_dep_ty(inner, dep_name, type_names)),
+        },
+        Ty::Ptr { mutable, inner } => Ty::Ptr {
+            mutable: *mutable,
+            inner: Box::new(qualify_dep_ty(inner, dep_name, type_names)),
+        },
+        Ty::Fn { params, ret } => Ty::Fn {
+            params: params
+                .iter()
+                .map(|p| qualify_dep_ty(p, dep_name, type_names))
+                .collect(),
+            ret: Box::new(qualify_dep_ty(ret, dep_name, type_names)),
+        },
+    }
 }
 
 pub struct Checker {
@@ -120,6 +280,7 @@ pub struct Checker {
     fns: HashMap<String, FnInfo>,
     methods: HashMap<String, HashMap<String, MethodInfo>>,
     consts: HashMap<String, Ty>,
+    deps: HashMap<String, DepExports>,
     infer: Infer,
     diags: Vec<TypeDiag>,
     cur: Option<FnCtx>,
@@ -136,6 +297,7 @@ impl Checker {
             fns: HashMap::new(),
             methods: HashMap::new(),
             consts: HashMap::new(),
+            deps: HashMap::new(),
             infer: Infer::new(),
             diags: Vec::new(),
             cur: None,
@@ -1418,6 +1580,10 @@ impl Checker {
         fields: &[(String, Option<Expr>)],
         env: &mut Env,
     ) -> Ty {
+        // 本模块或已解析依赖模块的结构体（依赖模块以 `mod::Type` 注册）
+        if let Some(sinfo) = self.structs.get(path).cloned() {
+            return self.infer_named_struct_lit(path, &sinfo, fields, env);
+        }
         if let Some((enum_name, variant)) = path.split_once("::") {
             match self.instantiate_variant_with(enum_name, variant, None) {
                 Ok((VariantKind::Struct(fs), evars)) => {
@@ -1467,18 +1633,22 @@ impl Checker {
                 }
             }
         }
-        let sinfo = match self.structs.get(path).cloned() {
-            Some(s) => s,
-            None => {
-                self.diag("E-STRUCT-UNKNOWN", format!("未知结构体 `{path}`"));
-                for (_, v) in fields {
-                    if let Some(e) = v {
-                        let _ = self.infer_expr(e, env);
-                    }
-                }
-                return Ty::Any;
+        self.diag("E-STRUCT-UNKNOWN", format!("未知结构体 `{path}`"));
+        for (_, v) in fields {
+            if let Some(e) = v {
+                let _ = self.infer_expr(e, env);
             }
-        };
+        }
+        Ty::Any
+    }
+
+    fn infer_named_struct_lit(
+        &mut self,
+        path: &str,
+        sinfo: &StructInfo,
+        fields: &[(String, Option<Expr>)],
+        env: &mut Env,
+    ) -> Ty {
         let args = self.fresh_vars(sinfo.generics.len());
         let map: HashMap<String, Ty> = sinfo
             .generics
@@ -1545,7 +1715,13 @@ impl Checker {
                 );
                 return Ty::Any;
             }
-            // 模块限定路径（外部模块）→ 宽松
+            // 依赖模块的导出常量（`mod::CONST`）
+            if let Some(dep) = self.deps.get(enum_name) {
+                if let Some(t) = dep.consts.get(variant) {
+                    return t.clone();
+                }
+            }
+            // 模块限定路径（外部模块 / 类型 / 函数值）→ 宽松
             return Ty::Any;
         }
         if self.fns.contains_key(clean.as_str()) {
@@ -1722,7 +1898,31 @@ impl Checker {
                     return ret;
                 }
             }
-            // 外部模块限定调用（单模块检查阶段无法解析导入模块）→ 宽松
+            // 依赖模块导出的函数（`mod::fn`）
+            if let Some(dep) = self.deps.get(enum_name).cloned() {
+                if let Some(info) = dep.fns.get(variant).cloned() {
+                    let arg_tys = self.infer_args(args, env);
+                    let vars = self.fresh_vars(info.generics.len());
+                    let map: HashMap<String, Ty> = info
+                        .generics
+                        .iter()
+                        .cloned()
+                        .zip(vars.iter().cloned())
+                        .collect();
+                    let params: Vec<Ty> = info.params.iter().map(|p| subst(p, &map)).collect();
+                    let ret = subst(&info.ret, &map);
+                    self.check_call_args(clean.as_str(), &params, &arg_tys);
+                    return ret;
+                }
+                // `mod::Type::new` 等依赖模块类型的关联函数：暂不导出方法签名，保持宽松
+                if !variant.contains("::") {
+                    self.diag(
+                        "E-DEP-UNDEFINED",
+                        format!("模块 `{enum_name}` 没有导出函数 `{variant}`"),
+                    );
+                }
+            }
+            // 外部模块限定调用（无法解析的模块）→ 宽松
             let _ = self.infer_args(args, env);
             return Ty::Any;
         }

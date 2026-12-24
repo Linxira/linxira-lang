@@ -15,6 +15,14 @@ dependencies = [
 name = "linx-eval"
 version = "0.0.1"
 dependencies = [
+ "linx-runtime",
+ "linx-syntax",
+]
+
+[[package]]
+name = "linx-runtime"
+version = "0.0.1"
+dependencies = [
  "linx-syntax",
 ]
 

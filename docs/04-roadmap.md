@@ -23,21 +23,23 @@
 - 已完成（原第一周任务）：EBNF（`grammar/linxira.ebnf`）、`compiler/` workspace 骨架（`linx-syntax`、`linx-cli`）、规则检查（`linx check`）、示例按新语法统一并通过 parser 测试
 - 已完成（M1 进行中）：
   - `base` 子集解释器（`linx-eval`：变量/控制流/函数/struct/enum/match/闭包/泛型/`Result`+`?`/`scope`+`Chan`）
-  - 托管堆 + 可插拔 GC（缺省非移动 mark-sweep，`--gc=off` 对照，`--gc-stats`）
+  - 托管运行时抽离为独立 crate `linx-runtime`（值/环境/堆/策略边界）；可插拔 GC：缺省非移动 `mark-sweep`、`generational` 分代对照（新生代次回收 + 老年代主回收 + `promoted` 统计）、`--gc=off` 对照，`--gc-stats` 输出 `minor/major/promoted`
   - 最小静态类型检查（`linx-types`，诊断带行号）
+  - **跨模块类型签名解析**：按 `import` 读取直接依赖模块的 `pub` 函数/常量/结构体/枚举签名（支持 `as` 别名、依赖类型限定 `mod::Type`）；`E-DEP-UNDEFINED` / `E-IMPORT-READ` / `E-IMPORT-PARSE`；CLI 与 LSP 共用
+  - **`.lin` checked 档最小所有权/借用检查**：非 `Copy` 值移动语义、使用已移动值、共享/可变借用冲突、借用期间移动/赋值、可变借用期间使用、`&mut`/方法/下标可变性要求、循环内移动；借用按块作用域释放；`examples/ownership.lin` + 10 个借用单元测试 + 3 个 CLI 端到端测试
   - **`linx debug` CLI 最小闭环**：AST 语句/尾表达式行号、调用帧与环境快照、行/函数/条件/命中次数断点、`continue/next/step/finish/until`、`print/locals/args/bt/frame/up/down/list/watch/gc-stats`、`--script`（启动前设置命令 + 暂停后命令）、`--break`、`--break-fn`、`--stop-on-entry`、`--trace-events`（NDJSON）、`--keep-going`、`--allow-call`；7 个 CLI 集成测试
   - **`linx lsp` 最小版**：stdio JSON-RPC（零第三方依赖）；诊断与 CLI 共用 `analyze_source`、跳转定义（同模块 + 直接 import 的 `pub` 函数）、hover（生效层级及其来源、纪律、`@safe`、函数签名）；2 个协议级集成测试
   - **双档基本语言形式可运行**：`linx run`/`linx debug` 同时支持 `.linx`（base，托管堆 + mark-sweep）与 `.lin`（checked 基本子集，固定无 GC `--gc=off`，显式 `--gc=mark-sweep` 报 `E-RUN-GC-POLICY`）；解释器内建方法补齐 Option/Result、字符串、Vec/数组、整数与关联函数，`for` 支持 `&[T]`/`string`/`Option`；`examples/forms/` 提供 10 对双档示例并成对断言输出一致（2 个 eval 测试 + 5 个 CLI 测试）
 - 交付（待做）：
   - 最小 VS Code 扩展（语法高亮 + 启动 LSP）
-  - 类型检查跨模块签名解析；`linx repl` 与 TUI 调试器留待 M2
+  - `linx repl` 与 TUI 调试器留待 M2；借用检查深化（NLL 最后使用点、生命周期参数、字段级部分移动）与 LSP 补全/增量同步
 - **退出判据**：`linx run examples/hello.linx` 可运行；规则错误码的黄金测试全绿；`linx debug --script` 在 `examples/hello.linx` 命中指定断点并断言变量值；LSP 能对打开的文件发布诊断并响应 hover/goto；单文件冷启动解析+检查 < 50ms。
 
 ## M2 · LinxCore 落地 + `base` 完善 + LSP 基础 + B 子集冻结
 
 - AST → LinxCore 精化（先 `base` 配置）；`base` 精化不涉及依赖类型
 - 模块系统：`.lini` 接口生成与读取；`base` 只读接口；`source: lin | linx` 字段
-- 泛型字典传递；结构化并发（scope + chan）最小实现；非移动 mark-sweep 策略可切换（`--gc=mark-sweep` 与阈值变体）
+- 泛型字典传递；结构化并发（scope + chan）最小实现；GC 策略完善（分代写屏障/记忆集、阈值可配，`--gc=mark-sweep|generational` 已可对照）
 - **Bootstrap 子集（B 子集）规格写成 RFC 0004 并冻结**；`core`/`std` 最小面（文件/进程/参数/时间/集合）
 - 编译时延基准套件（`bench/compile/`）：按模块规模、依赖数、泛型深度度量
 - 增量查询红绿测试（编辑单文件→只重算本模块；接口哈希不变则下游短路）

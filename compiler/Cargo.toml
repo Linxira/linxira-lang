@@ -1,6 +1,12 @@
 [workspace]
 resolver = "2"
-members = ["crates/linx-syntax", "crates/linx-types", "crates/linx-eval", "crates/linx-cli"]
+members = [
+    "crates/linx-syntax",
+    "crates/linx-types",
+    "crates/linx-runtime",
+    "crates/linx-eval",
+    "crates/linx-cli",
+]
 
 [workspace.package]
 version = "0.0.1"

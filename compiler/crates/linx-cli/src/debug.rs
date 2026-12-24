@@ -701,8 +701,16 @@ fn process_command(
         "gc-stats" => {
             let g = interp.gc_counters();
             sess.write_line(&format!(
-                "[gc] policy={} collections={} collected={} live={} bytes={} allocs={}",
-                g.policy, g.collections, g.collected, g.live_objects, g.bytes_live, g.total_allocs
+                "[gc] policy={} collections={} minor={} major={} promoted={} collected={} live={} bytes={} allocs={}",
+                g.policy,
+                g.collections,
+                g.minor_collections,
+                g.major_collections,
+                g.promoted,
+                g.collected,
+                g.live_objects,
+                g.bytes_live,
+                g.total_allocs
             ));
             Ok(None)
         }

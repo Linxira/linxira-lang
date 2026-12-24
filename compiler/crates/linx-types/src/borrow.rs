@@ -1,0 +1,1251 @@
+//! `.lin` checked 档的最小所有权/借用检查（v0 原型）
+//!
+//! 目标是在类型检查之后、运行之前，用一套**保守但可解释**的规则覆盖无 GC 侧
+//! 最容易出错的几类内存问题：
+//!
+//! 1. 移动语义：非 `Copy` 值（`string`、`Vec`、含非 `Copy` 字段的结构体/枚举等）
+//!    按值绑定、传参、返回、放入聚合字面量时视为**移动**；移动后再使用报
+//!    `E-MOVE-USE`。
+//! 2. 借用冲突：`&T` 可共享，`&mut T` 独占；同一变量同时存在可变借用与其他借用
+//!    报 `E-BORROW-CONFLICT`，借用期间移动/赋值报 `E-MOVE-BORROWED` /
+//!    `E-ASSIGN-BORROWED`，可变借用期间直接使用报 `E-USE-BORROWED-MUT`。
+//! 3. 可变性：`&mut x` 与修改字段/下标/调用 `&mut self` 方法要求 `var` 绑定
+//!    （或 `&mut` 参数 / `&mut self`），否则报 `E-BORROW-MUT-IMMUTABLE` /
+//!    `E-METHOD-IMMUTABLE` / `E-ASSIGN-IMMUTABLE`。
+//! 4. 循环内移动：在循环体内移动外层变量报 `E-MOVE-LOOP`（下一轮会用到已移动的值）。
+//!
+//! 原型边界（有意保守/简化）：
+//! - 借用按**词法作用域**释放（块结束），尚未做 NLL 的最后使用点分析；
+//! - 引用 `&T`/`&mut T` 视为 `Copy`（借用仍绑定到作用域，因此不会漏报冲突）；
+//! - 只做变量级移动，不做字段级部分移动；`match` 模式绑定默认按 `Copy` 宽松处理；
+//! - 字符串插值 `"{x}"` 内部的变量引用不在 AST 中，不计入使用点；
+//! - 生命周期参数、跨函数借用逃逸与 `proved` 证明义务尚未检查。
+
+use std::collections::{HashMap, HashSet};
+
+use linx_syntax::ast::*;
+
+use crate::check::TypeDiag;
+use crate::ty::Ty;
+
+#[derive(Clone)]
+struct VarState {
+    copy: bool,
+    mutable: bool,
+    /// 被移动时的行号；`None` 表示仍可用。
+    moved: Option<u32>,
+}
+
+#[derive(Clone)]
+struct BorrowRec {
+    place: String,
+    mutable: bool,
+    /// 若借用绑定到某个变量（`let r = &x`），记录借用者；临时借用为 `None`。
+    borrower: Option<String>,
+    line: u32,
+    scope: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RecvKind {
+    Shared,
+    Mut,
+    Value,
+    Mixed,
+}
+
+pub struct BorrowChecker<'m> {
+    module: &'m Module,
+    /// 结构体：泛型名列表 + 字段类型。
+    structs: HashMap<String, (Vec<String>, Vec<Type>)>,
+    /// 枚举：泛型名列表 + 每个变体的字段类型列表。
+    enums: HashMap<String, (Vec<String>, Vec<Vec<Type>>)>,
+    /// 类型别名：泛型名列表 + 目标类型。
+    aliases: HashMap<String, (Vec<String>, Type)>,
+    consts: HashMap<String, Type>,
+    /// 本模块函数：参数类型 + 返回类型。
+    fns: HashMap<String, (Vec<Type>, Type)>,
+    /// 本模块方法（按名字）：接收者种类 + 返回类型。
+    methods: HashMap<String, (RecvKind, Type)>,
+    scopes: Vec<HashMap<String, VarState>>,
+    borrows: Vec<BorrowRec>,
+    scope_depth: usize,
+    diags: Vec<TypeDiag>,
+    cur_label: String,
+    cur_line: u32,
+}
+
+/// 对 `.lin`（checked 档）模块做最小所有权/借用检查。
+pub fn check_borrow(module: &Module) -> Vec<TypeDiag> {
+    let mut c = BorrowChecker::new(module);
+    c.collect();
+    c.check_items();
+    c.diags
+}
+
+impl<'m> BorrowChecker<'m> {
+    fn new(module: &'m Module) -> Self {
+        BorrowChecker {
+            module,
+            structs: HashMap::new(),
+            enums: HashMap::new(),
+            aliases: HashMap::new(),
+            consts: HashMap::new(),
+            fns: HashMap::new(),
+            methods: HashMap::new(),
+            scopes: vec![HashMap::new()],
+            borrows: Vec::new(),
+            scope_depth: 0,
+            diags: Vec::new(),
+            cur_label: String::new(),
+            cur_line: 0,
+        }
+    }
+
+    // ------------------------------ 收集声明 ------------------------------
+
+    fn collect(&mut self) {
+        let items = &self.module.items;
+        for item in items {
+            if let ItemKind::TypeAlias(a) = &item.kind {
+                self.aliases.insert(
+                    a.name.clone(),
+                    (generic_names(&a.generics), a.ty.clone()),
+                );
+            }
+        }
+        for item in items {
+            match &item.kind {
+                ItemKind::Struct(s) => {
+                    self.structs.insert(
+                        s.name.clone(),
+                        (
+                            generic_names(&s.generics),
+                            s.fields.iter().map(|f| f.ty.clone()).collect(),
+                        ),
+                    );
+                }
+                ItemKind::Enum(e) => {
+                    let variants = e
+                        .variants
+                        .iter()
+                        .map(|v| match &v.fields {
+                            VariantFields::Unit => Vec::new(),
+                            VariantFields::Tuple(ts) => ts.clone(),
+                            VariantFields::Struct(fs) => fs.iter().map(|f| f.ty.clone()).collect(),
+                        })
+                        .collect();
+                    self.enums
+                        .insert(e.name.clone(), (generic_names(&e.generics), variants));
+                }
+                ItemKind::Const(c) | ItemKind::Static(c) => {
+                    self.consts.insert(c.name.clone(), c.ty.clone());
+                }
+                ItemKind::Fn(f) => {
+                    self.fns.insert(f.name.clone(), fn_sig_types(f));
+                }
+                ItemKind::ExternBlock(b) => {
+                    for e in &b.items {
+                        let params: Vec<Type> = e
+                            .params
+                            .iter()
+                            .filter_map(|p| match &p.kind {
+                                ParamKind::Normal { ty, .. } => Some(ty.clone()),
+                                ParamKind::Receiver(_) => None,
+                            })
+                            .collect();
+                        let ret = e.ret.clone().unwrap_or(Type::Tuple(Vec::new()));
+                        self.fns.insert(e.name.clone(), (params, ret));
+                    }
+                }
+                _ => {}
+            }
+        }
+        for item in items {
+            if let ItemKind::Impl(im) = &item.kind {
+                for m in &im.methods {
+                    let kind = receiver_kind(&m.f);
+                    let (_, ret) = fn_sig_types(&m.f);
+                    self.methods
+                        .entry(m.f.name.clone())
+                        .and_modify(|(k, r)| {
+                            if *k != kind {
+                                *k = RecvKind::Mixed;
+                            }
+                            *r = ret.clone();
+                        })
+                        .or_insert((kind, ret));
+                }
+            }
+        }
+    }
+
+    // ------------------------------ 诊断与作用域 ------------------------------
+
+    fn diag_at(&mut self, code: &'static str, line: u32, msg: impl Into<String>) {
+        self.diags.push(TypeDiag {
+            code,
+            context: self.cur_label.clone(),
+            line,
+            message: msg.into(),
+        });
+    }
+
+    fn push_scope(&mut self) {
+        self.scope_depth += 1;
+        self.scopes.push(HashMap::new());
+    }
+
+    fn pop_scope(&mut self) {
+        let depth = self.scope_depth;
+        self.borrows.retain(|b| b.scope < depth);
+        self.scopes.pop();
+        self.scope_depth = self.scope_depth.saturating_sub(1);
+    }
+
+    fn bind_var(&mut self, name: String, state: VarState) {
+        if let Some(s) = self.scopes.last_mut() {
+            s.insert(name, state);
+        }
+    }
+
+    fn lookup_var(&self, name: &str) -> Option<&VarState> {
+        self.scopes.iter().rev().find_map(|s| s.get(name))
+    }
+
+    fn lookup_var_mut(&mut self, name: &str) -> Option<&mut VarState> {
+        for s in self.scopes.iter_mut().rev() {
+            if s.contains_key(name) {
+                return s.get_mut(name);
+            }
+        }
+        None
+    }
+
+    fn snapshot(&self) -> Vec<HashMap<String, VarState>> {
+        self.scopes.clone()
+    }
+
+    fn restore(&mut self, snap: &[HashMap<String, VarState>]) {
+        self.scopes = snap.to_vec();
+    }
+
+    /// 分支汇合：基线上任一分支移动过的外层变量，汇合后视为已移动（保守）。
+    fn merge_branches(
+        &mut self,
+        base: &[HashMap<String, VarState>],
+        branches: &[Vec<HashMap<String, VarState>>],
+    ) {
+        self.scopes = base.to_vec();
+        for (idx, bscope) in base.iter().enumerate() {
+            for (name, bstate) in bscope {
+                let mut moved = bstate.moved;
+                for br in branches {
+                    if let Some(v) = br.get(idx).and_then(|s| s.get(name)) {
+                        if v.moved.is_some() {
+                            moved = moved.or(v.moved);
+                        }
+                    }
+                }
+                if let Some(v) = self.scopes.get_mut(idx).and_then(|s| s.get_mut(name)) {
+                    v.moved = moved;
+                }
+            }
+        }
+    }
+
+    /// 释放临时借用，以及借用者变量已被移动的借用记录。
+    fn end_of_stmt(&mut self) {
+        let scopes = &self.scopes;
+        self.borrows.retain(|b| match &b.borrower {
+            None => false,
+            Some(v) => {
+                let moved = scopes
+                    .iter()
+                    .rev()
+                    .find_map(|s| s.get(v))
+                    .map_or(false, |st| st.moved.is_some());
+                !moved
+            }
+        });
+    }
+
+    fn drop_temp_borrows(&mut self) {
+        self.borrows.retain(|b| b.borrower.is_some());
+    }
+
+    fn has_any_borrow(&self, place: &str) -> Option<(bool, u32)> {
+        self.borrows
+            .iter()
+            .find(|b| b.place == place)
+            .map(|b| (b.mutable, b.line))
+    }
+
+    fn has_mut_borrow(&self, place: &str) -> Option<u32> {
+        self.borrows
+            .iter()
+            .find(|b| b.place == place && b.mutable)
+            .map(|b| b.line)
+    }
+
+    // ------------------------------ 借用/移动操作 ------------------------------
+
+    fn add_borrow(&mut self, place: &str, mutable: bool, borrower: Option<String>, line: u32) {
+        let Some(v) = self.lookup_var(place).cloned() else {
+            return; // 常量/外部符号：不跟踪
+        };
+        if let Some(ml) = v.moved {
+            self.diag_at(
+                "E-MOVE-BORROW",
+                line,
+                format!("变量 `{place}` 在第 {ml} 行已被移动，不能借用；处理：先重新绑定或改用 `&` 传参"),
+            );
+            return;
+        }
+        if mutable && !v.mutable {
+            self.diag_at(
+                "E-BORROW-MUT-IMMUTABLE",
+                line,
+                format!("不能可变借用不可变绑定 `{place}`；处理：用 `var {place}` 声明"),
+            );
+            return;
+        }
+        if let Some(b) = self
+            .borrows
+            .iter()
+            .find(|b| b.place == place && (mutable || b.mutable))
+        {
+            let existing = if b.mutable { "可变借用" } else { "不可变借用" };
+            let want = if mutable { "可变" } else { "共享" };
+            let eline = b.line;
+            self.diag_at(
+                "E-BORROW-CONFLICT",
+                line,
+                format!(
+                    "变量 `{place}` 在第 {eline} 行已有{existing}，不能再{want}借用；处理：缩小借用作用域，或改用克隆"
+                ),
+            );
+            return;
+        }
+        self.borrows.push(BorrowRec {
+            place: place.to_string(),
+            mutable,
+            borrower,
+            line,
+            scope: self.scope_depth,
+        });
+    }
+
+    fn check_use(&mut self, name: &str, line: u32) {
+        let Some(v) = self.lookup_var(name).cloned() else {
+            return;
+        };
+        if let Some(ml) = v.moved {
+            self.diag_at(
+                "E-MOVE-USE",
+                line,
+                format!(
+                    "变量 `{name}` 在第 {ml} 行已被移动，之后不能再次使用；处理：改用借用 `&{name}` 或 `.clone()`"
+                ),
+            );
+            return;
+        }
+        if let Some(bl) = self.has_mut_borrow(name) {
+            self.diag_at(
+                "E-USE-BORROWED-MUT",
+                line,
+                format!(
+                    "变量 `{name}` 在第 {bl} 行被可变借用，借用期间不能直接使用；处理：通过引用访问或缩小借用作用域"
+                ),
+            );
+        }
+    }
+
+    fn move_var(&mut self, name: &str, line: u32) {
+        let Some(v) = self.lookup_var(name).cloned() else {
+            return;
+        };
+        if v.copy {
+            self.check_use(name, line);
+            return;
+        }
+        if let Some(ml) = v.moved {
+            self.diag_at(
+                "E-MOVE-USE",
+                line,
+                format!(
+                    "变量 `{name}` 在第 {ml} 行已被移动，之后不能再次使用；处理：改用借用 `&{name}` 或 `.clone()`"
+                ),
+            );
+            return;
+        }
+        if let Some((_, bl)) = self.has_any_borrow(name) {
+            self.diag_at(
+                "E-MOVE-BORROWED",
+                line,
+                format!("变量 `{name}` 在第 {bl} 行被借用，借用期间不能移动；处理：先结束借用或改用克隆"),
+            );
+            return;
+        }
+        if let Some(vs) = self.lookup_var_mut(name) {
+            vs.moved = Some(line);
+        }
+    }
+
+    fn check_value_expr(&mut self, e: &Expr) {
+        if let Expr::Path(name) = e {
+            if self.lookup_var(name).is_some() {
+                self.move_var(name, self.cur_line);
+                return;
+            }
+        }
+        self.check_expr(e);
+    }
+
+    fn place_base<'a>(&self, e: &'a Expr) -> Option<&'a str> {
+        match e {
+            Expr::Path(n) => Some(n.as_str()),
+            Expr::Field { recv, .. } | Expr::TupleIndex { recv, .. } => self.place_base(recv),
+            Expr::Index { recv, .. } => self.place_base(recv),
+            Expr::Unary { op, expr } if op == "*" => self.place_base(expr),
+            _ => None,
+        }
+    }
+
+    /// 检查“位置表达式”内部的子表达式（下标、被解引用的引用），但不把基变量当值使用。
+    fn check_place(&mut self, e: &Expr) {
+        match e {
+            Expr::Path(_) => {}
+            Expr::Field { recv, .. } | Expr::TupleIndex { recv, .. } => self.check_place(recv),
+            Expr::Index { recv, index } => {
+                self.check_place(recv);
+                self.check_expr(index);
+            }
+            Expr::Unary { op, expr } if op == "*" => self.check_expr(expr),
+            other => self.check_expr(other),
+        }
+    }
+
+    fn borrow_from_unary(
+        &mut self,
+        op: &str,
+        inner: &Expr,
+        borrower: Option<String>,
+        line: u32,
+    ) {
+        let mutable = op == "&mut";
+        self.check_place(inner);
+        if let Some(base) = self.place_base(inner).map(|s| s.to_string()) {
+            self.add_borrow(&base, mutable, borrower, line);
+        } else {
+            self.check_expr(inner);
+        }
+    }
+
+    // ------------------------------ 条目与函数 ------------------------------
+
+    fn check_items(&mut self) {
+        let items = self.module.items.clone();
+        for item in &items {
+            match &item.kind {
+                ItemKind::Fn(f) => {
+                    self.check_fn(f, format!("fn {}", f.name));
+                }
+                ItemKind::Impl(im) => {
+                    let self_name = match &im.self_ty {
+                        Type::Named { path, .. } => path.clone(),
+                        _ => "?".to_string(),
+                    };
+                    for m in &im.methods {
+                        self.check_fn(&m.f, format!("impl {self_name}::{}", m.f.name));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn check_fn(&mut self, f: &FnItem, label: String) {
+        self.scopes = vec![HashMap::new()];
+        self.borrows.clear();
+        self.scope_depth = 0;
+        self.cur_label = label;
+        self.cur_line = f.line;
+        for p in &f.params {
+            match &p.kind {
+                ParamKind::Receiver(recv) => {
+                    let mutable = recv.starts_with("mut ")
+                        || (recv.starts_with('&') && recv.contains("mut"));
+                    self.bind_var(
+                        "self".to_string(),
+                        VarState {
+                            copy: true,
+                            mutable,
+                            moved: None,
+                        },
+                    );
+                }
+                ParamKind::Normal { name, ty } => {
+                    let copy = self.type_is_copy(ty);
+                    let mutable = matches!(
+                        ty,
+                        Type::Ref { mutable: true, .. } | Type::Ptr { mutable: true, .. }
+                    );
+                    self.bind_var(
+                        name.clone(),
+                        VarState {
+                            copy,
+                            mutable,
+                            moved: None,
+                        },
+                    );
+                }
+            }
+        }
+        self.check_block(&f.body);
+    }
+
+    // ------------------------------ 语句与块 ------------------------------
+
+    fn check_block(&mut self, b: &Block) {
+        self.push_scope();
+        for s in &b.stmts {
+            self.cur_line = s.line;
+            self.check_stmt(&s.stmt);
+        }
+        if let Some(t) = &b.tail {
+            if let Some(line) = b.tail_line {
+                self.cur_line = line;
+            }
+            self.check_value_expr(t);
+            self.end_of_stmt();
+        }
+        self.pop_scope();
+    }
+
+    fn check_stmt(&mut self, s: &Stmt) {
+        match s {
+            Stmt::Let { pat, ty, init, .. } => {
+                self.check_binding(pat, ty.as_ref(), Some(init), false);
+            }
+            Stmt::Var { pat, ty, init, .. } => {
+                self.check_binding(pat, ty.as_ref(), init.as_ref(), true);
+            }
+            Stmt::Assign { target, op, value } => self.check_assign(target, op, value),
+            Stmt::While { cond, body, .. } => {
+                self.check_expr(cond);
+                self.drop_temp_borrows();
+                self.check_loop_body(body);
+            }
+            Stmt::ForIn { pat, iter, body } => {
+                self.check_value_expr(iter);
+                self.drop_temp_borrows();
+                self.push_scope();
+                self.bind_pattern_simple(pat);
+                self.check_loop_body(body);
+                self.pop_scope();
+            }
+            Stmt::ForC {
+                init_name,
+                init,
+                cond,
+                step,
+                body,
+                ..
+            } => {
+                self.push_scope();
+                self.check_expr(init);
+                let copy = self.infer_copy(init);
+                if !init_name.is_empty() {
+                    self.bind_var(
+                        init_name.clone(),
+                        VarState {
+                            copy,
+                            mutable: true,
+                            moved: None,
+                        },
+                    );
+                }
+                self.check_expr(cond);
+                self.check_expr(step);
+                self.drop_temp_borrows();
+                self.check_loop_body(body);
+                self.pop_scope();
+            }
+            Stmt::Expr(e) => self.check_expr(e),
+        }
+        self.end_of_stmt();
+    }
+
+    fn check_binding(
+        &mut self,
+        pat: &Pattern,
+        ty: Option<&Type>,
+        init: Option<&Expr>,
+        mutable: bool,
+    ) {
+        let line = self.cur_line;
+        // 直接绑定借用：`let r = &x` / `var r = &mut x` → 借用持续到块结束
+        if let (Pattern::Ident(name), Some(Expr::Unary { op, expr })) = (pat, init) {
+            if op == "&" || op == "&mut" {
+                let copy = ty.map_or(true, |t| self.type_is_copy(t));
+                self.borrow_from_unary(op, expr, Some(name.clone()), line);
+                // 通过 `&mut` 引用可以修改所指内容（类似 Rust 中 `r[0] = ...`），
+                // 但绑定本身是否可重新赋值仍由类型检查器的 `let`/`var` 规则判定。
+                let can_write_through = mutable || op == "&mut";
+                self.bind_var(
+                    name.clone(),
+                    VarState {
+                        copy,
+                        mutable: can_write_through,
+                        moved: None,
+                    },
+                );
+                return;
+            }
+        }
+        let copy = match ty {
+            Some(t) => self.type_is_copy(t),
+            None => init.map_or(true, |e| self.infer_copy(e)),
+        };
+        if let Some(e) = init {
+            match pat {
+                Pattern::Ident(_) => self.check_value_expr(e),
+                _ => {
+                    // 解构：若初始化表达式是变量且非 Copy，整体视为移动
+                    if let Expr::Path(n) = e {
+                        if self.lookup_var(n).map_or(false, |v| !v.copy) {
+                            self.move_var(n, line);
+                        } else {
+                            self.check_expr(e);
+                        }
+                    } else {
+                        self.check_expr(e);
+                    }
+                }
+            }
+        }
+        self.bind_pattern_with_copy(pat, copy, mutable);
+    }
+
+    fn bind_pattern_with_copy(&mut self, pat: &Pattern, copy: bool, mutable: bool) {
+        match pat {
+            Pattern::Ident(name) => {
+                if name != "_" {
+                    self.bind_var(
+                        name.clone(),
+                        VarState {
+                            copy,
+                            mutable,
+                            moved: None,
+                        },
+                    );
+                }
+            }
+            Pattern::Wild | Pattern::Lit(_) => {}
+            Pattern::Tuple(ps) | Pattern::Variant { fields: ps, .. } => {
+                for p in ps {
+                    // 元素级 Copy 分类未做：按 Copy 宽松处理，避免误报
+                    self.bind_pattern_with_copy(p, true, mutable);
+                }
+            }
+            Pattern::Struct { fields, .. } => {
+                for (_, p) in fields {
+                    if let Some(p) = p {
+                        self.bind_pattern_with_copy(p, true, mutable);
+                    }
+                }
+            }
+        }
+    }
+
+    fn bind_pattern_simple(&mut self, pat: &Pattern) {
+        self.bind_pattern_with_copy(pat, true, false);
+    }
+
+    fn check_assign(&mut self, target: &Expr, op: &str, value: &Expr) {
+        let line = self.cur_line;
+        match target {
+            Expr::Path(name) => {
+                if let Some(v) = self.lookup_var(name).cloned() {
+                    if op != "=" {
+                        if let Some(ml) = v.moved {
+                            self.diag_at(
+                                "E-MOVE-USE",
+                                line,
+                                format!("变量 `{name}` 在第 {ml} 行已被移动，不能做 `{op}` 赋值"),
+                            );
+                        }
+                    }
+                    if let Some((_, bl)) = self.has_any_borrow(name) {
+                        self.diag_at(
+                            "E-ASSIGN-BORROWED",
+                            line,
+                            format!("变量 `{name}` 在第 {bl} 行被借用，借用期间不能赋值"),
+                        );
+                    }
+                    // 重新绑定借用：`r = &x` / `r = &mut x`
+                    if let Expr::Unary { op: bop, expr } = value {
+                        if bop == "&" || bop == "&mut" {
+                            self.borrow_from_unary(bop, expr, Some(name.clone()), line);
+                            if let Some(vs) = self.lookup_var_mut(name) {
+                                vs.moved = None;
+                            }
+                            return;
+                        }
+                    }
+                    self.check_value_expr(value);
+                    if let Some(vs) = self.lookup_var_mut(name) {
+                        vs.moved = None;
+                    }
+                } else {
+                    self.check_expr(value);
+                }
+            }
+            _ => {
+                if let Some(base) = self.place_base(target).map(|s| s.to_string()) {
+                    if let Some(v) = self.lookup_var(&base).cloned() {
+                        if let Some(ml) = v.moved {
+                            self.diag_at(
+                                "E-MOVE-USE",
+                                line,
+                                format!("变量 `{base}` 在第 {ml} 行已被移动，不能修改其字段/元素"),
+                            );
+                        }
+                        if !v.mutable {
+                            self.diag_at(
+                                "E-ASSIGN-IMMUTABLE",
+                                line,
+                                format!(
+                                    "`{base}` 是不可变绑定，不能修改其字段/元素；处理：用 `var {base}` 声明"
+                                ),
+                            );
+                        }
+                        if let Some((_, bl)) = self.has_any_borrow(&base) {
+                            self.diag_at(
+                                "E-ASSIGN-BORROWED",
+                                line,
+                                format!("变量 `{base}` 在第 {bl} 行被借用，借用期间不能修改"),
+                            );
+                        }
+                    }
+                }
+                self.check_place(target);
+                self.check_value_expr(value);
+            }
+        }
+    }
+
+    fn check_loop_body(&mut self, body: &Block) {
+        let before: HashMap<String, Option<u32>> = self
+            .scopes
+            .iter()
+            .flat_map(|s| s.iter().map(|(k, v)| (k.clone(), v.moved)))
+            .collect();
+        self.check_block(body);
+        let after: HashMap<String, Option<u32>> = self
+            .scopes
+            .iter()
+            .flat_map(|s| s.iter().map(|(k, v)| (k.clone(), v.moved)))
+            .collect();
+        let mut reports = Vec::new();
+        for (name, bm) in &before {
+            if bm.is_none() {
+                if let Some(Some(line)) = after.get(name) {
+                    reports.push((name.clone(), *line));
+                }
+            }
+        }
+        for (name, line) in reports {
+            self.diag_at(
+                "E-MOVE-LOOP",
+                line,
+                format!(
+                    "变量 `{name}` 在循环体内被移动，下一轮迭代会再次使用已移动的值；处理：在循环内重新绑定、改用借用或克隆"
+                ),
+            );
+        }
+    }
+
+    // ------------------------------ 表达式 ------------------------------
+
+    fn check_call_args(&mut self, args: &[Expr]) {
+        for a in args {
+            self.check_value_expr(a);
+        }
+    }
+
+    fn method_recv_kind(&self, name: &str) -> Option<RecvKind> {
+        self.methods.get(name).map(|(k, _)| *k)
+    }
+
+    fn method_mutating(&self, name: &str) -> bool {
+        match self.method_recv_kind(name) {
+            Some(RecvKind::Mut) => true,
+            Some(_) => false,
+            None => matches!(
+                name,
+                "push"
+                    | "pop"
+                    | "sort"
+                    | "reverse"
+                    | "clear"
+                    | "copy_from_slice"
+                    | "push_str"
+                    | "insert"
+                    | "remove"
+                    | "truncate"
+                    | "resize"
+                    | "swap"
+                    | "extend"
+                    | "fill"
+                    | "set"
+                    | "sort_by"
+            ),
+        }
+    }
+
+    fn check_method_call(&mut self, recv: &Expr, name: &str, args: &[Expr]) {
+        let line = self.cur_line;
+        let mark = self.borrows.len();
+        // 先求值实参：保留实参之间的临时借用（如 `f(&x, &mut x)` 冲突）
+        self.check_call_args(args);
+        // 进入接收者检查前释放实参求值产生的临时借用（近似两阶段借用，允许 `v.push(v.len())`）
+        self.borrows.truncate(mark);
+
+        // 按值接收者的方法（`self`）：移动接收者
+        if self.method_recv_kind(name) == Some(RecvKind::Value) {
+            if let Some(base) = self.place_base(recv).map(|s| s.to_string()) {
+                self.move_var(&base, line);
+            } else {
+                self.check_expr(recv);
+            }
+            return;
+        }
+
+        let mutating = self.method_mutating(name);
+        if let Some(base) = self.place_base(recv).map(|s| s.to_string()) {
+            if let Some(v) = self.lookup_var(&base).cloned() {
+                if let Some(ml) = v.moved {
+                    self.diag_at(
+                        "E-MOVE-USE",
+                        line,
+                        format!("变量 `{base}` 在第 {ml} 行已被移动，不能调用方法 `{name}`"),
+                    );
+                }
+                if mutating {
+                    if !v.mutable {
+                        self.diag_at(
+                            "E-METHOD-IMMUTABLE",
+                            line,
+                            format!(
+                                "方法 `{name}` 需要可变接收者，但 `{base}` 是不可变绑定；处理：用 `var {base}` 声明"
+                            ),
+                        );
+                    }
+                    if let Some((existing_mut, bl)) = self.has_any_borrow(&base) {
+                        let kind = if existing_mut { "可变借用" } else { "不可变借用" };
+                        self.diag_at(
+                            "E-BORROW-CONFLICT",
+                            line,
+                            format!(
+                                "变量 `{base}` 在第 {bl} 行已有{kind}，不能调用需要 `&mut self` 的方法 `{name}`"
+                            ),
+                        );
+                    }
+                } else if let Some(bl) = self.has_mut_borrow(&base) {
+                    self.diag_at(
+                        "E-USE-BORROWED-MUT",
+                        line,
+                        format!(
+                            "变量 `{base}` 在第 {bl} 行被可变借用，借用期间不能调用方法 `{name}`"
+                        ),
+                    );
+                }
+            }
+            self.check_place(recv);
+            if self.lookup_var(&base).is_some() {
+                self.borrows.push(BorrowRec {
+                    place: base,
+                    mutable: mutating,
+                    borrower: None,
+                    line,
+                    scope: self.scope_depth,
+                });
+            }
+        } else {
+            self.check_expr(recv);
+        }
+    }
+
+    fn check_expr(&mut self, e: &Expr) {
+        let line = self.cur_line;
+        match e {
+            Expr::Int(_)
+            | Expr::Float(_)
+            | Expr::Str(_)
+            | Expr::Char(_)
+            | Expr::Bool(_)
+            | Expr::Unit => {}
+            Expr::Path(name) => {
+                if self.lookup_var(name).is_some() {
+                    self.check_use(name, line);
+                }
+            }
+            Expr::Unary { op, expr } => {
+                if op == "&" || op == "&mut" {
+                    self.borrow_from_unary(op, expr, None, line);
+                } else {
+                    self.check_expr(expr);
+                }
+            }
+            Expr::Binary { lhs, rhs, .. } => {
+                self.check_expr(lhs);
+                self.check_expr(rhs);
+            }
+            Expr::Cast { expr, .. } => self.check_expr(expr),
+            Expr::Call { callee, args } => match callee.as_ref() {
+                Expr::Path(p) => {
+                    // 闭包变量调用：使用该变量（Copy），不移动
+                    if self.lookup_var(p).is_some() {
+                        self.check_use(p, line);
+                    }
+                    self.check_call_args(args);
+                }
+                other => {
+                    self.check_expr(other);
+                    self.check_call_args(args);
+                }
+            },
+            Expr::MethodCall { recv, name, args } => self.check_method_call(recv, name, args),
+            Expr::Field { recv, .. } | Expr::TupleIndex { recv, .. } => self.check_expr(recv),
+            Expr::Index { recv, index } => {
+                self.check_expr(recv);
+                self.check_expr(index);
+            }
+            Expr::Try(inner) => self.check_expr(inner),
+            Expr::Block(b) | Expr::Scope(b) => self.check_block(b),
+            Expr::If {
+                cond,
+                then,
+                else_,
+            } => {
+                self.check_expr(cond);
+                self.drop_temp_borrows();
+                let base = self.snapshot();
+                self.check_block(then);
+                let then_state = self.snapshot();
+                self.restore(&base);
+                let else_state = match else_ {
+                    Some(e) => {
+                        self.check_expr(e);
+                        self.snapshot()
+                    }
+                    None => base.clone(),
+                };
+                self.merge_branches(&base, &[then_state, else_state]);
+            }
+            Expr::IfLet {
+                pat,
+                value,
+                then,
+                else_,
+            } => {
+                self.check_value_expr(value);
+                self.drop_temp_borrows();
+                let base = self.snapshot();
+                self.push_scope();
+                self.bind_pattern_simple(pat);
+                self.check_block(then);
+                self.pop_scope();
+                let then_state = self.snapshot();
+                self.restore(&base);
+                let else_state = match else_ {
+                    Some(e) => {
+                        self.check_expr(e);
+                        self.snapshot()
+                    }
+                    None => base.clone(),
+                };
+                self.merge_branches(&base, &[then_state, else_state]);
+            }
+            Expr::Match { scrutinee, arms } => {
+                self.check_value_expr(scrutinee);
+                self.drop_temp_borrows();
+                let base = self.snapshot();
+                let mut states = Vec::new();
+                for arm in arms {
+                    self.restore(&base);
+                    self.push_scope();
+                    self.bind_pattern_simple(&arm.pat);
+                    if let Some(g) = &arm.guard {
+                        self.check_expr(g);
+                    }
+                    self.check_expr(&arm.body);
+                    self.end_of_stmt();
+                    self.pop_scope();
+                    states.push(self.snapshot());
+                }
+                self.merge_branches(&base, &states);
+            }
+            Expr::Array(elems) | Expr::Tuple(elems) => {
+                for el in elems {
+                    self.check_value_expr(el);
+                }
+            }
+            Expr::ArrayRepeat { value, len } => {
+                self.check_value_expr(value);
+                self.check_expr(len);
+            }
+            Expr::StructLit { fields, .. } => {
+                for (fname, val) in fields {
+                    match val {
+                        Some(v) => self.check_value_expr(v),
+                        None => {
+                            if let Some(v) = self.lookup_var(fname).cloned() {
+                                if v.copy {
+                                    self.check_use(fname, line);
+                                } else {
+                                    self.move_var(fname, line);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Expr::Unsafe { body, .. } => self.check_block(body),
+            Expr::Spawn(inner) => self.check_expr(inner),
+            Expr::Quant { .. } => {}
+            Expr::Closure { params, body } => {
+                self.push_scope();
+                for (name, ty) in params {
+                    let copy = ty.as_ref().map_or(true, |t| self.type_is_copy(t));
+                    self.bind_var(
+                        name.clone(),
+                        VarState {
+                            copy,
+                            mutable: false,
+                            moved: None,
+                        },
+                    );
+                }
+                self.check_expr(body);
+                self.end_of_stmt();
+                self.pop_scope();
+            }
+            Expr::Return(opt) => {
+                if let Some(e) = opt {
+                    self.check_value_expr(e);
+                }
+            }
+            Expr::Break | Expr::Continue => {}
+        }
+    }
+
+    // ------------------------------ Copy 分类 ------------------------------
+
+    fn type_is_copy(&self, t: &Type) -> bool {
+        let mut visiting = HashSet::new();
+        self.type_is_copy_in(t, &HashMap::new(), &mut visiting, 0)
+    }
+
+    fn type_is_copy_in(
+        &self,
+        t: &Type,
+        map: &HashMap<String, Type>,
+        visiting: &mut HashSet<String>,
+        depth: u32,
+    ) -> bool {
+        if depth > 24 {
+            return false;
+        }
+        match t {
+            // 引用在所有权模型里按 Copy 处理（借用记录绑定到词法作用域，不会漏报冲突）
+            Type::Ref { .. } | Type::Ptr { .. } | Type::Never | Type::Fn { .. } => true,
+            Type::Slice(_) => false,
+            Type::Array(inner, _) => self.type_is_copy_in(inner, map, visiting, depth + 1),
+            Type::Tuple(ts) => ts
+                .iter()
+                .all(|x| self.type_is_copy_in(x, map, visiting, depth + 1)),
+            Type::Named { path, args } => {
+                if let Some(actual) = map.get(path) {
+                    return self.type_is_copy_in(actual, map, visiting, depth + 1);
+                }
+                match path.as_str() {
+                    "string" | "String" | "str" | "Vec" | "Chan" => false,
+                    "bool" | "char" | "()" => true,
+                    p if Ty::is_int_name(p) || p == "f32" || p == "f64" => true,
+                    "Option" | "Result" | "Range" => args
+                        .iter()
+                        .all(|a| self.type_is_copy_in(a, map, visiting, depth + 1)),
+                    _ => {
+                        if let Some((g, ast)) = self.aliases.get(path) {
+                            let mut m = HashMap::new();
+                            for (name, a) in g.iter().zip(args.iter()) {
+                                m.insert(name.clone(), a.clone());
+                            }
+                            return self.type_is_copy_in(ast, &m, visiting, depth + 1);
+                        }
+                        if let Some((g, fields)) = self.structs.get(path) {
+                            if !visiting.insert(path.clone()) {
+                                return false;
+                            }
+                            let mut m = HashMap::new();
+                            for (name, a) in g.iter().zip(args.iter()) {
+                                m.insert(name.clone(), a.clone());
+                            }
+                            let ok = fields
+                                .iter()
+                                .all(|f| self.type_is_copy_in(f, &m, visiting, depth + 1));
+                            visiting.remove(path);
+                            return ok;
+                        }
+                        if let Some((g, variants)) = self.enums.get(path) {
+                            if !visiting.insert(path.clone()) {
+                                return false;
+                            }
+                            let mut m = HashMap::new();
+                            for (name, a) in g.iter().zip(args.iter()) {
+                                m.insert(name.clone(), a.clone());
+                            }
+                            let ok = variants.iter().all(|fs| {
+                                fs.iter()
+                                    .all(|f| self.type_is_copy_in(f, &m, visiting, depth + 1))
+                            });
+                            visiting.remove(path);
+                            return ok;
+                        }
+                        // 未知具名类型（含泛型参数）：保守视为非 Copy
+                        false
+                    }
+                }
+            }
+        }
+    }
+
+    fn infer_copy(&self, e: &Expr) -> bool {
+        match e {
+            Expr::Int(_) | Expr::Float(_) | Expr::Bool(_) | Expr::Char(_) | Expr::Unit => true,
+            Expr::Str(_) => false,
+            Expr::Array(es) | Expr::Tuple(es) => es.iter().all(|x| self.infer_copy(x)),
+            Expr::ArrayRepeat { value, .. } => self.infer_copy(value),
+            Expr::Path(n) => {
+                if let Some(v) = self.lookup_var(n) {
+                    v.copy
+                } else if let Some(t) = self.consts.get(n) {
+                    self.type_is_copy(t)
+                } else {
+                    true
+                }
+            }
+            Expr::Unary { op, expr } => {
+                if op == "&" || op == "&mut" || op == "*" {
+                    true
+                } else {
+                    self.infer_copy(expr)
+                }
+            }
+            Expr::Binary { .. } | Expr::Cast { .. } => true,
+            Expr::Call { callee, args } => match callee.as_ref() {
+                Expr::Path(p) => match p.as_str() {
+                    "Vec::new" | "Vec::with_capacity" | "String::new" | "String::from"
+                    | "Chan::new" => false,
+                    "Some" | "Ok" | "Err" => {
+                        args.first().map_or(true, |a| self.infer_copy(a))
+                    }
+                    "min" | "max" | "abs" | "println" | "print" | "eprintln" | "assert"
+                    | "panic" => true,
+                    _ => {
+                        let base = p.rsplit("::").next().unwrap_or(p.as_str());
+                        if let Some((_, ret)) = self.fns.get(base) {
+                            self.type_is_copy(ret)
+                        } else if let Some((_, ret)) = self.fns.get(p.as_str()) {
+                            self.type_is_copy(ret)
+                        } else if p.contains("::") {
+                            // 关联函数（`Type::new(...)`）的返回类型按方法表估计
+                            self.methods
+                                .get(base)
+                                .map_or(true, |(_, ret)| self.type_is_copy(ret))
+                        } else {
+                            true
+                        }
+                    }
+                },
+                _ => true,
+            },
+            Expr::MethodCall { recv, name, args } => match name.as_str() {
+                "clone" => !self.infer_copy(recv),
+                "to_vec" | "to_string" | "trim" | "to_lowercase" | "to_uppercase" | "repeat"
+                | "join" | "split" => false,
+                "parse_i64" | "as_bytes" | "first" | "last" | "pop" | "len" | "capacity"
+                | "is_empty" | "contains" | "starts_with" | "ends_with" | "is_some"
+                | "is_none" | "is_ok" | "is_err" | "count_ones" | "abs" => true,
+                "unwrap_or" => args.first().map_or(true, |a| self.infer_copy(a)),
+                _ => {
+                    if let Some((_, ret)) = self.methods.get(name) {
+                        self.type_is_copy(ret)
+                    } else {
+                        true
+                    }
+                }
+            },
+            Expr::StructLit { path, .. } => {
+                if let Some((en, _)) = path.split_once("::") {
+                    if let Some((g, variants)) = self.enums.get(en) {
+                        let mut visiting = HashSet::new();
+                        let m = HashMap::new();
+                        let _ = g;
+                        return variants.iter().all(|fs| {
+                            fs.iter()
+                                .all(|f| self.type_is_copy_in(f, &m, &mut visiting, 0))
+                        });
+                    }
+                }
+                self.type_is_copy(&Type::Named {
+                    path: path.clone(),
+                    args: Vec::new(),
+                })
+            }
+            _ => true,
+        }
+    }
+}
+
+fn generic_names(g: &Generics) -> Vec<String> {
+    g.params
+        .iter()
+        .filter_map(|p| match p {
+            GenericParam::Type { name, .. } => Some(name.clone()),
+            GenericParam::Lifetime(_) => None,
+        })
+        .collect()
+}
+
+fn fn_sig_types(f: &FnItem) -> (Vec<Type>, Type) {
+    let params: Vec<Type> = f
+        .params
+        .iter()
+        .filter_map(|p| match &p.kind {
+            ParamKind::Normal { ty, .. } => Some(ty.clone()),
+            ParamKind::Receiver(_) => None,
+        })
+        .collect();
+    let ret = f.ret.clone().unwrap_or(Type::Tuple(Vec::new()));
+    (params, ret)
+}
+
+fn receiver_kind(f: &FnItem) -> RecvKind {
+    for p in &f.params {
+        if let ParamKind::Receiver(recv) = &p.kind {
+            if recv.starts_with('&') {
+                return if recv.contains("mut") {
+                    RecvKind::Mut
+                } else {
+                    RecvKind::Shared
+                };
+            }
+            return RecvKind::Value;
+        }
+    }
+    RecvKind::Shared
+}

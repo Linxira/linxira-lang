@@ -12,7 +12,7 @@ impl<A, B> Pair<A, B> {
         return Pair { first, second }
     }
 
-    fn swap(self) -> Pair<B, A> {
+    fn swap(&self) -> Pair<B, A> {
         return Pair { first: self.second, second: self.first }
     }
 }

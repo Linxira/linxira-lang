@@ -40,19 +40,19 @@ fn print_help() {
 
 用法:
   linx parse [--dump] <文件.lin|.linx>...   解析并校验语法
-  linx check <文件.lin|.linx>...            语法 + 文件头/扩展名/导入方向规则 + 类型检查
-  linx run [--gc=mark-sweep|off] [--gc-stats] <文件.lin|.linx>
+  linx check <文件.lin|.linx>...            语法 + 规则 + 类型检查（含跨模块签名）+ `.lin` 所有权/借用检查
+  linx run [--gc=mark-sweep|generational|off] [--gc-stats] <文件.lin|.linx>
                                            `.linx`：base 子集 + 托管堆 GC；`.lin`：checked 基本子集 + 无 GC（固定 off）
   linx debug [--script <file>] [--break <file:line>]... [--break-fn <name>]
              [--stop-on-entry] [--trace-events] [--gc=<strategy>]
-             [--keep-going] [--allow-call] <文件.linx>
+             [--keep-going] [--allow-call] <文件.lin|.linx>
                                            CLI 调试器（断点/单步/print/locals/bt/list，支持脚本与 NDJSON 事件）
   linx lsp [--stdio]                         LSP 服务器（stdio JSON-RPC：诊断/跳转定义/hover 生效层级来源）
   linx version                              版本
 
 说明:
   --dump        打印 AST（调试用）
-  --gc=...      选择 GC 策略：mark-sweep（`.linx` 缺省，非移动）/ off（关闭回收，对照用；`.lin` 固定 off）
+  --gc=...      选择 GC 策略：mark-sweep（`.linx` 缺省，非移动）/ generational（分代对照，非移动）/ off（关闭回收，对照用；`.lin` 固定 off）
   --gc-stats    运行结束后向 stderr 打印 GC 统计
   --stdio       与编辑器经标准输入输出通信（缺省即 stdio）
   退出码：0 成功；1 有诊断/运行错误；2 用法错误"
@@ -71,7 +71,7 @@ fn cmd_run(args: &[String]) -> ExitCode {
         } else if a == "--gc-stats" {
             gc_stats = true;
         } else if a.starts_with("--") {
-            eprintln!("error: 未知参数 `{a}`\n\n用法: linx run [--gc=mark-sweep|off] [--gc-stats] <文件.lin|.linx>");
+            eprintln!("error: 未知参数 `{a}`\n\n用法: linx run [--gc=mark-sweep|generational|off] [--gc-stats] <文件.lin|.linx>");
             return ExitCode::from(2);
         } else {
             files.push(a.clone());
@@ -79,7 +79,7 @@ fn cmd_run(args: &[String]) -> ExitCode {
     }
     if files.is_empty() {
         eprintln!(
-            "error: 缺少文件路径\n\n用法: linx run [--gc=mark-sweep|off] [--gc-stats] <文件.lin|.linx>"
+            "error: 缺少文件路径\n\n用法: linx run [--gc=mark-sweep|generational|off] [--gc-stats] <文件.lin|.linx>"
         );
         return ExitCode::from(2);
     }
@@ -122,9 +122,12 @@ fn cmd_run(args: &[String]) -> ExitCode {
                 if gc_stats {
                     let g = &outcome.gc;
                     eprintln!(
-                        "[gc] policy={} collections={} collected={} live={} bytes={} allocs={}",
+                        "[gc] policy={} collections={} minor={} major={} promoted={} collected={} live={} bytes={} allocs={}",
                         g.policy,
                         g.collections,
+                        g.minor_collections,
+                        g.major_collections,
+                        g.promoted,
                         g.collected,
                         g.live_objects,
                         g.bytes_live,
@@ -263,7 +266,8 @@ pub(crate) fn analyze_source(file: &str, src: &str) -> Vec<Diag> {
         }
     };
     let mut diags = check_rules(file, &module);
-    for td in linx_types::check_module(&module) {
+    let (deps, dep_diags) = linx_types::resolve_imports(Path::new(file), &module);
+    for td in dep_diags {
         let message = if td.context.is_empty() {
             td.message
         } else {
@@ -275,6 +279,35 @@ pub(crate) fn analyze_source(file: &str, src: &str) -> Vec<Diag> {
             col: 0,
             message,
         });
+    }
+    for td in linx_types::check_module_with_deps(&module, &deps) {
+        let message = if td.context.is_empty() {
+            td.message
+        } else {
+            format!("{}: {}", td.context, td.message)
+        };
+        diags.push(Diag {
+            code: td.code,
+            line: td.line,
+            col: 0,
+            message,
+        });
+    }
+    // `.lin`（默认 checked）与显式非 base 层级启用最小所有权/借用检查。
+    if module_info(file, &module).tier != "base" {
+        for td in linx_types::check_borrow(&module) {
+            let message = if td.context.is_empty() {
+                td.message
+            } else {
+                format!("{}: {}", td.context, td.message)
+            };
+            diags.push(Diag {
+                code: td.code,
+                line: td.line,
+                col: 0,
+                message,
+            });
+        }
     }
     diags
 }

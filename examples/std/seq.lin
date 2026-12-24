@@ -1,0 +1,2 @@
+// 标准库占位：`std/seq.lin`（M1 只保证 proved 草案示例可解析；序列规格库随后补齐）
+module seq @safe

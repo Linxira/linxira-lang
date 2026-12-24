@@ -3,7 +3,7 @@
 同一套基本语言特性在**两个档位**各写一遍，成对验证：
 
 - `gc/fNN_*.linx`：`.linx` 有 GC 档，默认 `@tier(base)`，在托管堆 + mark-sweep 上运行；
-- `nogc/fNN_*.lin`：`.lin` 无 GC 档，默认 `@tier(checked)`，运行固定关闭回收（`--gc=off`）。
+- `nogc/fNN_*.lin`：`.lin` 无 GC 档，默认 `@tier(checked)`，运行固定关闭回收（`--gc=off`），并在 `linx check` 时接受最小所有权/借用检查。
 
 每对文件除模块头属性（`@safe` / `@tier(checked)`）与注释外**程序一致、输出一致**；`cargo test` 会成对运行并断言输出相同（`linx-eval/tests/forms.rs`）。
 
@@ -31,5 +31,5 @@ cargo test --test forms   # 成对运行 10 对并比对期望输出
 
 ## 边界
 
-- `.lin` 目前执行的是**基本语言子集**：`linx check` 仍只做规则 + 单模块类型检查，**借用/所有权检查尚未实现**；`.lin` 运行固定 `--gc=off`，`--gc=mark-sweep` 会被 `E-RUN-GC-POLICY` 拒绝。
+- `.lin` 目前执行的是**基本语言子集**：`linx check` 做规则 + 类型检查（含跨模块签名解析）+ 最小所有权/借用检查（移动/借用冲突/可变性/循环内移动；借用按块作用域释放，尚未做 NLL 与生命周期推理）；`.lin` 运行固定 `--gc=off`，`--gc=mark-sweep`/`--gc=generational` 会被 `E-RUN-GC-POLICY` 拒绝。
 - `proved`（数学验证）尚未开工；`tour/proved.lin`、`insert_sort.lin` 仍只验证语法与类型。

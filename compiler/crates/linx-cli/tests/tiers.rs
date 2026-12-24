@@ -115,3 +115,28 @@ fn debug_lin_rejects_gc_flag() {
     assert_eq!(out.status.code(), Some(1));
     assert!(stderr(&out).contains("E-DEBUG-GC-POLICY"), "{}", stderr(&out));
 }
+
+#[test]
+fn generational_gc_is_selectable_and_reported() {
+    let out = linx(&[
+        "run",
+        "--gc=generational",
+        "--gc-stats",
+        "examples/gc_stress.linx",
+    ]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(stdout(&out).contains("kept = 2000"), "{}", stdout(&out));
+    let err = stderr(&out);
+    assert!(err.contains("policy=generational"), "{err}");
+    assert!(err.contains("minor="), "{err}");
+    assert!(err.contains("major="), "{err}");
+    assert!(err.contains("promoted="), "{err}");
+
+    let lin = linx(&[
+        "run",
+        "--gc=generational",
+        "examples/forms/nogc/f01_values.lin",
+    ]);
+    assert_eq!(lin.status.code(), Some(1));
+    assert!(stderr(&lin).contains("E-RUN-GC-POLICY"), "{}", stderr(&lin));
+}

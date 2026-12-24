@@ -2,7 +2,7 @@
 
 > 目标：**IDE-first，但不是另写一个分析器**——LSP 服务器与 CLI/CI 共用同一个编译器内核（同一套查询、同一套诊断、同一套规则），从 M1 就存在。CLI 调试器、TUI 调试界面、REPL 与 `std.cli`/`std.tui` 见 [10-cli-tui.md](10-cli-tui.md)。
 >
-> **实现状态（M1 子集）**：`linx lsp [--stdio]` 已落地（`compiler/crates/linx-cli/src/lsp.rs` + 零依赖 `json.rs`），与 `linx check` 共用 `analyze_source`（语法 + 扩展名/层级/单向导入规则 + 类型检查）。已实现：`initialize` / `initialized` / `didOpen` / `didChange`（Full 同步）/ `didClose` / `publishDiagnostics`（带 range、错误码与 `source: "linx"`）/ `hover`（模块头显示生效层级及其来源、纪律、`@safe`、导入方向；函数名显示签名与定义模块的层级来源）/ `definition`（同模块函数与直接 `import` 的 `pub` 函数，支持 `mod::fn`）/ `shutdown` / `exit`；2 个协议级集成测试。尚未实现：增量同步与错误恢复 CST、补全、inlay hints、semantic tokens、code actions、跨文件引用、查询图增量（当前每次请求/编辑单文件重算）、VS Code 扩展。
+> **实现状态（M1 子集）**：`linx lsp [--stdio]` 已落地（`compiler/crates/linx-cli/src/lsp.rs` + 零依赖 `json.rs`），与 `linx check` 共用 `analyze_source`（语法 + 扩展名/层级/单向导入规则 + 类型检查 + 跨模块签名解析 + checked 档最小所有权/借用检查）。已实现：`initialize` / `initialized` / `didOpen` / `didChange`（Full 同步）/ `didClose` / `publishDiagnostics`（带 range、错误码与 `source: "linx"`）/ `hover`（模块头显示生效层级及其来源、纪律、`@safe`、导入方向；函数名显示签名与定义模块的层级来源）/ `definition`（同模块函数与直接 `import` 的 `pub` 函数，支持 `mod::fn`）/ `shutdown` / `exit`；2 个协议级集成测试。尚未实现：增量同步与错误恢复 CST、补全、inlay hints、semantic tokens、code actions、跨文件引用、查询图增量（当前每次请求/编辑全量重算，依赖按 import 重新读取）、VS Code 扩展；借用检查的 range 目前定位到整行。
 
 ## 1. 原则
 

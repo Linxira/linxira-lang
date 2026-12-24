@@ -113,3 +113,48 @@ fn loop_with_specs(xs: &[i32]) -> i32 {
     let m = parse(src).expect("应能解析带契约的 unsafe 与带规格的 while");
     assert_eq!(m.items.len(), 2);
 }
+
+#[test]
+fn recovering_parser_collects_multiple_item_errors_and_keeps_later_items() {
+    let src = "module rec\n\nfn broken() -> i64 {\n    let x = @\n}\n\nfn good(a: i64) -> i64 {\n    return a + 1\n}\n\nfn also_bad() {\n    while {\n    }\n}\n\nstruct S { x: i64 }\n";
+    // 严格解析仍只返回首个错误
+    assert!(linx_syntax::parse(src).is_err());
+    let (m, diags) = linx_syntax::parse_recovering(src);
+    let m = m.expect("模块头合法时应返回部分模块");
+    assert!(diags.len() >= 2, "应收集到多个语法错误：{diags:?}");
+    let fns: Vec<&str> = m
+        .items
+        .iter()
+        .filter_map(|i| match &i.kind {
+            linx_syntax::ast::ItemKind::Fn(f) => Some(f.name.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(fns.contains(&"good"), "合法条目应保留：{fns:?}");
+    assert!(!fns.contains(&"broken"), "出错条目应被丢弃：{fns:?}");
+    assert!(
+        m.items
+            .iter()
+            .any(|i| matches!(&i.kind, linx_syntax::ast::ItemKind::Struct(s) if s.name == "S")),
+        "后续结构体应被解析"
+    );
+    assert!(
+        diags[0].line >= 3 && diags[0].line <= 4,
+        "首个错误应定位到出错条目附近：{:?}",
+        diags[0]
+    );
+}
+
+#[test]
+fn recovering_parser_handles_invalid_import_line_and_continues() {
+    let src = "module rec2\n\nimport bad_syntax\n\nfn ok() -> i64 {\n    return 7\n}\n";
+    let (m, diags) = linx_syntax::parse_recovering(src);
+    let m = m.expect("应返回部分模块");
+    assert!(!diags.is_empty(), "应报告 import 语法错误");
+    assert!(
+        m.items
+            .iter()
+            .any(|i| matches!(&i.kind, linx_syntax::ast::ItemKind::Fn(f) if f.name == "ok")),
+        "后续函数应被解析"
+    );
+}

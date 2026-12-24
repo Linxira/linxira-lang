@@ -20,6 +20,27 @@ pub fn parse(src: &str) -> Result<Module, Diagnostic> {
     p.parse_file()
 }
 
+/// 条目级错误恢复解析：跳过出错的顶层条目并继续解析后续条目，
+/// 返回部分模块与全部语法诊断（供 LSP 在存在语法错误时继续提供符号/补全/hover）。
+/// 注意：当前恢复粒度是顶层 `fn/struct/enum/...` 条目；出错条目本身被丢弃，
+/// 同一函数体内的后续合法条目不会被保留（这不是完整 CST，后续可细化到语句级）。
+pub fn parse_recovering(src: &str) -> (Option<Module>, Vec<Diagnostic>) {
+    let toks = match lex(src) {
+        Ok(t) => t,
+        Err(d) => return (None, vec![d]),
+    };
+    let mut p = Parser {
+        toks,
+        pos: 0,
+        no_struct: false,
+        no_fat_arrow: false,
+    };
+    match p.parse_file_recovering() {
+        Ok((m, diags)) => (Some(m), diags),
+        Err(d) => (None, vec![d]),
+    }
+}
+
 /// 解析单个表达式（供字符串插值等场景复用）。
 pub fn parse_expr(src: &str) -> Result<Expr, Diagnostic> {
     let toks = lex(src)?;
@@ -238,6 +259,98 @@ impl Parser {
             imports,
             items,
         })
+    }
+
+    /// 容错版 `parse_file`：模块头/属性严格解析；import 与顶层条目出错时记录诊断、
+    /// 跳到下一行行首的顶层条目起始 token 继续解析。
+    fn parse_file_recovering(&mut self) -> Result<(Module, Vec<Diagnostic>), Diagnostic> {
+        self.expect_kw(Kw::Module, "模块声明")?;
+        let name = self.expect_ident()?;
+        let mut attrs = Vec::new();
+        while self.at(&Tok::At) && !self.peek().newline_before {
+            attrs.push(self.parse_attr()?);
+        }
+        let mut diags: Vec<Diagnostic> = Vec::new();
+        let mut imports = Vec::new();
+        while self.at_kw(Kw::Import) {
+            let start = self.pos;
+            match self.parse_import() {
+                Ok(i) => imports.push(i),
+                Err(d) => {
+                    diags.push(d);
+                    self.recover_to_next_line_item();
+                    if self.pos <= start {
+                        self.bump();
+                    }
+                }
+            }
+        }
+        let mut items = Vec::new();
+        loop {
+            self.skip_semis();
+            if self.at(&Tok::Eof) {
+                break;
+            }
+            let start = self.pos;
+            match self.parse_item() {
+                Ok(item) => items.push(item),
+                Err(d) => {
+                    diags.push(d);
+                    self.recover_to_next_line_item();
+                    if self.pos <= start {
+                        self.bump();
+                    }
+                }
+            }
+        }
+        Ok((
+            Module {
+                name,
+                attrs,
+                imports,
+                items,
+            },
+            diags,
+        ))
+    }
+
+    fn at_top_item_start(&self) -> bool {
+        matches!(
+            self.peek().kind,
+            Tok::Kw(
+                Kw::Fn
+                    | Kw::Unsafe
+                    | Kw::Spec
+                    | Kw::Lemma
+                    | Kw::Struct
+                    | Kw::Enum
+                    | Kw::Trait
+                    | Kw::Impl
+                    | Kw::Type
+                    | Kw::Const
+                    | Kw::Static
+                    | Kw::Extern
+                    | Kw::Pub
+                    | Kw::Import
+            ) | Tok::At
+        )
+    }
+
+    /// 错误恢复同步点：跳过当前出错条目剩余 token，停在下一行行首（col == 1）
+    /// 的顶层条目关键字/属性/import，或文件末尾。至少消费一个 token 保证前进。
+    fn recover_to_next_line_item(&mut self) {
+        if self.at(&Tok::Eof) {
+            return;
+        }
+        let start_line = self.peek().line;
+        self.bump();
+        while !self.at(&Tok::Eof) {
+            let t = self.peek();
+            if t.newline_before && t.col <= 1 && t.line > start_line && self.at_top_item_start() {
+                break;
+            }
+            self.bump();
+        }
     }
 
     fn parse_import(&mut self) -> Result<Import, Diagnostic> {

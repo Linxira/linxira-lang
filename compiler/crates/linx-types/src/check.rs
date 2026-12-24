@@ -1922,6 +1922,12 @@ impl Checker {
                 }
                 return Ty::Str;
             }
+            "args" => {
+                if !args.is_empty() {
+                    self.diag("E-ARITY", "`args` 不接受参数");
+                }
+                return Ty::named("Vec", vec![Ty::Str]);
+            }
             "read_file" => {
                 let ts = self.infer_args(args, env);
                 if ts.len() != 1 {

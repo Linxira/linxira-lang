@@ -85,11 +85,22 @@ fn parse_expr(s: string, pos: i64) -> R {
 }
 
 fn main() {
-    // 待编译的表达式（真编译器后续从源码文件读取；stage0 先用内嵌样例验证链路）
-    let src = "1 + 2 * (3 - 1)"
-    let r = parse_expr(src, 0)
-    let rest = skip_ws(src, r.pos)
-    if rest != src.len() {
+    // 默认内嵌样例；若命令行给了文件（`linx run tiny_compiler.linx -- expr.txt`）则读取该文件。
+    var src = "1 + 2 * (3 - 1)"
+    let argv = args()
+    if argv.len() > 0 {
+        let fr = read_file(argv[0])
+        if fr.is_ok() {
+            src = fr.unwrap()
+        } else {
+            println("error: cannot read {argv[0]}")
+            return
+        }
+    }
+    let input = src.trim()
+    let r = parse_expr(input, 0)
+    let rest = skip_ws(input, r.pos)
+    if rest != input.len() {
         println("error: trailing input at {rest}")
         return
     }

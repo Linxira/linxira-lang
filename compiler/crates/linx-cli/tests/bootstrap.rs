@@ -30,3 +30,26 @@ fn stage0_tiny_compiler_runs_and_emits_c() {
         "应把 1 + 2 * (3 - 1) 按优先级降为 C 表达式：{stdout}"
     );
 }
+
+#[test]
+fn stage0_compiler_reads_source_file_from_args() {
+    let dir = std::env::temp_dir().join(format!("linx_stage0_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let expr = dir.join("expr.txt");
+    std::fs::write(&expr, "1 + 2 * 3\n").unwrap();
+    let prog = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../bootstrap/stage0/tiny_compiler.linx");
+    let out = Command::new(env!("CARGO_BIN_EXE_linx"))
+        .args([
+            "run",
+            prog.to_string_lossy().as_ref(),
+            "--",
+            expr.to_string_lossy().as_ref(),
+        ])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(stdout.contains("((1 + (2 * 3)))"), "{stdout}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

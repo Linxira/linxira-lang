@@ -129,6 +129,8 @@ pub struct Interp {
     debug_quit: bool,
     /// REPL 的持久顶层环境（首次求值时创建）。
     repl_env: Option<Env>,
+    /// 传给脚本的额外命令行参数（`linx run file -- args...`），供 `args()` 内建读取。
+    script_args: Vec<String>,
 }
 
 impl Default for Interp {
@@ -184,6 +186,7 @@ impl Interp {
             sources: HashMap::new(),
             debug_quit: false,
             repl_env: None,
+            script_args: Vec::new(),
         })
     }
 
@@ -206,9 +209,19 @@ impl Interp {
     }
 
     pub fn run_file_with(path: &Path, gc: &str) -> Result<RunOutcome, String> {
+        Self::run_file_with_args(path, gc, &[])
+    }
+
+    /// 带脚本参数运行（`linx run file -- args...`，内建 `args()` 可见）。
+    pub fn run_file_with_args(
+        path: &Path,
+        gc: &str,
+        args: &[String],
+    ) -> Result<RunOutcome, String> {
         let canon =
             fs::canonicalize(path).map_err(|e| format!("无法读取 {}: {e}", path.display()))?;
         let mut interp = Interp::with_gc(gc)?;
+        interp.script_args = args.to_vec();
         let main_module = interp.load_file(&canon)?;
         interp.run_main(&main_module)?;
         let gc_stats = interp.gc_counters();
@@ -1315,6 +1328,17 @@ impl Interp {
                     }
                 }
                 return Ok(Value::Unit);
+            }
+            "args" => {
+                if !args.is_empty() {
+                    return err("args 不接受参数");
+                }
+                let vals: Vec<Value> = self
+                    .script_args
+                    .iter()
+                    .map(|s| Value::Str(s.clone()))
+                    .collect();
+                return Ok(self.mk_vec(vals));
             }
             "read_file" => {
                 let Some(Value::Str(path)) = args.first() else {

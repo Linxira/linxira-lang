@@ -52,7 +52,7 @@ fn print_help() {
                                           语法 + 规则 + 类型检查（含跨模块签名）+ `.lin` 所有权/借用检查；json 输出无状态诊断数组
   linx build [--emit=c] [-o <out.c>] <文件.lin|.linx>
                                            最小 C 后端（标量/控制流/函数/println；不支持项报 E-BUILD-UNSUPPORTED）
-  linx run [--gc=mark-sweep|generational|off] [--gc-stats] <文件.lin|.linx>
+  linx run [--gc=mark-sweep|generational|off] [--gc-stats] <文件.lin|.linx> [-- 脚本参数...]
                                            `.linx`：base 子集 + 托管堆 GC；`.lin`：checked 基本子集 + 无 GC（固定 off）
   linx repl [--gc=mark-sweep|generational|off] [--gc-stats] [--script <file>]
                                            交互式求值（持久绑定；`:` 命令见 `:help`）
@@ -78,7 +78,17 @@ fn cmd_run(args: &[String]) -> ExitCode {
     let mut gc_explicit = false;
     let mut gc_stats = false;
     let mut files: Vec<String> = Vec::new();
+    let mut script_args: Vec<String> = Vec::new();
+    let mut after_dd = false;
     for a in args {
+        if after_dd {
+            script_args.push(a.clone());
+            continue;
+        }
+        if a == "--" {
+            after_dd = true;
+            continue;
+        }
         if let Some(val) = a.strip_prefix("--gc=") {
             gc = val.to_string();
             gc_explicit = true;
@@ -131,7 +141,7 @@ fn cmd_run(args: &[String]) -> ExitCode {
             failed = true;
             continue;
         }
-        match linx_eval::Interp::run_file_with(Path::new(file), &policy) {
+        match linx_eval::Interp::run_file_with_args(Path::new(file), &policy, &script_args) {
             Ok(outcome) => {
                 print!("{}", outcome.stdout);
                 eprint!("{}", outcome.stderr);

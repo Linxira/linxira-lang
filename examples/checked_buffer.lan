@@ -1,0 +1,48 @@
+// Rust 态：owned + checked
+// 目标：无 GC 的内存安全；unsafe 必须带契约；safe 模块可传递认证。
+module buffer @tier(checked, discipline = owned) safe
+
+pub struct Buffer {
+    data: Vec<u8>,
+    len: usize,
+}
+
+impl Buffer {
+    pub fn with_capacity(cap: usize) -> Buffer {
+        return Buffer { data: Vec::with_capacity(cap), len: 0 }
+    }
+
+    pub fn len(&self) -> usize {
+        return self.len
+    }
+
+    pub fn push(&mut self, byte: u8) -> Result<(), u8> {
+        if self.len == self.data.capacity() {
+            return Err(byte)
+        }
+        // safe：写入已分配容量，边界由上面的分支保证
+        unsafe[pre: self.len < self.data.capacity()] {
+            self.data.push(byte)
+        }
+        self.len += 1
+        return Ok(())
+    }
+
+    // 导出带契约的 unsafe 函数：调用方必须满足 pre
+    unsafe[pre: idx < self.len, post: result == self.data[idx]]
+    pub fn get_unchecked(&self, idx: usize) -> &u8 {
+        // 在 unsafe 能力下绕过边界检查读取
+        return &self.data[idx]
+    }
+
+    // 安全封装：把契约责任在内部消化
+    pub fn get(&self, idx: usize) -> Option<&u8> {
+        if idx < self.len {
+            // 进入 unsafe 块时必须给出 pre；此处在 checked 下编译为调试断言
+            unsafe[pre: idx < self.len] {
+                return Some(self.get_unchecked(idx))
+            }
+        }
+        return None
+    }
+}

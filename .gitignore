@@ -1,0 +1,19 @@
+# WorkBuddy 项目内部数据（记忆、会话）不纳入版本控制
+.workbuddy/
+
+# 构建产物
+/target/
+/build/
+/dist/
+*.lanproof
+*.o
+*.obj
+*.exe
+*.out
+
+# 编辑器 / 系统
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp

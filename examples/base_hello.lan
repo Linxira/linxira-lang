@@ -1,0 +1,29 @@
+// Go 态：trace + base
+// 目标：无任何生命周期/所有权标注，读起来像 Go。
+module hello @tier(base)
+
+fn divide(a: i64, b: i64) -> Result<i64, string> {
+    if b == 0 {
+        return Err("division by zero")
+    }
+    return Ok(a / b)
+}
+
+fn main() {
+    let who = "world"
+    println("hello, {who}")
+
+    // `:=` 是 var 的简写；let 不可变
+    let xs = [1, 2, 3, 4, 5]
+    var sum = 0
+    for x in xs {
+        sum += x
+    }
+    println("sum = {sum}")
+
+    // 错误处理：`?` 只做值传播
+    match divide(10, 2) {
+        Ok(v) => println("10 / 2 = {v}"),
+        Err(e) => println("error: {e}"),
+    }
+}

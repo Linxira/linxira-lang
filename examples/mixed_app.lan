@@ -1,0 +1,59 @@
+// 混合程序：同一工程里 base / checked / proved 三层共存
+// 演示：跨层调用、gc 效果边界、信任账本。
+
+// ---- 层 1：proved（owned）——核心算法，带证明 ----
+module math_core @tier(proved, discipline = owned)
+
+pub spec fn gcd_rel(a: i64, b: i64, g: i64) -> Prop {
+    g > 0 && a % g == 0 && b % g == 0 && forall |d: i64| (d > 0 && a % d == 0 && b % d == 0) => d <= g
+}
+
+pub fn gcd(a: i64, b: i64) -> i64
+    requires a > 0 && b > 0
+    ensures  gcd_rel(a, b, result)
+{
+    // 欧几里得算法（实现略）
+    ...
+} proof {
+    ...
+}
+
+// ---- 层 2：checked（owned）——系统边界，带 unsafe 契约 ----
+module codec @tier(checked, discipline = owned) safe
+
+// 调用 proved 模块：其 ensures 作为契约被信任；若未随本次构建验证，
+// 在信任账本中标记为 assumed。
+pub fn encode_ratio(num: i64, den: i64) -> Result<Vec<u8>, string> {
+    if num <= 0 || den <= 0 {
+        return Err("non-positive")
+    }
+    let g = math_core::gcd(num, den)   // 前置条件由分支保证；proved 下会是证明义务
+    let (n, d) = (num / g, den / g)
+    var out: Vec<u8> = Vec::new()
+    out.push((n & 0xff) as u8)
+    out.push((d & 0xff) as u8)
+    return Ok(out)
+}
+
+// ---- 层 3：base（trace）——应用层，只要 Go 的手感 ----
+module app @tier(base) effect gc
+
+import codec
+
+fn main() {
+    let pairs = [(6, 8), (10, 4), (7, 13)]
+    for (n, d) in pairs {
+        match codec::encode_ratio(n, d) {
+            Ok(bytes) => println("{n}/{d} -> {bytes:?}"),
+            Err(e) => println("err: {e}"),
+        }
+    }
+}
+
+// 说明：
+//  - app 是 base 层，调用 checked 的 codec 无需额外声明（高层向下调用自由）。
+//  - codec 是 owned 纪律且未声明 effect gc：若它调用任何 trace 模块会编译报错。
+//  - `lan audit --trust mixed_app.lan` 预期列出：
+//      1) math_core::gcd 的 ensures（状态取决于是否随本次构建验证：verified / assumed）
+//      2) 任何空契约 unsafe（本案无）
+//      3) 内核与求解器版本

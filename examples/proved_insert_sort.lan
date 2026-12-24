@@ -1,0 +1,41 @@
+// Lean 态：owned + proved（Verus 路线）
+// 目标：同一语法中写规格与证明；自动优先、tactic 逃生、内核裁决。
+module insert_sort @tier(proved, discipline = owned)
+
+import logic.seq
+
+spec fn sorted(xs: Seq<i32>) -> Prop {
+    forall |i: int, j: int| 0 <= i && i < j && j < xs.len() => xs[i] <= xs[j]
+}
+
+// 插入排序：长度保持 + 有序 + 多重集保持不变
+fn insert_sort(xs: Vec<i32>) -> Vec<i32>
+    requires xs.len() <= 1_000_000
+    ensures  result.len() == xs.len()
+    ensures  sorted(result.to_seq())
+    ensures  result.to_seq().permutation_of(xs.to_seq())
+{
+    let mut out: Vec<i32> = Vec::new()
+    // 循环不变式：out 是已处理前缀的有序排列
+    var i = 0
+    while i < xs.len()
+        invariant i <= xs.len()
+        invariant out.len() == i
+        invariant sorted(out.to_seq())
+        invariant out.to_seq().permutation_of(xs.to_seq().slice(0, i))
+        decreases xs.len() - i
+    {
+        // 插入 xs[i] 到 out 中保持有序（实现细节略）
+        insert_into_sorted(&mut out, xs[i])
+        i += 1
+    }
+    return out
+} proof {
+    // 缺省：全部义务交 SMT（序列/多重集片段）。
+    // 若 SMT 不收敛，可在此给出结构化证明或用引理：
+    //
+    //   apply insert_into_sorted_preserves_invariant;
+    //   ...
+    //
+    // 不允许悄悄跳过：未完成必须显式写 admit（记入信任账本）。
+}

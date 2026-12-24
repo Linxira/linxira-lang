@@ -379,11 +379,7 @@ fn gen_expr_stmt(g: &mut Gen, e: &Expr, indent: usize, out: &mut String) -> Resu
                     }
                     match a {
                         Expr::Str(s) => {
-                            if s.contains('{') {
-                                return Err("C 后端暂不支持字符串插值".to_string());
-                            }
-                            out.push_str(&format!("{pad}puts(\"{}\");\n", c_escape(s)));
-                            return Ok(());
+                            return gen_println_str(g, s, indent, out);
                         }
                         other => {
                             let v = gen_expr(g, other)?;
@@ -405,6 +401,74 @@ fn gen_expr_stmt(g: &mut Gen, e: &Expr, indent: usize, out: &mut String) -> Resu
             Ok(())
         }
     }
+}
+
+
+/// `println("literal {var} ...")`：仅支持 `{ident}` 形式的整数局部变量插值，
+/// 生成单条 `printf`（字面量中的 `%` 转义为 `%%`，变量用 `%lld`）。
+fn gen_println_str(g: &Gen, s: &str, indent: usize, out: &mut String) -> Result<(), String> {
+    let pad = "    ".repeat(indent);
+    if !s.contains('{') && !s.contains('}') {
+        out.push_str(&format!("{pad}puts(\"{}\");\n", c_escape(s)));
+        return Ok(());
+    }
+    let chars: Vec<char> = s.chars().collect();
+    let mut i = 0usize;
+    let mut fmt = String::new();
+    let mut args: Vec<String> = Vec::new();
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '{' {
+            if i + 1 < chars.len() && chars[i + 1] == '{' {
+                fmt.push('{');
+                i += 2;
+                continue;
+            }
+            let start = i + 1;
+            let mut j = start;
+            while j < chars.len() && (chars[j].is_alphanumeric() || chars[j] == '_') {
+                j += 1;
+            }
+            if j >= chars.len() || chars[j] != '}' || j == start {
+                return Err(format!("C 后端仅支持 `{{ident}}` 插值：\"{s}\""));
+            }
+            let name: String = chars[start..j].iter().collect();
+            if !g.locals.contains_key(&name) {
+                return Err(format!(
+                    "C 后端插值变量 `{name}` 不是整数局部变量（仅支持整数局部变量）"
+                ));
+            }
+            fmt.push_str("%lld");
+            args.push(format!("(long long)({name})"));
+            i = j + 1;
+            continue;
+        }
+        if c == '}' && i + 1 < chars.len() && chars[i + 1] == '}' {
+            fmt.push('}');
+            i += 2;
+            continue;
+        }
+        match c {
+            '%' => fmt.push_str("%%"),
+            '\\' => fmt.push_str("\\\\"),
+            '"' => fmt.push_str("\\\""),
+            '\n' => fmt.push_str("\\n"),
+            '\t' => fmt.push_str("\\t"),
+            '\r' => fmt.push_str("\\r"),
+            other => fmt.push(other),
+        }
+        i += 1;
+    }
+    fmt.push_str("\\n");
+    if args.is_empty() {
+        out.push_str(&format!("{pad}printf(\"{fmt}\");\n"));
+    } else {
+        out.push_str(&format!(
+            "{pad}printf(\"{fmt}\", {});\n",
+            args.join(", ")
+        ));
+    }
+    Ok(())
 }
 
 fn gen_expr(g: &mut Gen, e: &Expr) -> Result<String, String> {

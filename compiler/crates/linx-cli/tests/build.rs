@@ -121,3 +121,26 @@ fn build_supports_if_else_and_rejects_type_errors() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn build_supports_println_integer_interpolation() {
+    let dir = std::env::temp_dir().join(format!("linx_build_interp_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("build_interp.linx");
+    std::fs::write(
+        &src,
+        "module build_interp\n\nfn main() {\n    let n = 3\n    println(\"n={n} pct=100%\")\n}\n",
+    )
+    .unwrap();
+    let out = Command::new(bin())
+        .args(["build", "--emit=c", src.to_string_lossy().as_ref()])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        stdout.contains(r#"printf("n=%lld pct=100%%\n", (long long)(n));"#),
+        "{stdout}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

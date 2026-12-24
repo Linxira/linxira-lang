@@ -192,3 +192,26 @@ fn build_supports_string_locals_and_interpolation() {
     assert!(stdout.contains(r#"printf("say %s\n", s);"#), "{stdout}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn build_supports_string_concat_and_len() {
+    let dir = std::env::temp_dir().join(format!("linx_build_cat_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("build_cat.linx");
+    std::fs::write(
+        &src,
+        "module build_cat\n\nfn main() {\n    let a = \"ab\"\n    let b = \"cd\"\n    let c = a + b\n    println(c)\n    let n = c.len()\n    println(\"len={n}\")\n}\n",
+    )
+    .unwrap();
+    let out = Command::new(bin())
+        .args(["build", "--emit=c", src.to_string_lossy().as_ref()])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(stdout.contains("static char* linx_concat("), "{stdout}");
+    assert!(stdout.contains("const char* c = linx_concat(a, b);"), "{stdout}");
+    assert!(stdout.contains("puts(c);"), "{stdout}");
+    assert!(stdout.contains("int64_t n = ((int64_t)strlen(c));"), "{stdout}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

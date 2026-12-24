@@ -141,7 +141,14 @@ pub(crate) fn generate_c(module: &Module) -> Result<String, String> {
     }
     let mut main_fn: Option<&FnItem> = None;
     let mut proto = String::new();
-    proto.push_str("#include <stdint.h>\n#include <stdio.h>\n\n");
+    proto.push_str("#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n\n");
+    proto.push_str("static char* linx_concat(const char* a, const char* b) {\n");
+    proto.push_str("    size_t la = strlen(a), lb = strlen(b);\n");
+    proto.push_str("    char* out = (char*)malloc(la + lb + 1);\n");
+    proto.push_str("    memcpy(out, a, la);\n");
+    proto.push_str("    memcpy(out + la, b, lb + 1);\n");
+    proto.push_str("    return out;\n");
+    proto.push_str("}\n\n");
     let mut sigs: HashMap<String, bool> = HashMap::new();
     for f in &fns {
         for p in &f.params {
@@ -320,11 +327,11 @@ fn emit_binding(
             out.push_str(&format!("{pad}int64_t {name} = {expr};\n"));
         }
         CType::Str => {
-            // 当前仅支持字符串字面量初始化（字符串拼接/方法返回留待后续）。
-            let Some(Expr::Str(lit)) = init else {
-                return Err("C 后端字符串局部变量仅支持字符串字面量初始化".to_string());
+            let Some(expr) = init else {
+                return Err("C 后端字符串变量需要初始化表达式".to_string());
             };
-            out.push_str(&format!("{pad}const char* {name} = \"{}\";\n", c_escape(lit)));
+            let v = gen_expr(g, expr)?;
+            out.push_str(&format!("{pad}const char* {name} = {v};\n"));
         }
     }
     Ok(())
@@ -469,6 +476,11 @@ fn gen_expr_stmt(g: &mut Gen, e: &Expr, indent: usize, out: &mut String) -> Resu
                             out.push_str(&format!("{pad}puts({name});\n"));
                             return Ok(());
                         }
+                        other if expr_is_str(g, other) => {
+                            let v = gen_expr(g, other)?;
+                            out.push_str(&format!("{pad}printf(\"%s\\n\", {v});\n"));
+                            return Ok(());
+                        }
                         other => {
                             let v = gen_expr(g, other)?;
                             out.push_str(&format!(
@@ -572,7 +584,7 @@ fn gen_expr(g: &mut Gen, e: &Expr) -> Result<String, String> {
         Expr::Int(s) => Ok(s.clone()),
         Expr::Bool(b) => Ok(if *b { "1".to_string() } else { "0".to_string() }),
         Expr::Char(c) => Ok((*c as u32).to_string()),
-        Expr::Str(_) => Err("字符串字面量仅支持在 println 中使用".to_string()),
+        Expr::Str(lit) => Ok(format!("\"{}\"", c_escape(lit))),
         Expr::Path(name) => {
             if g.locals.contains_key(name) {
                 Ok(name.clone())
@@ -590,6 +602,11 @@ fn gen_expr(g: &mut Gen, e: &Expr) -> Result<String, String> {
             Ok(format!("{cop}({v})"))
         }
         Expr::Binary { op, lhs, rhs } => {
+            if op == "+" && (expr_is_str(g, lhs) || expr_is_str(g, rhs)) {
+                let a = gen_expr(g, lhs)?;
+                let b = gen_expr(g, rhs)?;
+                return Ok(format!("linx_concat({a}, {b})"));
+            }
             let a = gen_expr(g, lhs)?;
             let b = gen_expr(g, rhs)?;
             let cop = match op.as_str() {
@@ -622,6 +639,13 @@ fn gen_expr(g: &mut Gen, e: &Expr) -> Result<String, String> {
                 parts.push(gen_expr(g, a)?);
             }
             Ok(format!("{name}({})", parts.join(", ")))
+        }
+        Expr::MethodCall { recv, name, args } if name == "len" && args.is_empty() => {
+            if expr_is_str(g, recv) {
+                let v = gen_expr(g, recv)?;
+                return Ok(format!("((int64_t)strlen({v}))"));
+            }
+            Err("C 后端方法调用目前仅支持字符串的 .len()".to_string())
         }
         Expr::If { .. } => {
             return Err("C 后端暂不支持 if 表达式（可用 while/条件运算替代）".to_string());

@@ -109,7 +109,7 @@ linx build --min-tier=checked
 linx prove --async
 linx audit --trust app/main.linx
 linx ffi-header core/pricing.lin > include/pricing.h
-linx lsp                           # 编辑器接入（stdio）
+linx lsp                           # 独立 LSP 服务器（stdio；编辑器/Agent 均可挂载）
 ```
 
 ### 4.3 渐进采用路径（strangler 式）

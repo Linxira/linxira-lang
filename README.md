@@ -4,7 +4,7 @@
 >
 > 组织：`Linxira` · 仓库：`linxira-lang` · 命令行：`linx` · 核心演算：`LinxCore` · 扩展名：`.linx`（带 GC）/ `.lin`（无 GC）
 >
-> 状态：**研究原型**——语法 v0 已冻结并由 parser 验证（`linx parse` / `linx check` 可运行）；`linx check` 已包含 `base` 子集的最小静态类型检查、**跨模块类型签名解析**，以及 `.lin` checked 档的**最小所有权/借用检查**（移动、借用冲突、可变性、循环内移动；诊断带行号）；`linx run` 先做规则/类型/借用检查，再在**独立运行时 `linx-runtime`**（托管堆 + 可插拔 GC：缺省非移动 `mark-sweep`、`generational` 分代对照、`--gc=off`）上解释执行 `.linx` 的 `base` 子集，`.lin` 的 `checked` 基本子集则以无 GC（固定 `--gc=off`）运行；`examples/forms/` 提供 GC 与无 GC **成对的 10 组基本语言形式**，`examples/ownership.lin` 展示合法移动/借用；`linx debug` 已提供 CLI 调试器最小闭环（断点/单步/`print`/`locals`/`bt`/`list`/脚本/NDJSON 事件，`.lin` 调用栈标注 `.lin · checked`）；`linx lsp` 已提供最小 LSP 服务器（stdio JSON-RPC：诊断、跳转定义、hover 显示生效层级及其来源）；`proved` 验证、LSP 的补全/增量同步/TUI 与 DAP 仍是设计稿；命名已按 GitHub 组织现状核对确定为 Linxira（见 [Q11](docs/05-open-questions.md)）。
+> 状态：**研究原型**——语法 v0 已冻结并由 parser 验证（`linx parse` / `linx check` 可运行）；`linx check` 已包含 `base` 子集的最小静态类型检查、**跨模块类型签名解析**，以及 `.lin` checked 档的**最小所有权/借用检查**（移动、借用冲突、可变性、循环内移动；诊断带行号）；`linx run` 先做规则/类型/借用检查，再在**独立运行时 `linx-runtime`**（托管堆 + 可插拔 GC：缺省非移动 `mark-sweep`、`generational` 分代对照、`--gc=off`）上解释执行 `.linx` 的 `base` 子集，`.lin` 的 `checked` 基本子集则以无 GC（固定 `--gc=off`）运行；`examples/forms/` 提供 GC 与无 GC **成对的 10 组基本语言形式**，`examples/ownership.lin` 展示合法移动/借用；`linx debug` 已提供 CLI 调试器最小闭环（断点/单步/`print`/`locals`/`bt`/`list`/脚本/NDJSON 事件，`.lin` 调用栈标注 `.lin · checked`）；`linx lsp` 已提供独立进程的 LSP 服务器（stdio JSON-RPC 2.0，编辑器与 Agent 均可挂载、不依赖扩展：诊断、跳转定义、hover 显示生效层级及其来源）；`proved` 验证、LSP 的 pull 诊断/`documentSymbol`/补全/增量同步、TUI 与 DAP 仍是设计稿或待补项；命名已按 GitHub 组织现状核对确定为 Linxira（见 [Q11](docs/05-open-questions.md)）。
 
 一门"双档、保障可调"的系统级编程语言（**设计探索**）：
 
@@ -75,7 +75,7 @@ fn insert_sort(xs: Vec<i32>) -> Vec<i32>
 
 ## 快速开始（语法原型）
 
-`compiler/` 是零第三方依赖的 Rust workspace；当前包含语法前端、规则与类型检查、`base` 子集解释器、CLI 调试器与最小 LSP 服务器原型：
+`compiler/` 是零第三方依赖的 Rust workspace；当前包含语法前端、规则与类型检查、独立运行时 `linx-runtime`、`base` 子集解释器、CLI 调试器与独立 LSP 服务器（stdio JSON-RPC，编辑器与 Agent 均可挂载）：
 
 ```bash
 cd compiler
@@ -101,11 +101,11 @@ cargo run -- debug --stop-on-entry ../examples/hello.linx
 cargo run -- debug --break ../examples/hello.linx:18 --script debug.cmds ../examples/hello.linx
 cargo run -- debug --trace-events --script debug.cmds ../examples/hello.linx
 
-# 最小 LSP 服务器（stdio JSON-RPC；编辑器以 `linx lsp --stdio` 启动）
+# 独立 LSP 服务器（stdio JSON-RPC；编辑器/Agent 直接以 `linx lsp [--stdio]` 挂载，不依赖扩展）
 cargo run -- lsp --stdio
 ```
 
-LSP 已实现：诊断（与 `linx check` 同源，带错误码与 range）、hover（模块头显示生效层级及其来源/纪律/`@safe`/导入方向，函数名显示签名与定义模块层级）、跳转定义（同模块函数与直接 `import` 的 `pub` 函数，支持 `mod::fn`）；`didOpen` / `didChange`（Full）/ `didClose` 会刷新诊断。补全、inlay hints、增量同步、code actions 与 VS Code 扩展留待 M2。
+LSP 是**独立进程**（`linx lsp [--stdio]`，JSON-RPC 2.0 over stdio），不以 VS Code 扩展为前提：任何带内置 LSP 客户端的编辑器（Neovim/Helix/Emacs/Zed 等）配置 `command = linx`、`args = ["lsp"]` 即可挂载；Agent 可直接 spawn 它，或使用无状态入口 `linx check --format=json`（规划中）。已实现：诊断（与 `linx check` 同源，带错误码与 range；`didOpen`/`didChange`(Full)/`didClose` 刷新）、hover（模块头显示生效层级及其来源/纪律/`@safe`/导入方向，函数名显示签名与定义模块层级）、跳转定义（同模块函数与直接 `import` 的 `pub` 函数，支持 `mod::fn`）。待补（优先于任何编辑器扩展）：`initialize` 工作区参数与错误响应规范化、`$/cancelRequest`、pull 诊断 `textDocument/diagnostic`、`documentSymbol`、`references`、`workspace/symbol`、补全、inlay hints、增量同步、code actions。VS Code 扩展仅作为可选薄壳（语法高亮 + 启动 `linx lsp`），排在服务器形态稳定之后。详见 [docs/07-tooling-lsp.md](docs/07-tooling-lsp.md) §2。
 
 调试脚本示例（`debug.cmds`；`#` 为注释，启动前先执行 `break` 等设置命令，`continue` 后进入会话）：
 
@@ -191,11 +191,11 @@ continue
 
 ## 现状与下一步
 
-- **已完成**：设计文档 00–10、RFC 0001–0003、语法 v0（EBNF + parser + 全部 35 个示例解析通过）、规则检查（`linx check`）、**最小静态类型检查**（`linx-types`：let/var 与赋值、函数调用参数/返回值、条件必须 bool、字段/方法/变体存在性、`?` 位置、模式绑定、泛型按调用点实例化、关联函数、`&T`/`&[T]` 解引用与数组→切片退化、`let` 不可变检查；诊断带行号）、**跨模块类型签名解析**（按 `import` 读取直接依赖模块的 `pub` 函数/常量/结构体/枚举，支持 `as` 别名、`E-DEP-UNDEFINED`/`E-IMPORT-READ`/`E-IMPORT-PARSE`）、**`.lin` 最小所有权/借用检查**（移动/复制分类、使用已移动值、借用冲突、借用期间移动/赋值、可变借用期间使用、可变性要求、循环内移动；借用按块作用域释放；`E-MOVE-USE`/`E-BORROW-CONFLICT` 等 10 类错误码；`examples/ownership.lin` 与 10 个借用单元测试 + 3 个 CLI 端到端测试）、`base`/`checked` 基本子集解释器原型、**独立运行时 `linx-runtime` + 可插拔 GC**（值/环境/堆/策略从解释器抽离；缺省非移动 `mark-sweep`、`generational` 分代对照（minor/major/promoted 统计）、`--gc=off`；`examples/gc_stress.linx` 压测 6001 次分配 / 666 轮回收 / 存活 7 个；3 个运行时单元测试 + 2 个 eval 对照测试）、**`linx debug` CLI 调试器最小闭环**（语句/尾表达式行号、调用帧与环境快照、行/函数/条件/命中次数断点、`next/step/finish/until`、`print/locals/args/bt/frame/up/down/list/watch`、`--script`、`--trace-events` NDJSON；`.linx` 与 `.lin` 均可调试，`.lin` 调用栈标注 `.lin · checked`）、**`linx lsp` 最小 LSP 服务器**（stdio JSON-RPC、零第三方依赖：诊断与 CLI 共用 `analyze_source`（含跨模块与借用诊断）、hover 生效层级及其来源、跳转定义、Full 同步）、**双档基本语言形式**（`examples/forms/` 10 对 `.linx`/`.lin`：值/绑定/运算符、控制流、函数与递归、struct/impl/enum、数组/Vec/字符串、泛型/闭包、Option/Result、引用/切片/unsafe 块、trait、模式匹配；解释器内建方法补齐 Option/Result/字符串/序列/整数与关联函数；`.lin` 运行固定无 GC，`--gc=mark-sweep` 报 `E-RUN-GC-POLICY`；总计 **74 个测试全绿**）。仍缺：`proved` 验证、借用检查的 NLL/生命周期/字段级部分移动与跨函数借用逃逸、LSP 的补全/增量同步/VS Code 扩展、TUI/DAP/`linx repl`；`spawn` 同步执行、`Chan` 为无界队列；GC 仅有解释器内 stop-the-world 策略，无编译后端/safepoint/并发标记。
+- **已完成**：设计文档 00–10、RFC 0001–0003、语法 v0（EBNF + parser + 全部 35 个示例解析通过）、规则检查（`linx check`）、**最小静态类型检查**（`linx-types`：let/var 与赋值、函数调用参数/返回值、条件必须 bool、字段/方法/变体存在性、`?` 位置、模式绑定、泛型按调用点实例化、关联函数、`&T`/`&[T]` 解引用与数组→切片退化、`let` 不可变检查；诊断带行号）、**跨模块类型签名解析**（按 `import` 读取直接依赖模块的 `pub` 函数/常量/结构体/枚举，支持 `as` 别名、`E-DEP-UNDEFINED`/`E-IMPORT-READ`/`E-IMPORT-PARSE`）、**`.lin` 最小所有权/借用检查**（移动/复制分类、使用已移动值、借用冲突、借用期间移动/赋值、可变借用期间使用、可变性要求、循环内移动；借用按块作用域释放；`E-MOVE-USE`/`E-BORROW-CONFLICT` 等 10 类错误码；`examples/ownership.lin` 与 10 个借用单元测试 + 3 个 CLI 端到端测试）、`base`/`checked` 基本子集解释器原型、**独立运行时 `linx-runtime` + 可插拔 GC**（值/环境/堆/策略从解释器抽离；缺省非移动 `mark-sweep`、`generational` 分代对照（minor/major/promoted 统计）、`--gc=off`；`examples/gc_stress.linx` 压测 6001 次分配 / 666 轮回收 / 存活 7 个；3 个运行时单元测试 + 2 个 eval 对照测试）、**`linx debug` CLI 调试器最小闭环**（语句/尾表达式行号、调用帧与环境快照、行/函数/条件/命中次数断点、`next/step/finish/until`、`print/locals/args/bt/frame/up/down/list/watch`、`--script`、`--trace-events` NDJSON；`.linx` 与 `.lin` 均可调试，`.lin` 调用栈标注 `.lin · checked`）、**`linx lsp` 独立 LSP 服务器**（独立进程、stdio JSON-RPC 2.0、零第三方依赖，编辑器与 Agent 均为客户端、不依赖扩展：诊断与 CLI 共用 `analyze_source`（含跨模块与借用诊断）、hover 生效层级及其来源、跳转定义、Full 同步）、**双档基本语言形式**（`examples/forms/` 10 对 `.linx`/`.lin`：值/绑定/运算符、控制流、函数与递归、struct/impl/enum、数组/Vec/字符串、泛型/闭包、Option/Result、引用/切片/unsafe 块、trait、模式匹配；解释器内建方法补齐 Option/Result/字符串/序列/整数与关联函数；`.lin` 运行固定无 GC，`--gc=mark-sweep` 报 `E-RUN-GC-POLICY`；总计 **74 个测试全绿**）。仍缺：`proved` 验证、借用检查的 NLL/生命周期/字段级部分移动与跨函数借用逃逸、LSP 的 pull 诊断/`documentSymbol`/`references`/补全/增量同步、TUI/DAP/`linx repl`；`spawn` 同步执行、`Chan` 为无界队列；GC 仅有解释器内 stop-the-world 策略，无编译后端/safepoint/并发标记。
 - **下一步（M1 收尾 → M2）**：
-  1. `linx repl`（CLI 交互求值）与 `linx debug --ui=tui`（五窗格）；最小 VS Code 扩展（语法高亮 + 启动 `linx lsp`）；
+  1. `linx repl`（CLI 交互求值）与 `linx debug --ui=tui`（五窗格）；**LSP 挂载形态收尾**（保持独立进程/stdio、零扩展依赖）：`initialize` 工作区参数与错误响应规范化、`$/cancelRequest`、pull 诊断 `textDocument/diagnostic`、`documentSymbol`、`references`、`workspace/symbol`、`linx check --format=json`、Neovim/Helix/Emacs 与 Agent 挂载文档；VS Code 扩展仅作可选薄壳、延后；
   2. 借用检查深化：NLL 最后使用点释放、生命周期参数检查、字段级部分移动、`proved` 层接入；
-  3. LSP 能力补齐：`completion`、`documentSymbol`、`references`、inlay hints、错误恢复与增量同步；`linx check --format=json`；
+  3. LSP 能力补齐：`completion`、inlay hints、code actions、错误恢复与增量同步（`documentSymbol`/`references` 属服务器形态收尾，优先做）；
   4. `proved` 数学验证（按计划延后）与 `.lin` 内核档验收；
   5. `spawn` 真并发、`Chan` 容量与 GC safepoint；分代策略的写屏障/记忆集与更多对照策略。
 

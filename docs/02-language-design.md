@@ -244,7 +244,7 @@ linx dap                                  # Debug Adapter Protocol（stdio），
 linx prove  [--async]
 linx audit  --trust
 linx ffi-header <file.lin>
-linx lsp                          # stdio LSP 服务器（见 07）
+linx lsp                          # 独立 LSP 服务器（stdio；编辑器/Agent 挂载，不依赖扩展；见 07）
 linx new    --template=cli|tui
 linx fmt / linx doc / linx self-check
 ```

@@ -31,7 +31,8 @@
   - **`linx lsp` 最小版**：stdio JSON-RPC（零第三方依赖）；诊断与 CLI 共用 `analyze_source`、跳转定义（同模块 + 直接 import 的 `pub` 函数）、hover（生效层级及其来源、纪律、`@safe`、函数签名）；2 个协议级集成测试
   - **双档基本语言形式可运行**：`linx run`/`linx debug` 同时支持 `.linx`（base，托管堆 + mark-sweep）与 `.lin`（checked 基本子集，固定无 GC `--gc=off`，显式 `--gc=mark-sweep` 报 `E-RUN-GC-POLICY`）；解释器内建方法补齐 Option/Result、字符串、Vec/数组、整数与关联函数，`for` 支持 `&[T]`/`string`/`Option`；`examples/forms/` 提供 10 对双档示例并成对断言输出一致（2 个 eval 测试 + 5 个 CLI 测试）
 - 交付（待做）：
-  - 最小 VS Code 扩展（语法高亮 + 启动 LSP）
+  - **LSP 挂载形态收尾**（保持独立进程/stdio、零扩展依赖，编辑器与 Agent 都是客户端）：`initialize` 工作区参数与错误响应规范化、`$/cancelRequest`、pull 诊断 `textDocument/diagnostic`、`documentSymbol`、`references`、`workspace/symbol`、`linx check --format=json`、Neovim/Helix/Emacs 与 Agent 挂载文档、协议级集成测试
+  - VS Code 扩展仅作为可选薄壳（语法高亮 + 启动 `linx lsp`），延后且不作为服务器形态的前置条件
   - `linx repl` 与 TUI 调试器留待 M2；借用检查深化（NLL 最后使用点、生命周期参数、字段级部分移动）与 LSP 补全/增量同步
 - **退出判据**：`linx run examples/hello.linx` 可运行；规则错误码的黄金测试全绿；`linx debug --script` 在 `examples/hello.linx` 命中指定断点并断言变量值；LSP 能对打开的文件发布诊断并响应 hover/goto；单文件冷启动解析+检查 < 50ms。
 
@@ -119,7 +120,7 @@
 2. ~~搭 `compiler/` Rust workspace 骨架~~ → 已完成 `linx-syntax`、`linx-cli`；`linx-db`、`linx-engine`、`linx-core`、`linx-runtime`、`linx-lsp` 随 M1/M2 加入
 3. ~~规则检查~~（扩展名/模块名/`@tier`/import 方向）→ 已完成 `linx check`；~~`linx run examples/hello.linx`~~ → 已完成（`linx-eval`：解释器 + 托管堆 + mark-sweep GC）
 4. ~~`base` 子集解释器（含非移动 mark-sweep GC）+ `linx debug` CLI 最小闭环~~ → 已完成（含最小类型检查与带行号诊断；7 个调试器集成测试）
-5. 起 `linx lsp` 最小版（诊断 + hover 生效层级 + 跳转），VS Code 最小扩展
+5. ~~起 `linx lsp` 最小版（诊断 + hover 生效层级 + 跳转）~~ → 已完成；挂载形态收尾中（独立进程/stdio、零扩展依赖、对 Agent 友好：pull 诊断、`documentSymbol`、`linx check --format=json`、挂载文档）；VS Code 扩展仅作可选薄壳、延后
 6. 建 `bench/compile/` 数据集与脚本；建诊断快照测试骨架（CLI 与 LSP 共用）
 7. 选一个外部 C 库（如 zlib/crc32）补全 `examples/interop/crc32.lin` 的绑定实现，演练所有权四选一
 8. 起草 RFC 0004（B 子集与内核档硬指标）；开研究笔记：LinxCore 的量词/效果/区域三合一是否有一致性障碍（Q1）

@@ -2,7 +2,7 @@
 
 > 目标：**IDE-first，但不是另写一个分析器**——LSP 服务器与 CLI/CI 共用同一个编译器内核（同一套查询、同一套诊断、同一套规则），从 M1 就存在。CLI 调试器、TUI 调试界面、REPL 与 `std.cli`/`std.tui` 见 [10-cli-tui.md](10-cli-tui.md)。
 >
-> **实现状态（M1 子集）**：`linx lsp [--stdio]` 已落地（`compiler/crates/linx-cli/src/lsp.rs` + 零依赖 `json.rs`），与 `linx check` 共用 `analyze_source`（语法 + 扩展名/层级/单向导入规则 + 类型检查 + 跨模块签名解析 + checked 档最小所有权/借用检查）。已实现：`initialize` / `initialized` / `didOpen` / `didChange`（Full 同步）/ `didClose` / `publishDiagnostics`（带 range、错误码与 `source: "linx"`）/ `hover`（模块头显示生效层级及其来源、纪律、`@safe`、导入方向；函数名显示签名与定义模块的层级来源）/ `definition`（同模块函数与直接 `import` 的 `pub` 函数，支持 `mod::fn`）/ `shutdown` / `exit`；2 个协议级集成测试。尚未实现：增量同步与错误恢复 CST、补全、inlay hints、semantic tokens、code actions、跨文件引用、查询图增量（当前每次请求/编辑全量重算，依赖按 import 重新读取）、VS Code 扩展；借用检查的 range 目前定位到整行。
+> **实现状态（M1 子集）**：`linx lsp [--stdio]` 已落地（`compiler/crates/linx-cli/src/lsp.rs` + 零依赖 `json.rs`），是**独立进程**（JSON-RPC 2.0 over stdio），编辑器与 Agent 都只是客户端，不以任何编辑器扩展为前提。它与 `linx check` 共用 `analyze_source`（语法 + 扩展名/层级/单向导入规则 + 类型检查 + 跨模块签名解析 + checked 档最小所有权/借用检查）。已实现：`initialize` / `initialized` / `didOpen` / `didChange`（Full 同步）/ `didClose` / `publishDiagnostics`（带 range、错误码与 `source: "linx"`）/ `hover`（模块头显示生效层级及其来源、纪律、`@safe`、导入方向；函数名显示签名与定义模块的层级来源）/ `definition`（同模块函数与直接 `import` 的 `pub` 函数，支持 `mod::fn`）/ `shutdown` / `exit`；2 个协议级集成测试。尚未实现（优先于任何编辑器扩展）：`initialize` 读取工作区参数与错误响应规范化、`$/cancelRequest`、pull 诊断 `textDocument/diagnostic`、`documentSymbol`、`references`、`workspace/symbol`、`linx check --format=json`、挂载配置样例；以及增量同步与错误恢复 CST、补全、inlay hints、semantic tokens、code actions、跨文件引用、查询图增量（当前每次请求/编辑全量重算，依赖按 import 重新读取）；借用检查的 range 目前定位到整行。VS Code 扩展仅为可选薄壳（语法高亮 + 启动 `linx lsp`），排在服务器形态稳定之后，不作为前置条件。
 
 ## 1. 原则
 
@@ -11,8 +11,29 @@
 3. **查询驱动 + 增量**：按 salsa 风格把编译建模为查询图；编辑只重算受影响查询（红绿算法）；每次编辑生成不可变快照（snapshot），长时间操作可取消（cancellation）。
 4. **按需付费同样适用于 IDE**：`.linx`/base 的编辑路径绝不触发借用检查、VC 生成、SMT；`proved` 的义务验证异步、按保存/可配置触发，并有独立状态。
 5. **规则即 UI**：扩展名/单向依赖/默认层级不是"隐形魔法"，要在 hover、inlay hints、错误修复里显式展示给用户。
+6. **形态是独立进程，不是编辑器插件**：`linx lsp` 是一个可被任意客户端拉起的标准 LSP 服务器；扩展只是客户端壳，不能成为语言能力的前置条件。
 
-## 2. 架构
+## 2. 挂载形式：独立进程，编辑器与 Agent 都是客户端
+
+> 这一节定义 `linx lsp` 的**交付形态**。后续功能都挂在这个形态上，而不是挂某个编辑器扩展。
+
+- **进程与传输**：`linx lsp [--stdio]`，stdin/stdout，JSON-RPC 2.0 + `Content-Length` 帧，零第三方依赖。每个工作区拉起一个进程，会话结束即退出；无常驻服务、无安装脚本、不依赖编辑器插件。远程/容器场景以后可加 `--tcp=<addr>`（非 M1）。
+- **文件识别**：按 `textDocument.uri` 后缀 `.lin` / `.linx` 判定档位与规则，不依赖客户端传入的 `languageId`；URI 需正确处理 `file://`、Windows 盘符与 percent-encoding。
+- **编辑器挂载（零扩展）**：任何带内置 LSP 客户端的编辑器只需配置命令即可，例如（以各编辑器当前配置格式为准）：
+  - Neovim：`vim.lsp.config('linx', { cmd = { 'linx', 'lsp' }, filetypes = { 'lin', 'linx' } })`，然后 `vim.lsp.enable('linx')`。
+  - Helix：`[language-server.linx]` 设 `command = "linx"`、`args = ["lsp"]`，并在 `[[language]]` 的 `file-types` 里注册 `lin`、`linx`。
+  - Emacs（eglot）：`(add-to-list 'eglot-server-programs '(linxira-mode . ("linx" "lsp")))`。
+  - VS Code：不能零扩展挂载任意 LSP，因此 VS Code 扩展只作为**可选薄壳**（语法高亮 + 启动 `linx lsp`），不承载语义逻辑，排在服务器形态稳定之后。
+- **Agent 挂载**：两条等价入口，都调用 `analyze_source`，诊断结果不漂移：
+  1. **长会话**：spawn `linx lsp`，按标准生命周期交互：`initialize → initialized → textDocument/didOpen → textDocument/diagnostic（pull）| documentSymbol | hover | definition → shutdown → exit`。Agent 优先用 pull 诊断（请求-响应、可预期、无异步通知竞态）；`publishDiagnostics` 继续留给编辑器。
+  2. **无状态**：`linx check --format=json`（规划中），输出每条诊断的 `file` / `line` / `col` / `severity` / `code` / `message`，不需要维护协议会话，适合 CI 与一次性检查。
+- **当前差距（M1 收尾，按优先级）**：
+  1. 协议规范化：`initialize` 读取 `rootUri` / `workspaceFolders` / `clientCapabilities`；`shutdown` / `exit` 语义；`$/cancelRequest`；非法请求返回 JSON-RPC error 而不是 `null`/静默；`textDocumentSync` 声明与实际一致（当前 Full）。
+  2. Agent 常用请求：`textDocument/diagnostic`（pull，LSP 3.17）、`textDocument/documentSymbol`、`textDocument/references`、`workspace/symbol`；之后是 `completion` / `codeAction`。
+  3. 无状态入口 `linx check --format=json`、挂载配置样例与 Agent 最小握手文档、对应协议级集成测试。
+  4. 以上完成前不做任何编辑器扩展；VS Code 扩展最多是薄壳，不进入主线。
+
+## 3. 架构
 
 ```
 linx-syntax   词法/递归下降解析/错误恢复/CST/AST/诊断数据结构（无依赖）
@@ -43,7 +64,7 @@ lsp features: hover / goto / completion / inlay_hints / semantic_tokens / code_a
 - 策略：`linx.toml` 的 `[policy]`（`min_tier`、`deny_linx`、`require_safe`）作为查询输入；编辑器里违规立即诊断（与 CI 同源）。
 - 取消与预算：hover/goto 等请求带 deadline；慢查询（borrow、proved）在输入变化时取消；证明任务在进程外/线程池执行，不阻塞主循环。
 
-## 3. 功能矩阵（按里程碑）
+## 4. 功能矩阵（按里程碑）
 
 | 功能 | M1（最小可用） | M2（base 完整体验） | M3（checked/互操作） | M4–M5（proved/内核） |
 |---|---|---|---|---|
@@ -53,11 +74,11 @@ lsp features: hover / goto / completion / inlay_hints / semantic_tokens / code_a
 | 补全 | 关键字、模块名 | import 路径（**按当前档过滤：`.lin` 不补 `.linx`**）、成员、类型 | 契约子句、unsafe 模板 | 规格/引理/tactic 片段 |
 | inlay hints | 生效层级（未写 `@tier` 时） | 推断类型、默认纪律 | 省略的生命周期、移动/借用标注、跨档过境方式（copy/move/borrow） | 幽灵参数、证明义务数 |
 | semantic tokens | 模块头/扩展名规则高亮 | 类型/函数/宏 | unsafe/契约/safe | spec/proof 区域 |
-| code actions | 见 §4 | 同上 | unsafe 契约模板、FFI 导出标注、`ffi-header` | 补引理/admit 标记 |
+| code actions | 见 §5 | 同上 | unsafe 契约模板、FFI 导出标注、`ffi-header` | 补引理/admit 标记 |
 | 格式化 | — | `linx fmt` 全量 | — | — |
 | code lens / 自定义 | — | — | 跨档调用图（`linx/boundaryGraph`） | 证明义务列表（`linx/obligations`）、信任账本（`linx/trustLedger`） |
 
-## 4. 规则相关的 quick fix（必须与 RFC 0002/0003 错误码一一对应）
+## 5. 规则相关的 quick fix（必须与 RFC 0002/0003 错误码一一对应）
 
 | 错误码 | 触发 | 快速修复 |
 |---|---|---|
@@ -72,7 +93,7 @@ lsp features: hover / goto / completion / inlay_hints / semantic_tokens / code_a
 
 `linx lsp` 的 rename 支持**文件重命名**（`workspace/willRenameFiles`）：重命名 `a.linx → a.lin` 时，批量更新所有 import 的扩展名，并给出迁移诊断（"需要 `@tier(checked)`；以下 3 处借用需标注生命周期"）。
 
-## 5. 证明层集成（M4+）
+## 6. 证明层集成（M4+）
 
 - **code lens**：每个 `proved` 函数上方显示 "N obligations · k verified / m assumed"；点击展开义务列表（来源：`requires/ensures/invariant/decreases` 与 unsafe 契约）。
 - **失败 VC 定位**：诊断的 `range` 指向对应规格子句或循环不变式；`relatedInformation` 列出相关假设/反例模型；`linx prove --json` 输出可复现的 VC 与求解器统计。
@@ -80,14 +101,15 @@ lsp features: hover / goto / completion / inlay_hints / semantic_tokens / code_a
 - **自定义请求**（非标准 LSP，由 `linx/` 前缀命名空间）：`linx/obligations`、`linx/trustLedger`、`linx/boundaryGraph`（返回 `.linx→.lin` 调用图，用于"跨档边界"可视化）。
 - **性能隔离**：SMT/CHC/tactic 全部在异步任务里；编辑期间只展示上次结果并标记 `stale`。
 
-## 6. 协议与配置
+## 7. 协议与配置
 
-- 传输：`stdio` 的 JSON-RPC 2.0；文档同步用增量（`textDocument/didChange` incremental），支持 `workspace/didChangeWatchedFiles` 与 `workspace/willRenameFiles`。
-- 初始化：`initializationOptions.linx` 可传 `policy` 覆盖、`proveOnSave`、`gcStrategyHint`（仅展示用）；`workspace/configuration` 读取 `linx.toml`。
-- 诊断发布：`textDocument/publishDiagnostics` 带 `code`（即错误码，如 `E-UPWARD-IMPORT`）、`relatedInformation`、可选 `data`（用于 code action 解析）。
+- 传输：`stdio` 的 JSON-RPC 2.0（独立进程、零扩展依赖）；文档同步目标为增量（`textDocument/didChange` incremental），M1 先以 Full 同步落地并如实声明 `textDocumentSync`；支持 `workspace/didChangeWatchedFiles` 与 `workspace/willRenameFiles`。
+- 初始化：`initialize` 读取 `rootUri` / `workspaceFolders` 与 `clientCapabilities`（据此决定是否启用 pull 诊断、inlay hints、semantic tokens 等按能力协商的功能）；`initializationOptions.linx` 可传 `policy` 覆盖、`proveOnSave`、`gcStrategyHint`（仅展示用）；`workspace/configuration` 读取 `linx.toml`。
+- 诊断发布：**push 与 pull 并存**——`textDocument/publishDiagnostics` 带 `code`（即错误码，如 `E-UPWARD-IMPORT`）、`relatedInformation`、可选 `data`（用于 code action 解析），面向编辑器；`textDocument/diagnostic`（LSP 3.17）按请求返回结果，面向 Agent/脚本，避免异步通知竞态。两者复用同一 `analyze_source` 结果。
+- 错误与取消：未知方法返回 `-32601`；参数缺失/类型错误返回 JSON-RPC error 而非 `null` 或静默；`$/cancelRequest` 与 `shutdown` / `exit` 按规范处理；损坏的 JSON 帧不得使服务器崩溃。
 - 多根工作区：每个 workspace folder 独立 `linx.toml` 与模块图；跨 folder 的 import 按路径解析。
 
-## 7. 性能预算（进入 CI 回归）
+## 8. 性能预算（进入 CI 回归）
 
 | 场景 | 目标 |
 |---|---|
@@ -97,9 +119,9 @@ lsp features: hover / goto / completion / inlay_hints / semantic_tokens / code_a
 | 请求取消（快速连续输入） | 旧请求必须在下一个事件循环前让出 |
 | 证明任务 | 永不阻塞编辑/诊断；默认保存后按需触发或手动 `linx prove` |
 
-## 8. 路线与风险
+## 9. 路线与风险
 
-- **M1**：`linx lsp` 最小版：诊断（含扩展名/层级/单向 import 规则）+ 跳转 + hover（生效层级来源）；共享 CLI 诊断快照；一个 VS Code 扩展（最小语法高亮 + 启动 LSP）。
+- **M1**：`linx lsp` 最小版：诊断（含扩展名/层级/单向 import 规则）+ 跳转 + hover（生效层级来源）；共享 CLI 诊断快照；**挂载形态**：独立进程（stdio，零扩展依赖），编辑器内置 LSP 客户端直接挂载，Agent 用 pull 诊断/`documentSymbol` 或 `linx check --format=json`；VS Code 扩展仅为可选薄壳（延后，不阻塞服务器形态）。
 - **M2**：补全、inlay hints、semantic tokens、`linx.toml` 策略联动。
 - **M3**：code actions / 文件重命名迁移 / 跨档过境提示 / FFI 动作。
 - **M4–M5**：证明义务视图、信任账本、`boundaryGraph`；LSP 服务器本身用 `.linx` 重写（自举 dogfooding，见 08）。
@@ -111,7 +133,7 @@ lsp features: hover / goto / completion / inlay_hints / semantic_tokens / code_a
 | 编辑器/CLI 诊断不一致 | 诊断快照测试由两者共用；CI 同时跑 CLI 与 LSP 协议测试 |
 | proved 查询污染编辑路径 | 查询隔离：`vc` 查询只能由证明任务或显式请求触发 |
 
-## 9. 先例
+## 10. 先例
 
 - **rust-analyzer**：salsa 增量查询 + 容错解析 + 取消机制 + IDE 专用语法树（green/red tree）；"IDE-first" 架构的直接参照。
 - **gopls**：快照（snapshot）+ 视图（view）+ 统一诊断；跨文件引用与接口实现分析的工程化。

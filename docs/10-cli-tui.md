@@ -95,7 +95,7 @@ linx debug --script debug.cmds examples/hello.linx
 
 - `linx dap` 起一个 Debug Adapter Protocol 服务器（JSON-RPC over stdio），与 `linx debug` 共用调试内核；支持 `initialize`、`launch`、`setBreakpoints`（含条件/日志点）、`configurationDone`、`threads`、`stackTrace`、`scopes`、`variables`、`evaluate`、`continue`/`next`/`stepIn`/`stepOut`、`disconnect`。
 - 支持 `launch`（`program`、`args`、`stopOnEntry`、`gc`、`sched`）与 `attach`（M3+，仅 `.linx` 解释器内建调试会话）。
-- 编辑器集成（VS Code 等）只做薄 UI，不重复实现调试逻辑。
+- 编辑器集成只做薄 UI（`linx dap` 本身是独立进程/标准协议，VS Code 等需扩展的编辑器只做薄壳），不重复实现调试逻辑。
 
 ## 3. TUI：终端全屏调试与 REPL
 

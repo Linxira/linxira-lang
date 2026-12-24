@@ -4,6 +4,7 @@ use std::process::ExitCode;
 use linx_syntax::ast::{AttrArg, ItemKind, Module};
 use linx_syntax::parse;
 
+mod build;
 mod config;
 mod dap;
 mod debug;
@@ -28,6 +29,7 @@ fn main() -> ExitCode {
         "parse" => cmd_parse(&args[1..]),
         "check" => cmd_check(&args[1..]),
         "run" => cmd_run(&args[1..]),
+        "build" => build::cmd_build(&args[1..]),
         "debug" => debug::cmd_debug(&args[1..]),
         "repl" => repl::cmd_repl(&args[1..]),
         "lsp" => lsp::cmd_lsp(&args[1..]),
@@ -48,6 +50,8 @@ fn print_help() {
   linx parse [--dump] <文件.lin|.linx>...   解析并校验语法
   linx check [--format=text|json] <文件.lin|.linx>...
                                           语法 + 规则 + 类型检查（含跨模块签名）+ `.lin` 所有权/借用检查；json 输出无状态诊断数组
+  linx build [--emit=c] [-o <out.c>] <文件.lin|.linx>
+                                           最小 C 后端（标量/控制流/函数/println；不支持项报 E-BUILD-UNSUPPORTED）
   linx run [--gc=mark-sweep|generational|off] [--gc-stats] <文件.lin|.linx>
                                            `.linx`：base 子集 + 托管堆 GC；`.lin`：checked 基本子集 + 无 GC（固定 off）
   linx repl [--gc=mark-sweep|generational|off] [--gc-stats] [--script <file>]

@@ -1,0 +1,43 @@
+// 基本形式 · f06 泛型与闭包（GC 档 .linx）
+// 覆盖：泛型函数、泛型结构体 + 泛型 impl、关联函数、闭包（含捕获与零参）、闭包作参数。
+module f06_generics_closures
+
+struct Pair<A, B> {
+    first: A,
+    second: B,
+}
+
+impl<A, B> Pair<A, B> {
+    fn new(first: A, second: B) -> Pair<A, B> {
+        return Pair { first, second }
+    }
+
+    fn swap(self) -> Pair<B, A> {
+        return Pair { first: self.second, second: self.first }
+    }
+}
+
+fn identity<T>(x: T) -> T {
+    return x
+}
+
+fn apply_twice(f: fn(i64) -> i64, x: i64) -> i64 {
+    return f(f(x))
+}
+
+fn main() {
+    let p = Pair::new(1, "one")
+    let q = p.swap()
+    println("p=({p.first},{p.second}) q=({q.first},{q.second})")
+    let id_i = identity(7)
+    let id_s = identity("hi")
+    println("id_i={id_i} id_s={id_s}")
+
+    let add3 = |x: i64| x + 3
+    let mul2 = |x: i64| x * 2
+    let composed = |x: i64| mul2(add3(x))
+    println("add3={add3(4)} apply={apply_twice(add3, 10)} composed={composed(5)}")
+
+    let counter = || 42
+    println("counter={counter()}")
+}

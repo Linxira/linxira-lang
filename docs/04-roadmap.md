@@ -27,6 +27,7 @@
   - 最小静态类型检查（`linx-types`，诊断带行号）
   - **`linx debug` CLI 最小闭环**：AST 语句/尾表达式行号、调用帧与环境快照、行/函数/条件/命中次数断点、`continue/next/step/finish/until`、`print/locals/args/bt/frame/up/down/list/watch/gc-stats`、`--script`（启动前设置命令 + 暂停后命令）、`--break`、`--break-fn`、`--stop-on-entry`、`--trace-events`（NDJSON）、`--keep-going`、`--allow-call`；7 个 CLI 集成测试
   - **`linx lsp` 最小版**：stdio JSON-RPC（零第三方依赖）；诊断与 CLI 共用 `analyze_source`、跳转定义（同模块 + 直接 import 的 `pub` 函数）、hover（生效层级及其来源、纪律、`@safe`、函数签名）；2 个协议级集成测试
+  - **双档基本语言形式可运行**：`linx run`/`linx debug` 同时支持 `.linx`（base，托管堆 + mark-sweep）与 `.lin`（checked 基本子集，固定无 GC `--gc=off`，显式 `--gc=mark-sweep` 报 `E-RUN-GC-POLICY`）；解释器内建方法补齐 Option/Result、字符串、Vec/数组、整数与关联函数，`for` 支持 `&[T]`/`string`/`Option`；`examples/forms/` 提供 10 对双档示例并成对断言输出一致（2 个 eval 测试 + 5 个 CLI 测试）
 - 交付（待做）：
   - 最小 VS Code 扩展（语法高亮 + 启动 LSP）
   - 类型检查跨模块签名解析；`linx repl` 与 TUI 调试器留待 M2

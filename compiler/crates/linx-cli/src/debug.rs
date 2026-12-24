@@ -19,7 +19,7 @@ use crate::{print_diags, run_check};
 const DEBUG_USAGE: &str =
     "用法: linx debug [--script <file>] [--break <file:line>]... [--break-fn <name>]\n\
                   [--stop-on-entry] [--trace-events] [--gc=<strategy>]\n\
-                  [--keep-going] [--allow-call] [--ui=cli|auto] <文件.linx>";
+                  [--keep-going] [--allow-call] [--ui=cli|auto] <文件.lin|.linx>";
 
 fn usage(msg: &str) -> ExitCode {
     eprintln!("error: {msg}\n\n{DEBUG_USAGE}");
@@ -35,6 +35,7 @@ pub fn cmd_debug(args: &[String]) -> ExitCode {
     let mut keep_going = false;
     let mut allow_call = false;
     let mut gc = "mark-sweep".to_string();
+    let mut gc_explicit = false;
     let mut target: Option<String> = None;
 
     let mut i = 0;
@@ -77,6 +78,7 @@ pub fn cmd_debug(args: &[String]) -> ExitCode {
             allow_call = true;
         } else if let Some(v) = a.strip_prefix("--gc=") {
             gc = v.to_string();
+            gc_explicit = true;
         } else if let Some(v) = a.strip_prefix("--ui=") {
             match v {
                 "cli" | "auto" => {}
@@ -105,11 +107,19 @@ pub fn cmd_debug(args: &[String]) -> ExitCode {
         Some(t) => t,
         None => return usage("缺少目标文件"),
     };
-    if !target.ends_with(".linx") {
-        eprintln!(
-            "error[E-DEBUG-TIER] {target}: 原型只支持调试 .linx 的 base 子集（.lin 的 checked 检查尚未实现）"
-        );
+    let is_lin = target.ends_with(".lin");
+    if !is_lin && !target.ends_with(".linx") {
+        eprintln!("error[E-DEBUG-TIER] {target}: 原型只支持调试 .lin / .linx 文件");
         return ExitCode::from(1);
+    }
+    if is_lin {
+        if gc_explicit && gc != "off" {
+            eprintln!(
+                "error[E-DEBUG-GC-POLICY] {target}: `.lin` 是无 GC 档，不能使用 --gc={gc}（只允许缺省或 --gc=off）"
+            );
+            return ExitCode::from(1);
+        }
+        gc = "off".to_string();
     }
     match run_check(&target) {
         Ok(diags) => {

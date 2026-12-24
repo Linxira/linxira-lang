@@ -1,0 +1,38 @@
+// 基本形式 · f01 值、绑定与运算符（GC 档 .linx，默认 base）
+// 覆盖：let/var、遮蔽、常量/静态量、类型别名、整数/浮点/布尔/字符、位运算、显式转换、元组模式。
+module f01_values
+
+const LIMIT: i64 = 100
+static NAME: string = "linxira"
+type Score = i64
+
+fn main() {
+    let a: i64 = 7
+    var b = 3
+    b += 2
+
+    let sum = a + b
+    let prod = a * b
+    let quot = prod / b
+    let rem = prod % b
+    let masked = (prod & 0x0f) as u8
+    let shifted = 1 << 4
+    let flag = a > b && b != 0 || false
+    let neg = -a
+    let ch = 'L'
+    let pi = 3.5
+    let half = pi / 2.0
+
+    println("sum={sum} prod={prod} quot={quot} rem={rem} masked={masked} shifted={shifted} flag={flag} neg={neg}")
+    println("ch={ch} half={half} limit={LIMIT} name={NAME}")
+
+    let score: Score = 42
+    println("score={score}")
+
+    let (x, y) = (1, 2)
+    println("tuple={x},{y}")
+
+    let shadow = 1
+    let shadow = shadow + 1
+    println("shadow={shadow}")
+}

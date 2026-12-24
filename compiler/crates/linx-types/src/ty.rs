@@ -247,6 +247,8 @@ impl Infer {
             }
             (Ty::Array(x), Ty::Array(y)) => self.unify(x, y),
             (Ty::Slice(x), Ty::Slice(y)) => self.unify(x, y),
+            // 数组字面量/定长数组可以退化为切片（`&arr` 传给 `&[T]`）。
+            (Ty::Array(x), Ty::Slice(y)) | (Ty::Slice(x), Ty::Array(y)) => self.unify(x, y),
             (
                 Ty::Ref {
                     mutable: m1,

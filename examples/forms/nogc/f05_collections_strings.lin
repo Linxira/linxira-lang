@@ -1,0 +1,45 @@
+// 基本形式 · f05 数组、Vec 与字符串（无 GC 档 .lin）
+// 覆盖：数组字面量/重复/索引/切片/赋值、Vec 构造与常用方法、字符串插值与常用方法。
+module f05_collections_strings
+
+fn main() {
+    let fixed = [10, 20, 30, 40]
+    var sum = 0
+    for x in fixed {
+        sum += x
+    }
+    let slice = fixed[1..3]
+    var ssum = 0
+    for x in slice {
+        ssum += x
+    }
+
+    var zeros = [0; 3]
+    zeros[1] = 7
+
+    var v: Vec<i64> = Vec::new()
+    v.push(5)
+    v.push(1)
+    v.push(9)
+    v.push(3)
+    v.sort()
+    let popped = v.pop()
+
+    let text = "  Linxira,Lang  "
+    let trimmed = text.trim()
+    let parts = "a,b,c".split(",")
+    let joined = parts.join("-")
+    let upper = "abc".to_uppercase()
+    let lower = "ABC".to_lowercase()
+    let has = "hello".contains("ell")
+    let starts = "linxira".starts_with("lin")
+    let ends = "linxira".ends_with("ra")
+    let repeated = "ab".repeat(3)
+    let parsed = "42".parse_i64().unwrap_or(0)
+    let bad = "oops".parse_i64().unwrap_or(-1)
+
+    println("sum={sum} ssum={ssum} zeros={zeros:?}")
+    println("v={v:?} first={v.first().unwrap_or(0)} popped={popped.unwrap_or(0)} has3={v.contains(3)}")
+    println("trim={trimmed} joined={joined} upper={upper} lower={lower}")
+    println("has={has} starts={starts} ends={ends} rep={repeated} parsed={parsed} bad={bad}")
+}

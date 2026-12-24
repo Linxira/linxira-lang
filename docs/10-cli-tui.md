@@ -7,7 +7,7 @@
 >
 > 原则：**一份调试内核，四种入口**——`linx debug`（CLI）、`linx debug --ui=tui`（TUI）、`linx dap`（编辑器，DAP over stdio）、脚本/CI（`--script` / `--trace-events`）。命令语言在 CLI 与 TUI 里完全一致，不存在"TUI 里能做的事 CLI 做不了"。
 >
-> **实现状态（M1）**：CLI 调试器已落地（`compiler/crates/linx-cli/src/debug.rs` + `linx-eval` 的调试内核 `debug.rs` / `interp.rs`）。已实现：语句与尾表达式行号、调用帧与环境快照、行/函数/条件/命中次数断点、`continue/next/step/finish/until`、`print`（含 `{expr:?}` 与无副作用检查）、`locals`/`args`、`backtrace`、`frame/up/down`、`watch/unwatch`、`list`、`gc-stats`、`delete/list-breaks`、`help/quit`、`--script`、`--break`、`--break-fn`、`--stop-on-entry`、`--trace-events`、`--keep-going`、`--allow-call`。TUI、DAP、`break-contract`、`memory`、`tasks` 与 `.lin` 跨档步进留待后续里程碑。实现细节见 §2.4。
+> **实现状态（M1）**：CLI 调试器已落地（`compiler/crates/linx-cli/src/debug.rs` + `linx-eval` 的调试内核 `debug.rs` / `interp.rs`）。已实现：语句与尾表达式行号、调用帧与环境快照、行/函数/条件/命中次数断点、`continue/next/step/finish/until`、`print`（含 `{expr:?}` 与无副作用检查）、`locals`/`args`、`backtrace`、`frame/up/down`、`watch/unwatch`、`list`、`gc-stats`、`delete/list-breaks`、`help/quit`、`--script`、`--break`、`--break-fn`、`--stop-on-entry`、`--trace-events`、`--keep-going`、`--allow-call`。`.linx` 与 `.lin` 均可调试：`.lin` 固定无 GC（`--gc=off`，显式 GC 策略报 `E-DEBUG-GC-POLICY`），调用栈标注 `.lin · checked`；`.lin` 目前只做规则/类型检查，借用检查尚未实现。TUI、DAP、`break-contract`、`memory`、`tasks` 留待后续里程碑。实现细节见 §2.4。
 
 ## 1. 调试信息与运行时约定
 
@@ -51,7 +51,7 @@ linx debug [--ui=cli|tui|auto] [--script <file>] [--break <file:line>]...
 | `frame <n>` / `up` / `down` | — | 切换当前帧 |
 | `watch <expr>` / `unwatch <id>` | `w` | 监视表达式 |
 | `tasks` | — | 列出 `scope`/`spawn` 任务（`.linx` 为协程；`.lin` 无线程则空） |
-| `gc-stats` | — | 仅 `.linx` 帧：GC 策略、堆与累计统计 |
+| `gc-stats` | — | GC 策略、堆与累计统计（`.lin` 固定显示 `policy=off`） |
 | `memory <expr> [--len N]` | `m` | 仅 checked/proved 的 unsafe 能力下：查看裸指针/切片内存 |
 | `list [n]` | `l` | 显示当前行附近源码（前后各 n 行） |
 | `help` / `quit` | `h` / `q` | 帮助 / 退出 |
@@ -86,7 +86,8 @@ linx debug --script debug.cmds examples/hello.linx
 - **单步语义**：`next` 在调用栈深度 ≤ 当前深度时停下（跳过函数调用）；`step` 在任意语句停下（进入被调函数首条语句）；`finish` 在深度 < 当前深度时停下；`until file:line` 在深度 ≤ 当前深度且命中该行时停下。
 - **`print` 副作用检查**：默认只允许字面量、路径、字段/索引、纯算术/逻辑、纯内建函数（`min/max/abs/len/...`）与非修改型方法；调用用户函数或已知修改型方法（`push/pop/send/recv/...`）需 `--allow-call`。`print {expr:?}` 以 debug 形式输出（字符串带引号）。
 - **`locals` / `args`**：按名字排序、内层遮蔽外层；格式 `name: type = value`（可变绑定追加 `(var)`）；`args` 只列参数（含 `self`）。
-- **`bt` 格式**：`#0` 为最内层，`> #n` 标记 `frame/up/down` 选中的帧；帧带档位标注（当前原型为 `.linx · base`）。
+- **`bt` 格式**：`#0` 为最内层，`> #n` 标记 `frame/up/down` 选中的帧；帧带档位标注（`.linx · base` / `.lin · checked`）。
+- **双档调试策略**：`.linx` 可选 `--gc=mark-sweep|off`（缺省 mark-sweep）；`.lin` 固定无 GC（内部按 `off` 运行），显式传 `--gc=mark-sweep` 报 `E-DEBUG-GC-POLICY`。当前 `.lin` 只做规则/类型检查与基本子集执行，借用/所有权检查尚未实现。
 - **`--trace-events` 事件**：stdout 只输出 NDJSON（人类可读文本与命令回显被抑制，错误走 stderr）：`session-started`（`program`,`gc`）、`output`（`stream`,`text`）、`stopped`（`reason:"entry"`）、`breakpoint-hit`（`id`,`hits`,`fn`,`file`,`line`）、`step-finished`、`eval`（`expr`,`value`，对应 `print`）、`exited`（`code`）。
 - **退出码**：正常结束或 `quit` 为 0；目标运行错误为 1；脚本错误（未知命令/断点无效/求值失败，未加 `--keep-going`）或用法错误为 2。`--ui=tui` 当前明确报错并返回 2（M2 实现）。
 

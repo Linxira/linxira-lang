@@ -1,0 +1,66 @@
+// 基本形式 · f07 Option / Result 与错误传播（无 GC 档 .lin，@safe 模块）
+// 覆盖：Result/Option 构造与匹配、`?` 传播、常用方法、for 迭代 Option。
+module f07_option_result @safe
+
+fn parse_positive(text: string) -> Result<i64, string> {
+    let parsed = text.trim().parse_i64()
+    let n = match parsed {
+        Ok(v) => v,
+        Err(_) => return Err("nan"),
+    }
+    if n <= 0 {
+        return Err("not positive")
+    }
+    return Ok(n)
+}
+
+fn add_positive(a: string, b: string) -> Result<i64, string> {
+    let x = parse_positive(a)?
+    let y = parse_positive(b)?
+    return Ok(x + y)
+}
+
+fn first_even(xs: &[i64]) -> Option<i64> {
+    for x in xs {
+        if x % 2 == 0 {
+            return Some(x)
+        }
+    }
+    return None
+}
+
+fn describe(r: Result<i64, string>) -> string {
+    return match r {
+        Ok(v) => "ok:{v}",
+        Err(e) => "err:{e}",
+    }
+}
+
+fn main() {
+    println(describe(add_positive(" 3 ", "4")))
+    println(describe(add_positive("3", "-1")))
+    println(describe(add_positive("x", "4")))
+
+    let arr = [1, 3, 4, 6]
+    let maybe = first_even(&arr[0..4])
+    match maybe {
+        Some(v) => println("first_even={v}"),
+        None => println("first_even=none"),
+    }
+
+    let none: Option<i64> = None
+    let none_flag = none.is_none()
+    let some_flag = Some(9).is_some()
+    println("none={none_flag} some={some_flag}")
+    let fallback = none.unwrap_or(7)
+    println("fallback={fallback}")
+    let ok_flag = Ok(1).is_ok()
+    let err_flag = Err("bad").is_err()
+    println("ok={ok_flag} err={err_flag}")
+
+    var count = 0
+    for v in Some(5) {
+        count += v
+    }
+    println("count={count}")
+}

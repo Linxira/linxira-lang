@@ -1,0 +1,47 @@
+// 基本形式 · f08 引用、切片与 unsafe 契约块（无 GC 档 .lin，@tier(checked)）
+// 覆盖：&T / &mut T / &[T]、切片索引、借用视图读写、生命周期标注、unsafe[pre, post] 块。
+module f08_refs_slices @tier(checked)
+
+fn sum(xs: &[i64]) -> i64 {
+    var total = 0
+    for x in xs {
+        total += x
+    }
+    return total
+}
+
+fn fill(xs: &mut [i64], v: i64) {
+    var i = 0
+    while i < xs.len() {
+        xs[i] = v
+        i += 1
+    }
+}
+
+fn get_or(xs: &[i64], idx: i64, fallback: i64) -> i64 {
+    unsafe[pre: idx >= 0, post: true] {
+        if idx >= 0 && idx < xs.len() {
+            return xs[idx]
+        }
+    }
+    return fallback
+}
+
+fn first<'a>(xs: &'a [i64]) -> Option<&'a i64> {
+    if xs.len() == 0 {
+        return None
+    }
+    return Some(&xs[0])
+}
+
+fn main() {
+    let arr = [1, 2, 3, 4]
+    println("sum={sum(&arr)}")
+
+    var data = [0, 0, 0]
+    fill(&mut data, 7)
+    println("data={data:?}")
+
+    println("get={get_or(&arr, 2, -1)} oob={get_or(&arr, 9, -1)}")
+    println("first={first(&arr).unwrap_or(-1)}")
+}

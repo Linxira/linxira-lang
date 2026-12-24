@@ -61,6 +61,8 @@ struct MethodInfo {
     params: Vec<Ty>,
     ret: Ty,
     self_ty: Ty,
+    /// 是否有 `self` 接收者；没有则是关联函数（如 `Point::new`）。
+    has_receiver: bool,
 }
 
 #[derive(Clone)]
@@ -372,6 +374,11 @@ impl Checker {
                             params,
                             ret,
                             self_ty: self_ty.clone(),
+                            has_receiver: m
+                                .f
+                                .params
+                                .iter()
+                                .any(|p| matches!(p.kind, ParamKind::Receiver(_))),
                         },
                     );
                 }
@@ -730,7 +737,8 @@ impl Checker {
     }
 
     fn iter_elem(&mut self, t: &Ty) -> Ty {
-        match self.infer.resolve(t) {
+        let t = self.strip_ref(t);
+        match self.infer.resolve(&t) {
             Ty::Array(e) | Ty::Slice(e) => *e,
             Ty::Named(n, args)
                 if matches!(n.as_str(), "Vec" | "Chan" | "Range" | "Option") && args.len() == 1 =>
@@ -1227,7 +1235,13 @@ impl Checker {
                             args[0].clone()
                         }
                     }
-                    Ty::Str => Ty::Char,
+                    Ty::Str => {
+                        if is_range {
+                            Ty::Str
+                        } else {
+                            Ty::Char
+                        }
+                    }
                     Ty::Any | Ty::Var(_) => Ty::Any,
                     other => {
                         self.diag("E-NOT-INDEXABLE", format!("类型 `{other}` 不能被索引"));
@@ -1686,6 +1700,28 @@ impl Checker {
                     }
                 };
             }
+            // 关联函数（无 self 接收者的 impl 方法），如 `Pair::new(1, "one")`
+            if let Some(m) = self
+                .methods
+                .get(enum_name)
+                .and_then(|ms| ms.get(variant))
+                .cloned()
+            {
+                if !m.has_receiver {
+                    let arg_tys = self.infer_args(args, env);
+                    let vars = self.fresh_vars(m.generics.len());
+                    let map: HashMap<String, Ty> = m
+                        .generics
+                        .iter()
+                        .cloned()
+                        .zip(vars.iter().cloned())
+                        .collect();
+                    let params: Vec<Ty> = m.params.iter().map(|p| subst(p, &map)).collect();
+                    let ret = subst(&m.ret, &map);
+                    self.check_call_args(clean.as_str(), &params, &arg_tys);
+                    return ret;
+                }
+            }
             // 外部模块限定调用（单模块检查阶段无法解析导入模块）→ 宽松
             let _ = self.infer_args(args, env);
             return Ty::Any;
@@ -1873,8 +1909,9 @@ impl Checker {
                 }
                 Ty::Bool
             }
-            "copy_from_slice" | "clear" | "push_str" => Ty::Unit,
+            "copy_from_slice" | "clear" | "push_str" | "sort" | "reverse" => Ty::Unit,
             "clone" | "to_vec" => Ty::named("Vec", vec![elem.clone()]),
+            "join" => Ty::Str,
             _ => Ty::Any,
         }
     }

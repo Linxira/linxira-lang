@@ -1,0 +1,50 @@
+// 基本形式 · f03 函数与递归（无 GC 档 .lin）
+// 覆盖：函数定义、尾表达式返回、递归、互递归、参数/返回值、局部循环。
+module f03_functions
+
+fn square(x: i64) -> i64 {
+    x * x
+}
+
+fn gcd(a: i64, b: i64) -> i64 {
+    if b == 0 {
+        return a
+    }
+    return gcd(b, a % b)
+}
+
+fn fib(n: i64) -> i64 {
+    if n < 2 {
+        return n
+    }
+    return fib(n - 1) + fib(n - 2)
+}
+
+fn is_even(n: i64) -> bool {
+    if n == 0 {
+        return true
+    }
+    return is_odd(n - 1)
+}
+
+fn is_odd(n: i64) -> bool {
+    if n == 0 {
+        return false
+    }
+    return is_even(n - 1)
+}
+
+fn sum_to(n: i64) -> i64 {
+    var i = 1
+    var acc = 0
+    while i <= n {
+        acc += i
+        i += 1
+    }
+    return acc
+}
+
+fn main() {
+    println("square={square(9)} gcd={gcd(48, 18)} fib={fib(10)}")
+    println("even={is_even(10)} odd={is_odd(7)} sum_to={sum_to(100)}")
+}

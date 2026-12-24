@@ -635,6 +635,19 @@ impl Interp {
     fn iter_values(&mut self, v: Value) -> EvalResult<Vec<Value>> {
         match v {
             Value::Array(id) | Value::Vec(id) => Ok(self.heap.seq_items(id).clone()),
+            Value::Str(s) => Ok(s.chars().map(Value::Char).collect()),
+            Value::Enum {
+                name,
+                variant,
+                payload,
+            } if name == "Option" => {
+                if variant == "Some" {
+                    if let Payload::Tuple(items) = self.heap.payload(payload) {
+                        return Ok(items.clone());
+                    }
+                }
+                Ok(Vec::new())
+            }
             Value::Range {
                 start,
                 end,
@@ -1127,6 +1140,26 @@ impl Interp {
                 return Ok(self.mk_chan(cap));
             }
             "Vec::new" => return Ok(self.mk_vec(Vec::new())),
+            "Vec::with_capacity" => {
+                if let Some(cap) = args.first() {
+                    let n = as_int(cap).map_err(Signal::Error)?;
+                    if n < 0 {
+                        return err("Vec::with_capacity 的容量不能为负");
+                    }
+                }
+                return Ok(self.mk_vec(Vec::new()));
+            }
+            "String::new" => return Ok(Value::Str(String::new())),
+            "String::from" => {
+                return match args.first() {
+                    Some(Value::Str(s)) => Ok(Value::Str(s.clone())),
+                    Some(other) => err(format!(
+                        "String::from 需要字符串参数，得到 {}",
+                        other.type_name()
+                    )),
+                    None => err("String::from 缺少参数"),
+                };
+            }
             "min" | "max" => {
                 let a = args
                     .first()
@@ -1167,6 +1200,20 @@ impl Interp {
                 .cloned()
             {
                 return self.call_function(prefix, &f, &args);
+            }
+            // 关联函数（impl 中没有 self 接收者的方法），如 `Point::new(1, 2)`
+            if let Some(MethodEntry { module, f }) = self
+                .methods
+                .get(&(prefix.to_string(), name.to_string()))
+                .cloned()
+            {
+                let has_receiver = f
+                    .params
+                    .iter()
+                    .any(|p| matches!(p.kind, ParamKind::Receiver(_)));
+                if !has_receiver {
+                    return self.call_function(&module, &f, &args);
+                }
             }
             return err(format!("未定义的函数 `{path}`"));
         }
@@ -1220,19 +1267,18 @@ impl Interp {
                     let sep = args
                         .first()
                         .ok_or_else(|| Signal::Error("split 缺少分隔符".to_string()))?;
-                    let sep = match sep {
-                        Value::Str(x) => x.clone(),
+                    let parts: Vec<Value> = match sep {
+                        Value::Str(x) if x.is_empty() => {
+                            s.chars().map(|c| Value::Str(c.to_string())).collect()
+                        }
+                        Value::Str(x) => s.split(x.as_str()).map(|p| Value::Str(p.to_string())).collect(),
+                        Value::Char(c) => s.split(*c).map(|p| Value::Str(p.to_string())).collect(),
                         other => {
                             return err(format!(
-                                "split 分隔符必须是字符串，得到 {}",
+                                "split 分隔符必须是字符串或字符，得到 {}",
                                 other.type_name()
                             ))
                         }
-                    };
-                    let parts: Vec<Value> = if sep.is_empty() {
-                        s.chars().map(|c| Value::Str(c.to_string())).collect()
-                    } else {
-                        s.split(&sep).map(|p| Value::Str(p.to_string())).collect()
                     };
                     return Ok(self.mk_array(parts));
                 }
@@ -1242,19 +1288,101 @@ impl Interp {
                         Err(e) => self.mk_err(Value::Str(format!("{e}"))),
                     });
                 }
+                "parse_f64" => {
+                    return Ok(match s.trim().parse::<f64>() {
+                        Ok(v) => self.mk_ok(Value::Float(v)),
+                        Err(e) => self.mk_err(Value::Str(format!("{e}"))),
+                    });
+                }
                 "as_bytes" => {
                     let bytes: Vec<Value> =
                         s.as_bytes().iter().map(|b| Value::Int(*b as i64)).collect();
                     return Ok(self.mk_array(bytes));
                 }
-                "to_string" => return Ok(Value::Str(s.clone())),
+                "to_string" | "as_str" => return Ok(Value::Str(s.clone())),
+                "trim" => return Ok(Value::Str(s.trim().to_string())),
+                "to_lowercase" => return Ok(Value::Str(s.to_lowercase())),
+                "to_uppercase" => return Ok(Value::Str(s.to_uppercase())),
+                "repeat" => {
+                    let n = args
+                        .first()
+                        .ok_or_else(|| Signal::Error("repeat 缺少次数".to_string()))?;
+                    let n = as_int(n).map_err(Signal::Error)?;
+                    if n < 0 {
+                        return err("repeat 次数不能为负");
+                    }
+                    return Ok(Value::Str(s.repeat(n as usize)));
+                }
+                "contains" | "starts_with" | "ends_with" => {
+                    let needle = args
+                        .first()
+                        .ok_or_else(|| Signal::Error(format!("{name} 缺少参数")))?;
+                    let ok = match needle {
+                        Value::Str(t) => match name {
+                            "contains" => s.contains(t.as_str()),
+                            "starts_with" => s.starts_with(t.as_str()),
+                            _ => s.ends_with(t.as_str()),
+                        },
+                        Value::Char(c) => match name {
+                            "contains" => s.contains(*c),
+                            "starts_with" => s.starts_with(*c),
+                            _ => s.ends_with(*c),
+                        },
+                        other => {
+                            return err(format!(
+                                "{name} 的参数必须是字符串或字符，得到 {}",
+                                other.type_name()
+                            ))
+                        }
+                    };
+                    return Ok(Value::Bool(ok));
+                }
                 _ => {}
             },
+            Value::Int(i) => match name {
+                "abs" => return Ok(Value::Int(i.wrapping_abs())),
+                "to_string" => return Ok(Value::Str(i.to_string())),
+                "count_ones" => return Ok(Value::Int(i.count_ones() as i64)),
+                "pow" => {
+                    let e = args
+                        .first()
+                        .ok_or_else(|| Signal::Error("pow 缺少指数".to_string()))?;
+                    let e = as_int(e).map_err(Signal::Error)?;
+                    if e < 0 {
+                        return err("整数 pow 的指数不能为负");
+                    }
+                    return Ok(Value::Int(i.wrapping_pow(e as u32)));
+                }
+                "min" | "max" => {
+                    let other = args
+                        .first()
+                        .ok_or_else(|| Signal::Error(format!("{name} 缺少参数")))?;
+                    let o = as_int(other).map_err(Signal::Error)?;
+                    return Ok(Value::Int(if name == "min" { (*i).min(o) } else { (*i).max(o) }));
+                }
+                _ => {}
+            },
+            Value::Bool(b) => {
+                if name == "to_string" {
+                    return Ok(Value::Str(b.to_string()));
+                }
+            }
+            Value::Float(f) => {
+                if name == "to_string" {
+                    return Ok(Value::Str(format!("{f}")));
+                }
+            }
+            Value::Char(c) => {
+                if name == "to_string" {
+                    return Ok(Value::Str(c.to_string()));
+                }
+            }
             Value::Array(id) | Value::Vec(id) => {
                 let id = *id;
                 match name {
                     "len" => return Ok(Value::Int(self.heap.seq_items(id).len() as i64)),
                     "capacity" => return Ok(Value::Int(self.heap.seq_items(id).len() as i64)),
+                    "is_empty" => return Ok(Value::Bool(self.heap.seq_items(id).is_empty())),
                     "push" => {
                         let v = args
                             .first()
@@ -1262,6 +1390,77 @@ impl Interp {
                             .ok_or_else(|| Signal::Error("push 缺少参数".to_string()))?;
                         self.heap.seq_items_mut(id).push(v);
                         return Ok(Value::Unit);
+                    }
+                    "pop" => {
+                        let popped = self.heap.seq_items_mut(id).pop();
+                        return Ok(match popped {
+                            Some(v) => self.mk_some(v),
+                            None => self.mk_none(),
+                        });
+                    }
+                    "first" | "last" => {
+                        let item = {
+                            let items = self.heap.seq_items(id);
+                            if name == "first" {
+                                items.first().cloned()
+                            } else {
+                                items.last().cloned()
+                            }
+                        };
+                        return Ok(match item {
+                            Some(v) => self.mk_some(v),
+                            None => self.mk_none(),
+                        });
+                    }
+                    "contains" => {
+                        let needle = args
+                            .first()
+                            .ok_or_else(|| Signal::Error("contains 缺少参数".to_string()))?;
+                        let found = {
+                            let items = self.heap.seq_items(id);
+                            items
+                                .iter()
+                                .any(|v| values_equal(&self.heap, v, needle))
+                        };
+                        return Ok(Value::Bool(found));
+                    }
+                    "clear" => {
+                        self.heap.seq_items_mut(id).clear();
+                        return Ok(Value::Unit);
+                    }
+                    "clone" | "to_vec" => {
+                        let items = self.heap.seq_items(id).clone();
+                        return Ok(self.mk_array(items));
+                    }
+                    "reverse" => {
+                        self.heap.seq_items_mut(id).reverse();
+                        return Ok(Value::Unit);
+                    }
+                    "sort" => {
+                        let mut items = self.heap.seq_items(id).clone();
+                        if let Err(e) = sort_values(&mut items) {
+                            return err(e);
+                        }
+                        *self.heap.seq_items_mut(id) = items;
+                        return Ok(Value::Unit);
+                    }
+                    "join" => {
+                        let sep = match args.first() {
+                            Some(Value::Str(s)) => s.clone(),
+                            Some(other) => {
+                                return err(format!(
+                                    "join 的分隔符必须是字符串，得到 {}",
+                                    other.type_name()
+                                ))
+                            }
+                            None => return err("join 缺少分隔符"),
+                        };
+                        let items = self.heap.seq_items(id).clone();
+                        let parts: Vec<String> = items
+                            .iter()
+                            .map(|v| display_value(&self.heap, v))
+                            .collect();
+                        return Ok(Value::Str(parts.join(&sep)));
                     }
                     "copy_from_slice" => {
                         let src = args
@@ -1285,7 +1484,6 @@ impl Interp {
                         }
                         return Ok(Value::Unit);
                     }
-                    "is_empty" => return Ok(Value::Bool(self.heap.seq_items(id).is_empty())),
                     _ => {}
                 }
             }
@@ -1315,6 +1513,102 @@ impl Interp {
                             Some(v) => self.mk_some(v),
                             None => self.mk_none(),
                         });
+                    }
+                    _ => {}
+                }
+            }
+            Value::Enum {
+                name: ename,
+                variant,
+                payload,
+            } if ename == "Option" => {
+                let inner: Option<Value> = match self.heap.payload(*payload) {
+                    Payload::Tuple(items) => items.first().cloned(),
+                    _ => None,
+                };
+                let is_some = variant == "Some";
+                match name {
+                    "is_some" => return Ok(Value::Bool(is_some)),
+                    "is_none" => return Ok(Value::Bool(!is_some)),
+                    "unwrap" => {
+                        return match inner {
+                            Some(v) => Ok(v),
+                            None => err("Option::unwrap 遇到 None"),
+                        }
+                    }
+                    "expect" => {
+                        let msg = args
+                            .first()
+                            .map(|v| display_value(&self.heap, v))
+                            .unwrap_or_else(|| "Option::expect".to_string());
+                        return match inner {
+                            Some(v) => Ok(v),
+                            None => err(msg),
+                        };
+                    }
+                    "unwrap_or" => {
+                        return Ok(match inner {
+                            Some(v) => v,
+                            None => args.first().cloned().unwrap_or(Value::Unit),
+                        })
+                    }
+                    "ok_or" => {
+                        let e = args.first().cloned().unwrap_or(Value::Unit);
+                        return Ok(match inner {
+                            Some(v) => self.mk_ok(v),
+                            None => self.mk_err(e),
+                        });
+                    }
+                    _ => {}
+                }
+            }
+            Value::Enum {
+                name: ename,
+                variant,
+                payload,
+            } if ename == "Result" => {
+                let inner: Option<Value> = match self.heap.payload(*payload) {
+                    Payload::Tuple(items) => items.first().cloned(),
+                    _ => None,
+                };
+                let is_ok = variant == "Ok";
+                match name {
+                    "is_ok" => return Ok(Value::Bool(is_ok)),
+                    "is_err" => return Ok(Value::Bool(!is_ok)),
+                    "unwrap" => {
+                        return match inner {
+                            Some(v) if is_ok => Ok(v),
+                            _ => err("Result::unwrap 遇到 Err"),
+                        }
+                    }
+                    "expect" => {
+                        let msg = args
+                            .first()
+                            .map(|v| display_value(&self.heap, v))
+                            .unwrap_or_else(|| "Result::expect".to_string());
+                        return match inner {
+                            Some(v) if is_ok => Ok(v),
+                            _ => err(msg),
+                        };
+                    }
+                    "unwrap_or" => {
+                        return Ok(if is_ok {
+                            inner.unwrap_or(Value::Unit)
+                        } else {
+                            args.first().cloned().unwrap_or(Value::Unit)
+                        })
+                    }
+                    "ok" => {
+                        return Ok(match inner {
+                            Some(v) if is_ok => self.mk_some(v),
+                            _ => self.mk_none(),
+                        })
+                    }
+                    "err" => {
+                        return Ok(match inner {
+                            Some(v) if !is_ok => self.mk_some(v),
+                            _ => self.mk_none(),
+                        })
                     }
                     _ => {}
                 }
@@ -2355,6 +2649,38 @@ fn check_pure_block(block: &Block) -> Result<(), String> {
 }
 
 // ------------------------------- 模式匹配 -------------------------------
+
+fn sort_values(items: &mut [Value]) -> Result<(), String> {
+    if items.iter().all(|v| matches!(v, Value::Int(_))) {
+        items.sort_by_key(|v| match v {
+            Value::Int(i) => *i,
+            _ => 0,
+        });
+        Ok(())
+    } else if items.iter().all(|v| matches!(v, Value::Str(_))) {
+        items.sort_by(|a, b| match (a, b) {
+            (Value::Str(x), Value::Str(y)) => x.cmp(y),
+            _ => std::cmp::Ordering::Equal,
+        });
+        Ok(())
+    } else if items.iter().all(|v| matches!(v, Value::Char(_))) {
+        items.sort_by(|a, b| match (a, b) {
+            (Value::Char(x), Value::Char(y)) => x.cmp(y),
+            _ => std::cmp::Ordering::Equal,
+        });
+        Ok(())
+    } else if items.iter().all(|v| matches!(v, Value::Float(_))) {
+        items.sort_by(|a, b| match (a, b) {
+            (Value::Float(x), Value::Float(y)) => {
+                x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal)
+            }
+            _ => std::cmp::Ordering::Equal,
+        });
+        Ok(())
+    } else {
+        Err("sort 只支持同类型的整数/浮点/字符串/字符序列".to_string())
+    }
+}
 
 fn match_pattern(
     pat: &Pattern,

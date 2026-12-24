@@ -1,0 +1,54 @@
+// 基本形式 · f02 控制流（无 GC 档 .lin）
+// 覆盖：if/else-if/else、while、for-in 范围与数组、C 风格 for、break/continue、无限循环 + break。
+module f02_control
+
+fn classify(n: i64) -> string {
+    if n < 0 {
+        return "neg"
+    } else if n == 0 {
+        return "zero"
+    } else {
+        return "pos"
+    }
+}
+
+fn main() {
+    var total = 0
+    for i in 0..5 {
+        total += i
+    }
+
+    var k = 0
+    while k < 3 {
+        k += 1
+    }
+
+    var csum = 0
+    for i := 1; i <= 4; i += 1 {
+        csum += i
+    }
+
+    var skips = 0
+    for n in [1, 2, 3, 4, 5, 6] {
+        if n % 2 == 0 {
+            continue
+        }
+        if n > 5 {
+            break
+        }
+        skips += n
+    }
+
+    let labels = classify(-1) + "," + classify(0) + "," + classify(5)
+    println("total={total} k={k} csum={csum} skips={skips}")
+    println("labels={labels}")
+
+    var countdown = 3
+    while true {
+        if countdown == 0 {
+            break
+        }
+        countdown -= 1
+    }
+    println("countdown={countdown}")
+}

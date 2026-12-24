@@ -41,8 +41,8 @@ fn print_help() {
 用法:
   linx parse [--dump] <文件.lin|.linx>...   解析并校验语法
   linx check <文件.lin|.linx>...            语法 + 文件头/扩展名/导入方向规则 + 类型检查
-  linx run [--gc=mark-sweep|off] [--gc-stats] <文件.linx>
-                                           类型检查后运行 .linx 的 base 子集（托管堆 + mark-sweep GC）
+  linx run [--gc=mark-sweep|off] [--gc-stats] <文件.lin|.linx>
+                                           `.linx`：base 子集 + 托管堆 GC；`.lin`：checked 基本子集 + 无 GC（固定 off）
   linx debug [--script <file>] [--break <file:line>]... [--break-fn <name>]
              [--stop-on-entry] [--trace-events] [--gc=<strategy>]
              [--keep-going] [--allow-call] <文件.linx>
@@ -52,7 +52,7 @@ fn print_help() {
 
 说明:
   --dump        打印 AST（调试用）
-  --gc=...      选择 GC 策略：mark-sweep（缺省，非移动）/ off（关闭回收，对照用）
+  --gc=...      选择 GC 策略：mark-sweep（`.linx` 缺省，非移动）/ off（关闭回收，对照用；`.lin` 固定 off）
   --gc-stats    运行结束后向 stderr 打印 GC 统计
   --stdio       与编辑器经标准输入输出通信（缺省即 stdio）
   退出码：0 成功；1 有诊断/运行错误；2 用法错误"
@@ -61,15 +61,17 @@ fn print_help() {
 
 fn cmd_run(args: &[String]) -> ExitCode {
     let mut gc = "mark-sweep".to_string();
+    let mut gc_explicit = false;
     let mut gc_stats = false;
     let mut files: Vec<String> = Vec::new();
     for a in args {
         if let Some(val) = a.strip_prefix("--gc=") {
             gc = val.to_string();
+            gc_explicit = true;
         } else if a == "--gc-stats" {
             gc_stats = true;
         } else if a.starts_with("--") {
-            eprintln!("error: 未知参数 `{a}`\n\n用法: linx run [--gc=mark-sweep|off] [--gc-stats] <文件.linx>");
+            eprintln!("error: 未知参数 `{a}`\n\n用法: linx run [--gc=mark-sweep|off] [--gc-stats] <文件.lin|.linx>");
             return ExitCode::from(2);
         } else {
             files.push(a.clone());
@@ -77,17 +79,31 @@ fn cmd_run(args: &[String]) -> ExitCode {
     }
     if files.is_empty() {
         eprintln!(
-            "error: 缺少文件路径\n\n用法: linx run [--gc=mark-sweep|off] [--gc-stats] <文件.linx>"
+            "error: 缺少文件路径\n\n用法: linx run [--gc=mark-sweep|off] [--gc-stats] <文件.lin|.linx>"
         );
         return ExitCode::from(2);
     }
     let mut failed = false;
     for file in &files {
-        if !file.ends_with(".linx") {
-            eprintln!("error[E-RUN-TIER] {file}: 原型只支持运行 .linx 的 base 子集（.lin 的 checked 检查尚未实现）");
+        let is_lin = file.ends_with(".lin");
+        let is_linx = file.ends_with(".linx");
+        if !is_lin && !is_linx {
+            eprintln!("error[E-RUN-TIER] {file}: 原型只支持运行 .lin / .linx 文件");
             failed = true;
             continue;
         }
+        let policy = if is_lin {
+            if gc_explicit && gc != "off" {
+                eprintln!(
+                    "error[E-RUN-GC-POLICY] {file}: `.lin` 是无 GC 档，不能使用 --gc={gc}（只允许缺省或 --gc=off）"
+                );
+                failed = true;
+                continue;
+            }
+            "off"
+        } else {
+            gc.as_str()
+        };
         let ok = match run_check(file) {
             Ok(diags) => {
                 print_diags(file, &diags);
@@ -99,7 +115,7 @@ fn cmd_run(args: &[String]) -> ExitCode {
             failed = true;
             continue;
         }
-        match linx_eval::Interp::run_file_with(Path::new(file), &gc) {
+        match linx_eval::Interp::run_file_with(Path::new(file), policy) {
             Ok(outcome) => {
                 print!("{}", outcome.stdout);
                 eprint!("{}", outcome.stderr);

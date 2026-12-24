@@ -1,0 +1,59 @@
+// 基本形式 · f10 模式匹配（无 GC 档 .lin）
+// 覆盖：枚举/字面量/元组/结构体模式、match 守卫、嵌套 match、解构 let、数组中的元组。
+module f10_patterns
+
+enum Token {
+    Num(i64),
+    Add,
+    Mul,
+}
+
+struct Point {
+    x: i64,
+    y: i64,
+}
+
+fn eval(t: Token) -> i64 {
+    return match t {
+        Token::Num(n) => n,
+        Token::Add => -1,
+        Token::Mul => -2,
+    }
+}
+
+fn classify_pair(pair: (i64, i64)) -> string {
+    return match pair {
+        (0, 0) => "origin",
+        (x, 0) => "x-axis {x}",
+        (0, y) => "y-axis {y}",
+        (x, y) if x == y => "diagonal {x}",
+        (x, y) => "point {x},{y}",
+    }
+}
+
+fn main() {
+    let tokens = [Token::Num(7), Token::Add, Token::Mul]
+    var total = 0
+    for t in tokens {
+        total += eval(t)
+    }
+    println("total={total}")
+
+    let pts = [(0, 0), (3, 0), (0, 4), (2, 2), (1, 5)]
+    for p in pts {
+        println("{classify_pair(p)}")
+    }
+
+    let pt = Point { x: 8, y: 9 }
+    let Point { x, y } = pt
+    println("destructure {x},{y}")
+
+    let n = 3
+    let msg = match n {
+        0 => "zero",
+        1 => "one",
+        k if k % 2 == 0 => "even",
+        _ => "odd",
+    }
+    println("msg={msg}")
+}

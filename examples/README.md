@@ -1,6 +1,10 @@
 # 示例说明
 
-本目录的所有 `.lin` / `.linx` 文件都是**可被 `linx parse` 解析、并被 `linx check` 做规则 + 类型检查的真实 v0 语法**（`cargo test` 会遍历本目录逐个解析并做类型检查）。`base` 子集解释器原型已能让 `.linx` 的最小例子运行（`hello.linx`、`ringbuf.linx`、`tour/base.linx`、`mixed/app.linx`、`gc_stress.linx`）；其余示例目前仍只验证语法、规则与类型，语义执行器随 M1 推进补齐。
+本目录的所有 `.lin` / `.linx` 文件都是**可被 `linx parse` 解析、并被 `linx check` 做规则 + 类型检查的真实 v0 语法**（`cargo test` 会遍历本目录逐个解析并做类型检查）。`base`/`checked` 基本子集解释器原型已能让**两个档位**的基本例子运行：`.linx`（GC 档）在托管堆 + mark-sweep 上运行（`hello.linx`、`ringbuf.linx`、`tour/base.linx`、`mixed/app.linx`、`gc_stress.linx`），`.lin`（无 GC 档）以 `--gc=off` 运行（`forms/nogc/` 全部 10 个）；其余示例仍只验证语法、规则与类型（`proved` 尚未开工）。
+
+## 双档基本形式 `forms/`（GC 与无 GC 成对）
+
+`forms/gc/*.linx` 与 `forms/nogc/*.lin` 一一对应，覆盖值/绑定/运算符、控制流、函数与递归、struct/impl/enum、数组/Vec/字符串、泛型/闭包、Option/Result、引用/切片/unsafe 块、trait、模式匹配，共 10 对；`cargo test` 成对运行并断言输出一致。详见 [`forms/README.md`](forms/README.md)。
 
 ## 语法巡览 `tour/`（推荐先读）
 
@@ -52,6 +56,11 @@ cargo run -- run ../examples/ringbuf.linx
 cargo run -- run ../examples/tour/base.linx
 cargo run -- run --gc-stats ../examples/gc_stress.linx
 cargo run -- run --gc=off --gc-stats ../examples/gc_stress.linx
+
+# 双档基本形式（.linx 走 GC；.lin 固定无 GC）
+cargo run -- run ../examples/forms/gc/f05_collections_strings.linx
+cargo run -- run --gc-stats ../examples/forms/nogc/f05_collections_strings.lin
+cargo run -- run ../examples/forms/nogc/f08_refs_slices.lin
 
 # CLI 调试器（断点 / 单步 / 变量 / 调用栈 / 脚本 / NDJSON 事件）
 cargo run -- debug --stop-on-entry ../examples/hello.linx

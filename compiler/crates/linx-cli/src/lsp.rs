@@ -5,6 +5,7 @@
 //! hover（生效层级及其来源、函数签名）/ definition（同模块与直接 import 的 pub 函数）/
 //! shutdown / exit。
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -118,6 +119,20 @@ enum Outcome {
 }
 
 #[derive(Default)]
+struct CacheState {
+    entries: HashMap<String, CachedAnalysis>,
+    hits: u64,
+    misses: u64,
+}
+
+struct CachedAnalysis {
+    hash: u64,
+    diags: Vec<Diag>,
+    /// 直接 import 的依赖文件路径（规范化键），用于编辑依赖时使缓存失效。
+    deps: Vec<String>,
+}
+
+#[derive(Default)]
 struct Server {
     /// uri → 当前缓冲区文本（未保存的编辑覆盖磁盘内容）。
     docs: HashMap<String, String>,
@@ -125,9 +140,45 @@ struct Server {
     initialized: bool,
     /// initialize 传入的工作区根（rootUri 与 workspaceFolders）。
     roots: Vec<String>,
+    /// 查询图缓存：按文件路径缓存诊断结果与直接依赖；编辑/打开/关闭时按依赖反向失效。
+    cache: RefCell<CacheState>,
 }
 
 impl Server {
+    /// 取（或重算并缓存）某文档的分析诊断；内容哈希相同直接命中。
+    fn cached_diags(&self, path: &str, text: &str) -> Vec<Diag> {
+        let key = norm_key(path);
+        let hash = fnv1a(text.as_bytes());
+        {
+            let mut c = self.cache.borrow_mut();
+            let hit = c
+                .entries
+                .get(&key)
+                .filter(|e| e.hash == hash)
+                .map(|e| e.diags.clone());
+            if let Some(d) = hit {
+                c.hits += 1;
+                return d;
+            }
+            c.misses += 1;
+        }
+        let diags = analyze_source(path, text);
+        let deps = import_dep_paths(path, text);
+        self.cache
+            .borrow_mut()
+            .entries
+            .insert(key, CachedAnalysis { hash, diags: diags.clone(), deps });
+        diags
+    }
+
+    /// 某文件被打开/编辑/关闭：删除它自己的缓存，以及所有直接依赖它的文档缓存。
+    fn invalidate_path(&self, path: &str) {
+        let key = norm_key(path);
+        let mut c = self.cache.borrow_mut();
+        c.entries
+            .retain(|k, e| k != &key && !e.deps.iter().any(|d| d == &key));
+    }
+
     fn handle(&mut self, msg: Json) -> Outcome {
         let method = msg.get("method").and_then(Json::as_str).unwrap_or("");
         let id = msg.get("id").cloned();
@@ -251,6 +302,7 @@ impl Server {
                     params.get_path("textDocument.uri").and_then(Json::as_str),
                     params.get_path("textDocument.text").and_then(Json::as_str),
                 ) {
+                    self.invalidate_path(&uri_to_path(uri));
                     self.docs.insert(uri.to_string(), text.to_string());
                     Outcome::Send(self.publish(uri))
                 } else {
@@ -286,6 +338,7 @@ impl Server {
                             None => new_text.to_string(),
                         };
                     }
+                    self.invalidate_path(&uri_to_path(uri));
                     self.docs.insert(uri.to_string(), text);
                 }
                 Outcome::Send(self.publish(uri))
@@ -294,6 +347,7 @@ impl Server {
                 let Some(uri) = params.get_path("textDocument.uri").and_then(Json::as_str) else {
                     return Outcome::None;
                 };
+                self.invalidate_path(&uri_to_path(uri));
                 self.docs.remove(uri);
                 Outcome::Send(publish_diagnostics(uri, &[]))
             }
@@ -356,6 +410,17 @@ impl Server {
                     .unwrap_or("");
                 let result = self.workspace_symbol(query);
                 Outcome::Send(reply(id.unwrap_or(Json::Null), Json::Arr(result)))
+            }
+            "linx/stats" => {
+                let c = self.cache.borrow();
+                Outcome::Send(reply(
+                    id.unwrap_or(Json::Null),
+                    Json::obj(vec![
+                        ("cacheEntries", Json::Int(c.entries.len() as i64)),
+                        ("cacheHits", Json::Int(c.hits as i64)),
+                        ("cacheMisses", Json::Int(c.misses as i64)),
+                    ]),
+                ))
             }
             "textDocument/completion" => {
                 let Some(uri) = uri_param(&params) else {
@@ -424,7 +489,7 @@ impl Server {
             return publish_diagnostics(uri, &[]);
         };
         let path = uri_to_path(uri);
-        let diags = analyze_source(&path, &text);
+        let diags = self.cached_diags(&path, &text);
         publish_diagnostics(uri, &diags.iter().map(|d| to_lsp_diag(&text, d)).collect::<Vec<_>>())
     }
 
@@ -498,7 +563,7 @@ impl Server {
         let diags = if text.is_empty() && !Path::new(&path).exists() {
             Vec::new()
         } else {
-            analyze_source(&path, &text)
+            self.cached_diags(&path, &text)
         };
         let items: Vec<Json> = diags.iter().map(|d| to_lsp_diag(&text, d)).collect();
         let result_id = format!("{}:{}", text.len(), items.len());
@@ -749,7 +814,7 @@ impl Server {
             return Vec::new();
         };
         let path = uri_to_path(uri);
-        let diags = analyze_source(&path, &text);
+        let diags = self.cached_diags(&path, &text);
         let lines = source_lines(&text);
         let mut out = Vec::new();
         for d in &diags {
@@ -1870,6 +1935,43 @@ fn hex_val(b: u8) -> Option<u8> {
         b'A'..=b'F' => Some(b - b'A' + 10),
         _ => None,
     }
+}
+
+fn fnv1a(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in bytes {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100_0000_01b3);
+    }
+    h
+}
+
+/// 规范化文件路径键（存在则 canonicalize，否则统一分隔符；大小写按平台保留）。
+fn norm_key(path: &str) -> String {
+    match std::fs::canonicalize(path) {
+        Ok(p) => p.to_string_lossy().replace('\\', "/"),
+        Err(_) => path.replace('\\', "/"),
+    }
+}
+
+/// 解析文档源码中的直接 import，返回规范化依赖路径（用于缓存反向失效）。
+fn import_dep_paths(path: &str, text: &str) -> Vec<String> {
+    let Ok(module) = parse(text) else {
+        return Vec::new();
+    };
+    let base = Path::new(path)
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| PathBuf::from("."));
+    let mut out = Vec::new();
+    for imp in &module.imports {
+        let joined = base.join(&imp.path);
+        let key = norm_key(&joined.to_string_lossy());
+        if !out.contains(&key) {
+            out.push(key);
+        }
+    }
+    out
 }
 
 fn uri_to_path(uri: &str) -> String {

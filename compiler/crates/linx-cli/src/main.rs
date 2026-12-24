@@ -404,6 +404,7 @@ fn print_diags(file: &str, diags: &[Diag]) {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct Diag {
     pub(crate) code: &'static str,
     /// 1 起算；0 表示没有具体行（模块级诊断）。

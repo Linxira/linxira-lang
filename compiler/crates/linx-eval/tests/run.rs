@@ -138,3 +138,50 @@ fn unknown_gc_policy_is_rejected() {
         "{err}"
     );
 }
+
+#[test]
+fn bounded_chan_enforces_capacity_and_reports_state() {
+    let dir = std::env::temp_dir().join(format!("linx_chan_cap_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("chan_cap.linx");
+    std::fs::write(
+        &path,
+        r#"module chan_cap
+
+fn main() {
+    let ch: Chan<i64> = Chan::new(2)
+    println("cap={ch.capacity()} empty={ch.is_empty()}")
+    ch.send(1)
+    ch.send(2)
+    println("len={ch.len()} empty={ch.is_empty()}")
+    println("first={ch.recv().unwrap_or(-1)}")
+    ch.close()
+}
+"#,
+    )
+    .unwrap();
+    let out = Interp::run_file_with(&path, "mark-sweep").expect("容量内运行应成功");
+    assert_eq!(out.stdout, "cap=2 empty=true\nlen=2 empty=false\nfirst=1\n");
+
+    let full_path = dir.join("chan_full.linx");
+    std::fs::write(
+        &full_path,
+        r#"module chan_full
+
+fn main() {
+    let ch: Chan<i64> = Chan::new(1)
+    ch.send(1)
+    ch.send(2)
+}
+"#,
+    )
+    .unwrap();
+    let err = Interp::run_file_with(&full_path, "mark-sweep")
+        .err()
+        .expect("满容量 send 应报运行时错误");
+    assert!(
+        err.contains("已满") && err.contains("容量 1"),
+        "错误信息应说明容量：{err}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

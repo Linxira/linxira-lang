@@ -11,7 +11,7 @@
 //! - 尚未实现：`.lin` 借用检查/区域纪律、GC 暂停时间约束、并发调度器。
 //!
 //! 原型边界：
-//! - `spawn` 同步执行，`Chan` 无界队列；
+//! - `spawn` 同步执行，`Chan` 为有界队列（`Chan::new(cap)`；单线程原型满时 send 报错而非挂起）；
 //! - `unsafe` 契约、规格子句、`proved` 层在运行时忽略。
 
 use std::collections::HashMap;
@@ -1919,7 +1919,14 @@ impl Interp {
                         if st.closed {
                             return err("向已关闭的 chan 发送");
                         }
-                        // 原型为无界队列；正式实现应受 cap 限制并挂起发送方。
+                        // 有界缓冲：容量 0 视为无界（与旧原型兼容）；满时同步单线程原型报错，
+                        // 正式调度器应挂起发送方直到有接收腾出空间（GC safepoint）。
+                        if st.cap > 0 && st.queue.len() >= st.cap {
+                            let cap = st.cap;
+                            return err(format!(
+                                "向已满的 chan 发送（容量 {cap}；同步单线程原型不挂起，请先 recv 或增大容量）"
+                            ));
+                        }
                         st.queue.push_back(v);
                         return Ok(Value::Unit);
                     }
@@ -1933,6 +1940,18 @@ impl Interp {
                             Some(v) => self.mk_some(v),
                             None => self.mk_none(),
                         });
+                    }
+                    "len" => {
+                        let n = self.heap.chan_mut(cid).queue.len();
+                        return Ok(Value::Int(n as i64));
+                    }
+                    "capacity" => {
+                        let n = self.heap.chan_mut(cid).cap;
+                        return Ok(Value::Int(n as i64));
+                    }
+                    "is_empty" => {
+                        let b = self.heap.chan_mut(cid).queue.is_empty();
+                        return Ok(Value::Bool(b));
                     }
                     _ => {}
                 }

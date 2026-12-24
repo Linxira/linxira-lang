@@ -35,7 +35,7 @@
   - **双档基本语言形式可运行**：`linx run`/`linx debug` 同时支持 `.linx`（base，托管堆 + mark-sweep）与 `.lin`（checked 基本子集，固定无 GC `--gc=off`，显式 `--gc=mark-sweep` 报 `E-RUN-GC-POLICY`）；解释器内建方法补齐 Option/Result、字符串、Vec/数组、整数与关联函数，`for` 支持 `&[T]`/`string`/`Option`；`examples/forms/` 提供 11 对双档示例并成对断言输出一致
 - 交付（剩余）：
   - `proved` 层接入与完整区域约束求解/`unsafe[pre:, post:]` 契约检查
-  - LSP 错误恢复 CST/查询图增量/编辑器挂载样例；VS Code 扩展仅作为可选薄壳、延后
+  - LSP 错误恢复 CST/CST 级红绿增量/编辑器挂载样例（诊断缓存 + 依赖反向失效与新增测试已完成）；VS Code 扩展仅作为可选薄壳、延后
   - 构建/产物链路（C 后端/`linx build`）、`linx.toml` 已联动 GC 策略、B 子集已写入 RFC 0004（review）；`spawn` 真并发/`Chan` 容量/GC safepoint
 - **退出判据**：`linx run examples/hello.linx` 可运行；规则错误码的黄金测试全绿；`linx debug --script` 在 `examples/hello.linx` 命中指定断点并断言变量值；LSP 能对打开的文件发布诊断并响应 hover/goto；单文件冷启动解析+检查 < 50ms。
 
@@ -43,7 +43,7 @@
 
 - AST → LinxCore 精化（先 `base` 配置）；`base` 精化不涉及依赖类型
 - 模块系统：`.lini` 接口生成与读取；`base` 只读接口；`source: lin | linx` 字段
-- 泛型字典传递；结构化并发（scope + chan）最小实现；GC 策略完善（分代写屏障/记忆集、阈值可配，`--gc=mark-sweep|generational` 已可对照）
+- 泛型字典传递；结构化并发（scope + chan）真调度与有界挂起（`Chan` 容量检查/`len/capacity/is_empty` 与满时报错已做）；GC 策略完善（分代记忆集无写屏障重建已做、写屏障/阈值可配待补，`--gc=mark-sweep|generational` 已可对照）
 - ~~Bootstrap 子集（B 子集）规格写成 RFC 0004 并冻结~~ → 已写入 [RFC 0004](../rfcs/0004-bootstrap-subset.md)（review）；`core`/`std` 最小面（文件/进程/参数/时间/集合）
 - 编译时延基准套件（`bench/compile/`）：按模块规模、依赖数、泛型深度度量
 - 增量查询红绿测试（编辑单文件→只重算本模块；接口哈希不变则下游短路）

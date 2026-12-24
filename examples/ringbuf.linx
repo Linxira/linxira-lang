@@ -9,7 +9,9 @@ fn producer(n: i64, ch: Chan<i64>) {
 }
 
 fn main() {
-    let ch: Chan<i64> = Chan::new(16)
+    // 同步 spawn 原型会先完整执行 producer，因此容量需容纳整批发送（100 个）；
+    // 真正的调度器（M3）下可改回小容量，由 send 在满时挂起、recv 腾出后唤醒。
+    let ch: Chan<i64> = Chan::new(128)
 
     // 结构化并发：scope 退出前等待所有子任务；
     // 任务不能游离出作用域（没有游离 goroutine 的泄漏风险）。

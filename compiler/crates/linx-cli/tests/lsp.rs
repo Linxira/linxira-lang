@@ -637,3 +637,104 @@ fn lsp_incremental_completion_inlay_semantic_and_quickfix() {
     lsp.notify("exit", "null");
     let _ = lsp.child.wait();
 }
+
+#[test]
+fn lsp_query_cache_hits_and_invalidates_on_dependency_change() {
+    let dir = std::env::temp_dir().join(format!("linx_lsp_cache_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let dep_path = dir.join("dep.linx");
+    let main_path = dir.join("main.linx");
+    std::fs::write(
+        &dep_path,
+        "module dep\n\npub fn f(x: i64) -> i64 {\n    return x + 1\n}\n",
+    )
+    .unwrap();
+    let main_src = "module main\n\nimport \"dep.linx\"\n\nfn main() {\n    let n: i64 = dep::f(1)\n    println(\"{n}\")\n}\n";
+    std::fs::write(&main_path, main_src).unwrap();
+    let dep_uri = format!("file:///{}", dep_path.to_string_lossy().replace('\\', "/"));
+    let main_uri = format!("file:///{}", main_path.to_string_lossy().replace('\\', "/"));
+
+    let mut lsp = Lsp::start();
+    let _ = lsp.request(1, "initialize", r#"{"capabilities":{},"rootUri":null}"#);
+    lsp.notify("initialized", "{}");
+    lsp.notify(
+        "textDocument/didOpen",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{dep_uri}","languageId":"lin","version":1,"text":"{}"}}}}"#,
+            json_escape("module dep\n\npub fn f(x: i64) -> i64 {\n    return x + 1\n}\n")
+        ),
+    );
+    let _ = lsp.recv();
+    lsp.notify(
+        "textDocument/didOpen",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{main_uri}","languageId":"lin","version":1,"text":"{}"}}}}"#,
+            json_escape(main_src)
+        ),
+    );
+    let _ = lsp.recv();
+
+    let pull1 = lsp.request(
+        2,
+        "textDocument/diagnostic",
+        &format!(r#"{{"textDocument":{{"uri":"{main_uri}"}}}}"#),
+    );
+    assert!(
+        !pull1.contains("E-TYPE-MISMATCH") && !pull1.contains("E-MODULE-NAME"),
+        "{pull1}"
+    );
+    let pull2 = lsp.request(
+        3,
+        "textDocument/diagnostic",
+        &format!(r#"{{"textDocument":{{"uri":"{main_uri}"}}}}"#),
+    );
+    assert!(!pull2.contains("E-TYPE-MISMATCH"), "{pull2}");
+    let stats = lsp.request(4, "linx/stats", "{}");
+    assert!(
+        stats.contains(r#""cacheHits":1"#) || stats.contains(r#""cacheHits":2"#),
+        "第二次 pull 应命中查询缓存：{stats}"
+    );
+
+    // 编辑依赖模块：返回类型改为 string，main 的 `let n: i64 = dep::f(1)` 应产生不匹配。
+    let dep_bad = "module dep\n\npub fn f(x: i64) -> string {\n    return \"x\"\n}\n";
+    // 依赖被编辑并保存：resolve_imports 从磁盘读取依赖模块，因此同步写盘。
+    std::fs::write(&dep_path, dep_bad).unwrap();
+    lsp.notify(
+        "textDocument/didChange",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{dep_uri}","version":2}},"contentChanges":[{{"text":"{}"}}]}}"#,
+            json_escape(dep_bad)
+        ),
+    );
+    let _ = lsp.recv();
+    let pull3 = lsp.request(
+        5,
+        "textDocument/diagnostic",
+        &format!(r#"{{"textDocument":{{"uri":"{main_uri}"}}}}"#),
+    );
+    assert!(
+        pull3.contains("E-TYPE-MISMATCH"),
+        "依赖变更应使导入方的缓存失效并重新诊断：{pull3}"
+    );
+    let stats2 = lsp.request(6, "linx/stats", "{}");
+    let misses = cache_metric(&stats2, "cacheMisses");
+    assert!(
+        misses >= 3,
+        "依赖变更后应出现新的缓存未命中（didOpen/publish/依赖失效）：{stats2}"
+    );
+    let _ = lsp.request(7, "shutdown", "null");
+    lsp.notify("exit", "null");
+    let _ = lsp.child.wait();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn cache_metric(json: &str, key: &str) -> i64 {
+    let pat = format!("\"{key}\":");
+    let start = json.find(&pat).map(|i| i + pat.len()).unwrap_or(0);
+    json[start..]
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect::<String>()
+        .parse()
+        .unwrap_or(0)
+}

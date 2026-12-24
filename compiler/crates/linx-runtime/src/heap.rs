@@ -307,12 +307,14 @@ impl GcPolicy for MarkSweep {
 
 /// 非移动分代 mark-sweep：
 /// - 新对象分配到新生代；
-/// - 新生代累计分配达到阈值 → 次回收（minor）：标记可达图，清扫未标记的新生代，
-///   幸存的新生代晋升到老年代（老年代对象不移动，`ObjId` 稳定）；
+/// - 新生代累计分配达到阈值 → 次回收（minor）：从根 + **记忆集**追踪新生代可达图，
+///   只清扫未标记的新生代，幸存者晋升到老年代（老年代对象不移动，`ObjId` 稳定）；
 /// - 老年代存活字节达到阈值 → 主回收（major）：全局标记-清除并晋升幸存者。
 ///
-/// 说明：为了不引入写屏障，次回收仍从根出发做完整标记（老对象也参与遍历），
-/// 但只清扫新生代；这换来实现简单与可对照的统计（minor/major/promoted）。
+/// 记忆集说明：当前**没有写屏障**，次回收开始时线性扫描存活老对象、只收集它们
+/// 直接指向新生代的边（`remembered`）。追踪时不再遍历老→老边，遇到老对象只沿
+/// 记忆集扩展其直接年轻引用；代价是一次老对象扫描（等价于无屏障的卡表重建），
+/// 换来分代替换语义与 minor/major/promoted 统计的可对照性。
 #[derive(Default)]
 pub struct Generational;
 
@@ -327,7 +329,11 @@ impl GcPolicy for Generational {
 
     fn collect(&mut self, heap: &mut Heap, roots: &Roots<'_>) -> CollectStats {
         let major = heap.old_bytes >= heap.old_threshold;
-        let mut stats = mark_and_sweep(heap, roots, major, true);
+        let mut stats = if major {
+            mark_and_sweep(heap, roots, true, true)
+        } else {
+            collect_young(heap, roots)
+        };
         heap.young_threshold = (heap.young_bytes.saturating_mul(2)).max(MIN_YOUNG);
         // 老年代阈值只在主回收后重算：若每次次回收都按当前老年代字节翻倍，
         // 阈值会随晋升同步增长，导致主回收永远不触发。
@@ -515,6 +521,200 @@ fn mark_and_sweep(
     }
 }
 
+/// 直接访问堆对象的子值（供记忆集重建与年轻代追踪复用）。
+fn each_child(obj: &Obj, f: &mut dyn FnMut(&Value)) {
+    match obj {
+        Obj::Array(items) => {
+            for v in items {
+                f(v);
+            }
+        }
+        Obj::Fields(fs) => {
+            for (_, v) in fs {
+                f(v);
+            }
+        }
+        Obj::Payload(p) => match p {
+            Payload::Unit => {}
+            Payload::Tuple(items) => {
+                for v in items {
+                    f(v);
+                }
+            }
+            Payload::Struct(fs) => {
+                for (_, v) in fs {
+                    f(v);
+                }
+            }
+        },
+        Obj::Chan(st) => {
+            for v in &st.queue {
+                f(v);
+            }
+        }
+        Obj::Closure(c) => c.env.for_each_value(&mut |v| f(v)),
+    }
+}
+
+fn collect_young_ids(v: &Value, old: &[bool], out: &mut Vec<ObjId>) {
+    match v {
+        Value::Array(id)
+        | Value::Vec(id)
+        | Value::Chan(id)
+        | Value::Closure(id)
+        | Value::Struct { fields: id, .. }
+        | Value::Enum { payload: id, .. } => {
+            if !old.get(*id).copied().unwrap_or(false) {
+                out.push(*id);
+            }
+        }
+        Value::Tuple(items) => {
+            for x in items {
+                collect_young_ids(x, old, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn young_touch(
+    id: ObjId,
+    slots: &[Option<Obj>],
+    old: &[bool],
+    remembered: &std::collections::HashMap<ObjId, Vec<ObjId>>,
+    marks: &mut [bool],
+    work: &mut Vec<ObjId>,
+) {
+    if id >= slots.len() || slots[id].is_none() {
+        return;
+    }
+    if old.get(id).copied().unwrap_or(false) {
+        // 老对象不参与标记；只沿记忆集进入它直接指向的新生代。
+        if let Some(ys) = remembered.get(&id) {
+            for &y in ys {
+                young_touch(y, slots, old, remembered, marks, work);
+            }
+        }
+        return;
+    }
+    if !marks[id] {
+        marks[id] = true;
+        work.push(id);
+    }
+}
+
+fn young_touch_value(
+    v: &Value,
+    slots: &[Option<Obj>],
+    old: &[bool],
+    remembered: &std::collections::HashMap<ObjId, Vec<ObjId>>,
+    marks: &mut [bool],
+    work: &mut Vec<ObjId>,
+) {
+    match v {
+        Value::Array(id)
+        | Value::Vec(id)
+        | Value::Chan(id)
+        | Value::Closure(id)
+        | Value::Struct { fields: id, .. }
+        | Value::Enum { payload: id, .. } => {
+            young_touch(*id, slots, old, remembered, marks, work)
+        }
+        Value::Tuple(items) => {
+            for x in items {
+                young_touch_value(x, slots, old, remembered, marks, work);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// 次回收：重建记忆集（无写屏障）→ 只追踪新生代可达图 → 清扫新生代并晋升幸存者。
+fn collect_young(heap: &mut Heap, roots: &Roots<'_>) -> CollectStats {
+    let len = heap.slots.len();
+    let mut remembered: std::collections::HashMap<ObjId, Vec<ObjId>> =
+        std::collections::HashMap::new();
+    for i in 0..len {
+        if heap.slots[i].is_none() || !heap.old[i] {
+            continue;
+        }
+        let mut ys: Vec<ObjId> = Vec::new();
+        if let Some(obj) = &heap.slots[i] {
+            each_child(obj, &mut |v| collect_young_ids(v, &heap.old, &mut ys));
+        }
+        if !ys.is_empty() {
+            remembered.insert(i, ys);
+        }
+    }
+
+    let mut marks: Vec<bool> = vec![false; len];
+    let mut work: Vec<ObjId> = Vec::new();
+    {
+        let slots = &heap.slots;
+        let old = &heap.old;
+        for env in roots.envs {
+            env.for_each_value(&mut |v| {
+                young_touch_value(v, slots, old, &remembered, &mut marks, &mut work);
+            });
+        }
+        for v in roots.values {
+            young_touch_value(v, slots, old, &remembered, &mut marks, &mut work);
+        }
+        while let Some(id) = work.pop() {
+            if let Some(obj) = &slots[id] {
+                each_child(obj, &mut |v| {
+                    young_touch_value(v, slots, old, &remembered, &mut marks, &mut work);
+                });
+            }
+        }
+    }
+
+    let mut collected = 0usize;
+    let mut freed_bytes = 0usize;
+    let mut promoted = 0usize;
+    let mut promoted_bytes = 0usize;
+    for i in 0..len {
+        heap.marks[i] = false;
+        if heap.slots[i].is_none() {
+            continue;
+        }
+        if marks[i] && !heap.old[i] {
+            if let Some(obj) = &heap.slots[i] {
+                promoted_bytes += obj_size(obj);
+            }
+            heap.old[i] = true;
+            promoted += 1;
+        } else if !marks[i] && !heap.old[i] {
+            if let Some(obj) = heap.slots[i].take() {
+                let size = obj_size(&obj);
+                freed_bytes += size;
+                heap.young_live = heap.young_live.saturating_sub(1);
+                heap.young_bytes = heap.young_bytes.saturating_sub(size);
+            }
+            heap.free.push(i);
+            collected += 1;
+        }
+        // 存活老对象（marks 恒为 false，因为不标记老对象）保持不变。
+    }
+    if promoted > 0 {
+        heap.young_live = heap.young_live.saturating_sub(promoted);
+        heap.young_bytes = heap.young_bytes.saturating_sub(promoted_bytes);
+        heap.old_live += promoted;
+        heap.old_bytes += promoted_bytes;
+    }
+    heap.live = heap.live.saturating_sub(collected);
+    heap.bytes_live = heap.bytes_live.saturating_sub(freed_bytes);
+    heap.bytes_since_gc = 0;
+    heap.young_since_gc = 0;
+    CollectStats {
+        collected,
+        live: heap.live,
+        bytes_live: heap.bytes_live,
+        promoted,
+        kind: CollectKind::Minor,
+    }
+}
+
 /// 为调试器/统计提供堆摘要（尚未回收的空闲槽不计）。
 pub fn heap_summary(heap: &Heap) -> String {
     format!(
@@ -609,5 +809,37 @@ mod tests {
         assert_eq!(stats.collected, 1);
         assert!(heap.is_live(root) && !heap.is_live(garbage));
         assert_eq!(heap.young_live, 1, "基线策略不做分代晋升");
+    }
+
+    #[test]
+    fn generational_minor_uses_remembered_set_for_old_to_young_edges() {
+        let mut heap = Heap::new();
+        let mut gc = Generational;
+        // 1) 先构造并晋升一个老对象（字段初始为标量）。
+        let holder = heap.alloc(Obj::Fields(vec![("x".to_string(), Value::Int(0))]));
+        let roots = Roots {
+            envs: &[],
+            values: &[Value::Struct {
+                name: "Holder".to_string(),
+                fields: holder,
+            }],
+        };
+        let _ = gc.collect(&mut heap, &roots);
+        assert!(heap.is_old(holder), "首轮次回收应晋升 holder");
+
+        // 2) 分配两个新生代对象：young 被写入老对象字段（模拟写屏障缺失，由记忆集重建发现），
+        //    garbage 只在局部（无根）。
+        let young = heap.alloc(array_of(128, 7));
+        let garbage = heap.alloc(array_of(128, 8));
+        heap.fields_mut(holder)[0].1 = Value::Array(young);
+        assert!(gc.due(&heap));
+        let stats = gc.collect(&mut heap, &roots);
+        assert_eq!(stats.kind, CollectKind::Minor);
+        assert!(heap.is_live(young), "老对象字段引用的新生代必须通过记忆集存活");
+        assert!(heap.is_old(young), "幸存新生代应晋升");
+        assert!(!heap.is_live(garbage), "不可达新生代应被次回收清扫");
+        assert_eq!(heap.old_live, 2);
+        assert_eq!(heap.live, 2);
+        let _ = garbage;
     }
 }

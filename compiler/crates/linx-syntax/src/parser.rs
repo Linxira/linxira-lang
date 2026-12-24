@@ -7,6 +7,10 @@ pub struct Parser {
     pos: usize,
     no_struct: bool,
     no_fat_arrow: bool,
+    /// 容错模式：块内语句出错时记录诊断并跳到下一条语句，而不是立即失败。
+    recovering: bool,
+    /// 容错模式收集到的语法诊断。
+    diags: Vec<Diagnostic>,
 }
 
 pub fn parse(src: &str) -> Result<Module, Diagnostic> {
@@ -16,6 +20,8 @@ pub fn parse(src: &str) -> Result<Module, Diagnostic> {
         pos: 0,
         no_struct: false,
         no_fat_arrow: false,
+        recovering: false,
+        diags: Vec::new(),
     };
     p.parse_file()
 }
@@ -34,11 +40,19 @@ pub fn parse_recovering(src: &str) -> (Option<Module>, Vec<Diagnostic>) {
         pos: 0,
         no_struct: false,
         no_fat_arrow: false,
+        recovering: true,
+        diags: Vec::new(),
     };
     match p.parse_file_recovering() {
         Ok((m, diags)) => (Some(m), diags),
         Err(d) => (None, vec![d]),
     }
+}
+
+/// 块内一步解析结果：普通语句或尾表达式。
+enum BlockStep {
+    Stmt(Stmt),
+    Tail(Expr),
 }
 
 /// 解析单个表达式（供字符串插值等场景复用）。
@@ -49,6 +63,8 @@ pub fn parse_expr(src: &str) -> Result<Expr, Diagnostic> {
         pos: 0,
         no_struct: false,
         no_fat_arrow: false,
+        recovering: false,
+        diags: Vec::new(),
     };
     let e = p.parse_expr()?;
     if !p.at(&Tok::Eof) {
@@ -270,14 +286,13 @@ impl Parser {
         while self.at(&Tok::At) && !self.peek().newline_before {
             attrs.push(self.parse_attr()?);
         }
-        let mut diags: Vec<Diagnostic> = Vec::new();
         let mut imports = Vec::new();
         while self.at_kw(Kw::Import) {
             let start = self.pos;
             match self.parse_import() {
                 Ok(i) => imports.push(i),
                 Err(d) => {
-                    diags.push(d);
+                    self.diags.push(d);
                     self.recover_to_next_line_item();
                     if self.pos <= start {
                         self.bump();
@@ -295,7 +310,7 @@ impl Parser {
             match self.parse_item() {
                 Ok(item) => items.push(item),
                 Err(d) => {
-                    diags.push(d);
+                    self.diags.push(d);
                     self.recover_to_next_line_item();
                     if self.pos <= start {
                         self.bump();
@@ -310,7 +325,7 @@ impl Parser {
                 imports,
                 items,
             },
-            diags,
+            std::mem::take(&mut self.diags),
         ))
     }
 
@@ -1192,163 +1207,25 @@ impl Parser {
                 return Err(self.err("块未闭合：缺少 `}`"));
             }
             let line = self.peek().line;
-
-            let ghost = self.at_kw(Kw::Ghost);
-            if ghost || self.at_kw(Kw::Let) || self.at_kw(Kw::Var) {
-                if ghost {
-                    self.bump();
+            let start = self.pos;
+            match self.parse_block_stmt(line) {
+                Ok(BlockStep::Stmt(stmt)) => stmts.push(SpannedStmt { stmt, line }),
+                Ok(BlockStep::Tail(expr)) => {
+                    tail = Some(Box::new(expr));
+                    tail_line = Some(line);
+                    break;
                 }
-                let is_let = self.at_kw(Kw::Let);
-                if is_let || self.at_kw(Kw::Var) {
-                    let is_let = self.at_kw(Kw::Let);
-                    self.bump();
-                    let pat = self.parse_pattern()?;
-                    let ty = if self.eat(&Tok::Colon) {
-                        Some(self.parse_type()?)
-                    } else {
-                        None
-                    };
-                    if is_let {
-                        self.expect(&Tok::Eq, "`=`")?;
-                        let init = self.parse_expr()?;
-                        stmts.push(SpannedStmt {
-                            stmt: Stmt::Let {
-                                ghost,
-                                pat,
-                                ty,
-                                init,
-                            },
-                            line,
-                        });
-                    } else {
-                        let init = if self.eat(&Tok::Eq) {
-                            Some(self.parse_expr()?)
-                        } else {
-                            None
-                        };
-                        stmts.push(SpannedStmt {
-                            stmt: Stmt::Var {
-                                ghost,
-                                pat,
-                                ty,
-                                init,
-                            },
-                            line,
-                        });
-                    }
-                    continue;
-                } else {
-                    return Err(self.err("`ghost` 后只允许 `let` 或 `var`"));
-                }
-            }
-
-            if self.at_kw(Kw::While) {
-                self.bump();
-                if self.eat_kw(Kw::Let) {
-                    let pat = self.parse_pattern()?;
-                    self.expect(&Tok::Eq, "`=`")?;
-                    let value = self.parse_expr_cond()?;
-                    let body = self.parse_block()?;
-                    stmts.push(SpannedStmt {
-                        stmt: Stmt::WhileLet { pat, value, body },
-                        line,
-                    });
-                    continue;
-                }
-                let cond = self.parse_expr_cond()?;
-                let specs = self.parse_specs()?;
-                let body = self.parse_block()?;
-                stmts.push(SpannedStmt {
-                    stmt: Stmt::While { cond, specs, body },
-                    line,
-                });
-                continue;
-            }
-
-            if self.at_kw(Kw::For) {
-                self.bump();
-                if matches!(self.peek().kind, Tok::Ident(_))
-                    && self.peek_nth(1).kind == Tok::ColonEq
-                {
-                    let init_name = self.expect_ident()?;
-                    self.bump(); // :=
-                    let init = self.parse_expr()?;
-                    self.expect(&Tok::Semi, "`;`")?;
-                    let cond = self.parse_expr_cond()?;
-                    self.expect(&Tok::Semi, "`;`")?;
-                    let step_name = self.expect_ident()?;
-                    let step_op = match self.peek().kind.assign_op() {
-                        Some(op) => {
+                Err(d) => {
+                    if self.recovering {
+                        self.diags.push(d);
+                        self.recover_stmt(start);
+                        if self.pos <= start {
                             self.bump();
-                            op.to_string()
                         }
-                        None => return Err(self.err("预期赋值运算符（`=`/`+=` 等）")),
-                    };
-                    let step = self.parse_expr()?;
-                    let body = self.parse_block()?;
-                    stmts.push(SpannedStmt {
-                        stmt: Stmt::ForC {
-                            init_name,
-                            init,
-                            cond,
-                            step_name,
-                            step_op,
-                            step,
-                            body,
-                        },
-                        line,
-                    });
-                } else {
-                    let pat = self.parse_pattern()?;
-                    self.expect_kw(Kw::In, "`in`")?;
-                    let iter = self.parse_expr_cond()?;
-                    let body = self.parse_block()?;
-                    stmts.push(SpannedStmt {
-                        stmt: Stmt::ForIn { pat, iter, body },
-                        line,
-                    });
+                    } else {
+                        return Err(d);
+                    }
                 }
-                continue;
-            }
-
-            // 短变量声明 `x := e`
-            if matches!(self.peek().kind, Tok::Ident(_)) && self.peek_nth(1).kind == Tok::ColonEq {
-                let name = self.expect_ident()?;
-                self.bump();
-                let init = self.parse_expr()?;
-                stmts.push(SpannedStmt {
-                    stmt: Stmt::Var {
-                        ghost: false,
-                        pat: Pattern::Ident(name),
-                        ty: None,
-                        init: Some(init),
-                    },
-                    line,
-                });
-                continue;
-            }
-
-            let expr = self.parse_expr()?;
-            if let Some(op) = self.peek().kind.assign_op() {
-                self.bump();
-                let value = self.parse_expr()?;
-                stmts.push(SpannedStmt {
-                    stmt: Stmt::Assign {
-                        target: expr,
-                        op: op.to_string(),
-                        value,
-                    },
-                    line,
-                });
-            } else if self.at(&Tok::RBrace) {
-                tail = Some(Box::new(expr));
-                tail_line = Some(line);
-                break;
-            } else {
-                stmts.push(SpannedStmt {
-                    stmt: Stmt::Expr(expr),
-                    line,
-                });
             }
         }
         self.expect(&Tok::RBrace, "`}`")?;
@@ -1357,6 +1234,158 @@ impl Parser {
             tail,
             tail_line,
         })
+    }
+
+    /// 语句级错误恢复同步点：跳过当前出错语句剩余 token，停在：
+    /// - 当前块的 `}`（让 parse_block 正常收尾）；
+    /// - 文件末尾；
+    /// - 下一行行首且列号不大于当前语句起始列（即在同层或更外层开始的新语句）。
+    fn recover_stmt(&mut self, start: usize) {
+        if self.at(&Tok::Eof) {
+            return;
+        }
+        let start_col = self.toks.get(start).map(|t| t.col).unwrap_or(1);
+        if self.at(&Tok::RBrace) {
+            return;
+        }
+        self.bump();
+        while !self.at(&Tok::Eof) {
+            if self.at(&Tok::RBrace) {
+                break;
+            }
+            let t = self.peek();
+            if t.newline_before && t.col <= start_col {
+                break;
+            }
+            self.bump();
+        }
+    }
+
+    fn parse_block_stmt(&mut self, line: u32) -> Result<BlockStep, Diagnostic> {
+        let _ = line;
+        let ghost = self.at_kw(Kw::Ghost);
+        if ghost || self.at_kw(Kw::Let) || self.at_kw(Kw::Var) {
+            if ghost {
+                self.bump();
+            }
+            let is_let = self.at_kw(Kw::Let);
+            if is_let || self.at_kw(Kw::Var) {
+                let is_let = self.at_kw(Kw::Let);
+                self.bump();
+                let pat = self.parse_pattern()?;
+                let ty = if self.eat(&Tok::Colon) {
+                    Some(self.parse_type()?)
+                } else {
+                    None
+                };
+                if is_let {
+                    self.expect(&Tok::Eq, "`=`")?;
+                    let init = self.parse_expr()?;
+                    return Ok(BlockStep::Stmt(Stmt::Let {
+                        ghost,
+                        pat,
+                        ty,
+                        init,
+                    }));
+                } else {
+                    let init = if self.eat(&Tok::Eq) {
+                        Some(self.parse_expr()?)
+                    } else {
+                        None
+                    };
+                    return Ok(BlockStep::Stmt(Stmt::Var {
+                        ghost,
+                        pat,
+                        ty,
+                        init,
+                    }));
+                }
+            } else {
+                return Err(self.err("`ghost` 后只允许 `let` 或 `var`"));
+            }
+        }
+
+        if self.at_kw(Kw::While) {
+            self.bump();
+            if self.eat_kw(Kw::Let) {
+                let pat = self.parse_pattern()?;
+                self.expect(&Tok::Eq, "`=`")?;
+                let value = self.parse_expr_cond()?;
+                let body = self.parse_block()?;
+                return Ok(BlockStep::Stmt(Stmt::WhileLet { pat, value, body }));
+            }
+            let cond = self.parse_expr_cond()?;
+            let specs = self.parse_specs()?;
+            let body = self.parse_block()?;
+            return Ok(BlockStep::Stmt(Stmt::While { cond, specs, body }));
+        }
+
+        if self.at_kw(Kw::For) {
+            self.bump();
+            if matches!(self.peek().kind, Tok::Ident(_))
+                && self.peek_nth(1).kind == Tok::ColonEq
+            {
+                let init_name = self.expect_ident()?;
+                self.bump(); // :=
+                let init = self.parse_expr()?;
+                self.expect(&Tok::Semi, "`;`")?;
+                let cond = self.parse_expr_cond()?;
+                self.expect(&Tok::Semi, "`;`")?;
+                let step_name = self.expect_ident()?;
+                let step_op = match self.peek().kind.assign_op() {
+                    Some(op) => {
+                        self.bump();
+                        op.to_string()
+                    }
+                    None => return Err(self.err("预期赋值运算符（`=`/`+=` 等）")),
+                };
+                let step = self.parse_expr()?;
+                let body = self.parse_block()?;
+                return Ok(BlockStep::Stmt(Stmt::ForC {
+                    init_name,
+                    init,
+                    cond,
+                    step_name,
+                    step_op,
+                    step,
+                    body,
+                }));
+            } else {
+                let pat = self.parse_pattern()?;
+                self.expect_kw(Kw::In, "`in`")?;
+                let iter = self.parse_expr_cond()?;
+                let body = self.parse_block()?;
+                return Ok(BlockStep::Stmt(Stmt::ForIn { pat, iter, body }));
+            }
+        }
+
+        // 短变量声明 `x := e`
+        if matches!(self.peek().kind, Tok::Ident(_)) && self.peek_nth(1).kind == Tok::ColonEq {
+            let name = self.expect_ident()?;
+            self.bump();
+            let init = self.parse_expr()?;
+            return Ok(BlockStep::Stmt(Stmt::Var {
+                ghost: false,
+                pat: Pattern::Ident(name),
+                ty: None,
+                init: Some(init),
+            }));
+        }
+
+        let expr = self.parse_expr()?;
+        if let Some(op) = self.peek().kind.assign_op() {
+            self.bump();
+            let value = self.parse_expr()?;
+            return Ok(BlockStep::Stmt(Stmt::Assign {
+                target: expr,
+                op: op.to_string(),
+                value,
+            }));
+        }
+        if self.at(&Tok::RBrace) {
+            return Ok(BlockStep::Tail(expr));
+        }
+        Ok(BlockStep::Stmt(Stmt::Expr(expr)))
     }
 
     fn parse_expr_cond(&mut self) -> Result<Expr, Diagnostic> {

@@ -131,7 +131,25 @@ fn recovering_parser_collects_multiple_item_errors_and_keeps_later_items() {
         })
         .collect();
     assert!(fns.contains(&"good"), "合法条目应保留：{fns:?}");
-    assert!(!fns.contains(&"broken"), "出错条目应被丢弃：{fns:?}");
+    assert!(fns.contains(&"broken"), "出错函数本身应保留（仅丢弃出错语句）：{fns:?}");
+    let broken = m
+        .items
+        .iter()
+        .find_map(|i| match &i.kind {
+            linx_syntax::ast::ItemKind::Fn(f) if f.name == "broken" => Some(f),
+            _ => None,
+        })
+        .unwrap();
+    assert!(broken.body.stmts.is_empty(), "出错语句 `let x = @` 应被丢弃");
+    let good = m
+        .items
+        .iter()
+        .find_map(|i| match &i.kind {
+            linx_syntax::ast::ItemKind::Fn(f) if f.name == "good" => Some(f),
+            _ => None,
+        })
+        .unwrap();
+    assert!(good.body.tail.is_some(), "合法函数体（尾表达式 return）应保留");
     assert!(
         m.items
             .iter()
@@ -140,8 +158,38 @@ fn recovering_parser_collects_multiple_item_errors_and_keeps_later_items() {
     );
     assert!(
         diags[0].line >= 3 && diags[0].line <= 4,
-        "首个错误应定位到出错条目附近：{:?}",
+        "首个错误应定位到出错语句附近：{:?}",
         diags[0]
+    );
+}
+
+#[test]
+fn recovering_parser_recovers_inside_block_and_keeps_later_statements() {
+    let src = "module rec_stmt\n\nfn main() {\n    let a = 1\n    let bad = @\n    let b = a + 1\n    println(\"{b}\")\n}\n\nfn helper() -> i64 {\n    return 2\n}\n";
+    assert!(linx_syntax::parse(src).is_err());
+    let (m, diags) = linx_syntax::parse_recovering(src);
+    let m = m.expect("应返回部分模块");
+    assert!(diags.len() >= 1, "应报告块内语法错误：{diags:?}");
+    let main_f = m
+        .items
+        .iter()
+        .find_map(|i| match &i.kind {
+            linx_syntax::ast::ItemKind::Fn(f) if f.name == "main" => Some(f),
+            _ => None,
+        })
+        .expect("含语法错误的 main 仍应保留");
+    assert_eq!(
+        main_f.body.stmts.len(),
+        2,
+        "出错语句被丢弃，其余 let a / let b 应保留：{:?}",
+        main_f.body.stmts
+    );
+    assert!(main_f.body.tail.is_some(), "尾表达式 println 应保留");
+    assert!(
+        m.items
+            .iter()
+            .any(|i| matches!(&i.kind, linx_syntax::ast::ItemKind::Fn(f) if f.name == "helper")),
+        "后续函数应保留"
     );
 }
 

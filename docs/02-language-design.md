@@ -66,7 +66,7 @@ fn main() {
 
 ```lin
 // buffer.lin —— 无 GC 档；没写 @tier → checked（Rust 态）；safe 可传递认证
-module buffer @tier(checked) safe
+module buffer @tier(checked) @safe
 ```
 
 ```lin
@@ -101,7 +101,7 @@ module sort @tier(proved)
 
 - 类型：基础类型、struct、enum（`match`）、接口（名义接口 + 方法集）、泛型（约束 = 接口；**字典传递**，不做单态化）。
 - 变量：`let` 不可变，`var` 可变，`x := e` 为 `var` 的简写；局部类型推断。
-- 控制流：`if`/`for`/`match`；`for i := 0; i < n; i++`、`for x in xs`；无独立 `while` 关键字。
+- 控制流：`if`/`if let`/`match`/`for`/`while`；`for x in xs`、`for i in 0..n`、C 风格 `for i := 0; i < n; i += 1`；`while` 条件后可带 `invariant`/`decreases`（proved 层）。写法细节以 [09-syntax.md](09-syntax.md) 为准。
 - 错误处理：无异常；`Result<T, E>` + `?` 传播；`?` 只做值传播。
 - 内存：隐式堆分配，追踪 GC；无生命周期/所有权标注；`alloc` 能力默认是 GC 堆。
 - 并发：结构化并发（`scope { spawn ... }` + `chan`）；共享可变状态经 `Mutex<T>` 等同步类型。
@@ -169,11 +169,16 @@ pub fn get(&self, idx: usize) -> Option<&T> {
 
 ## 6. 语法取向
 
-- 关键字小写；无分号；`{}` 块；块尾表达式为值。
-- `fn name(params) -> Ret ! Eff { ... }`；泛型 `<T: Bound>`。
-- `spec fn` / `lemma` / `proof { ... }`（`proved` 层）。
-- `?` 传播错误；`match` 穷尽性检查；`if let` 可用作表达式；字符串插值 `"{x}"`。
-- 属性：模块头 `@tier(...)`、`discipline = region`、`safe`；函数/类型上 `@[...]`（`@[inline]`、`@[export_c("...")]`、`@[admit]`）。
+> 本节只是取向摘要；**规范文法**是 [`grammar/linxira.ebnf`](../grammar/linxira.ebnf)，**已冻结的写法**与示例见 [09-syntax.md](09-syntax.md)。
+
+- 关键字小写；不写分号（换行或 `;` 分隔语句，`;` 可省略）；`{}` 块；块尾表达式为值。
+- `fn name(params) -> Ret { ... }`；泛型 `<T: Bound>`；效果行可选：`-> Ret ! Eff`。
+- 绑定：`let` 不可变、`var` 可变、`x := e` 是 `var x = e` 的简写；**没有 `let mut`**（`&mut` 只用于借用）。
+- `spec fn` / `lemma` / `proof { ... }`（proved 层）；`requires` / `ensures` / `invariant` / `decreases` 规格子句。
+- `?` 传播错误；`match` 穷尽性检查；`if let` 可用作表达式；字符串插值 `"{x}"` / `"{x:?}"`。
+- **属性统一写作 `@name` 或 `@name(args)`**：模块头 `@tier(...)`、`@tier(checked, discipline = region)`、`@safe`；条目 `@inline`、`@repr(C)`、`@export_c("symbol")`、`@admit`。
+- `unsafe` 必带契约：`unsafe[pre: P, post: Q] { ... }` 与 `pub unsafe[pre: P, post: Q] fn ...`；修饰符顺序固定为 属性 → `pub` → `unsafe[...]` → `fn`。
+- 并发：`scope { spawn f(...) }`；`Chan<T>` 用 `Chan::new(cap)` 构造（无具名参数），`for v in ch` 消费。
 
 ```lin
 // Go 态（.linx，默认 base）
@@ -225,15 +230,21 @@ fn insert_sort(xs: Vec<i32>) -> Vec<i32>
 - **分层精化**：编译 `base` 只读依赖 `.lini`，不读依赖体；`checked` 借用检查只看本模块体 + 依赖接口；`proved` 验证只看本模块体 + 依赖契约。
 - 契约加严/放宽使下游验证缓存失效；证明缓存键 = 模块体哈希 + 规格哈希 + 依赖契约哈希 + 验证器版本。
 
-## 9. 工具链命令（名字待定）
+## 9. 工具链命令
+
+> 语法原型已实现：`linx parse [--dump] <files...>`、`linx check <files...>`（见 `compiler/`）。下列为完整工具链的命令面；调试与 TUI 详见 [10-cli-tui.md](10-cli-tui.md)。
 
 ```
 linx check  [--min-tier=...]
 linx build  [--profile=dev|release] [--gc=mark-sweep|gen|off] [--no-gc] [--target=...] [--emit=obj|staticlib]
-linx run    file.linx | file.lin
+linx run    [--debug] file.linx | file.lin
+linx debug  [--ui=cli|tui|auto] [--script <file>] [--break file:line] [--trace-events] [--sched=deterministic] file
+linx repl   [--ui=cli|tui]                # .linx base 子集交互求值
+linx dap                                  # Debug Adapter Protocol（stdio），与 linx debug 共用调试内核
 linx prove  [--async]
 linx audit  --trust
 linx ffi-header <file.lin>
 linx lsp                          # stdio LSP 服务器（见 07）
+linx new    --template=cli|tui
 linx fmt / linx doc / linx self-check
 ```

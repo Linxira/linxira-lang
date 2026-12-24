@@ -1,7 +1,7 @@
 // Go 态并发：.linx + base；结构化并发 + chan 所有权转移 + 追踪 GC
-module ringbuf_worker
+module ringbuf
 
-fn producer(n: int, ch: Chan<int>) {
+fn producer(n: i64, ch: Chan<i64>) {
     for i in 0..n {
         ch.send(i * i)
     }
@@ -9,13 +9,13 @@ fn producer(n: int, ch: Chan<int>) {
 }
 
 fn main() {
-    let ch = Chan<int>::new(cap = 16)
+    let ch: Chan<i64> = Chan::new(16)
 
     // 结构化并发：scope 退出前等待所有子任务；
-    // 任务不能游离出作用域（无游离 goroutine 的泄漏风险）。
+    // 任务不能游离出作用域（没有游离 goroutine 的泄漏风险）。
     scope {
         spawn producer(100, ch)
-        var total = 0
+        var total: i64 = 0
         for v in ch {
             total += v
         }

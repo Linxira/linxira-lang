@@ -34,19 +34,19 @@ RFC 0001 把"内存纪律"和"保障层级"都放在模块头 `@tier(...)` 里�
 ```
 module_decl ::= "module" ident module_attr*
 module_attr ::= "@tier" "(" tier ("," "discipline" "=" discipline)? ")"
-              | "safe"
+              | "@safe"
 tier        ::= "base" | "checked" | "proved"
 discipline  ::= "owned" | "region"
 ```
 
-| 文件 | `@tier` 缺省 | 允许的 tier | `discipline` | `safe` |
+| 文件 | `@tier` 缺省 | 允许的 tier | `discipline` | `@safe` |
 |---|---|---|---|---|
 | `.linx` | `base` | `base` / `checked` / `proved` | MUST NOT 出现 | MUST NOT 出现 |
 | `.lin` | `checked` | `checked` / `proved` | 可选，缺省 `owned`，仅 `region` 可写 | MAY |
 
 - `.lin` 写 `@tier(base)` MUST 报错（`error[E-TIER-BASE-NOGC]`）：无 GC 文件无法承载 `base` 的安全保证；修复建议为 `@tier(checked)`。
 - `.linx` 写 `discipline = ...` MUST 报错（`error[E-DISC-SET-BY-EXT]`）。
-- `.lin` 写 `safe` 但层级为 `base` 不可能发生（`base` 本身非法）。
+- `.linx` 写 `@safe` MUST 报错（`error[E-SAFE-ONLY-LIN]`）：带 GC 的模块不能做可传递 safe 认证。
 - 层级缺省时，编译器 SHOULD 在 `linx check --explain` 中显示生效层级。
 
 ### 3. 合法性检查（扩展名 × 层级）
@@ -78,7 +78,7 @@ discipline  ::= "owned" | "region"
 ### 6. 多语言互操作边界（FFI）
 
 - 外部函数声明 MUST 位于 `extern "<abi>" { ... }` 块内（v1 仅 `"C"`），每个声明 MUST 带 `unsafe[pre:, post:]` 契约（可为空，`linx audit` 将空契约标红）。
-- 导出给外部调用 MUST 使用 `@[export_c("<symbol>")]` 标注，并 MUST 带 `unsafe[pre:, post:]`（导出函数位于 `safe` 模块时：其 unsafe 契约亦使模块 `safe` 检查失败——`safe` 模块 MUST NOT 导出 unsafe 函数）。
+- 导出给外部调用 MUST 使用 `@export_c("<symbol>")` 标注，并 MUST 带 `unsafe[pre:, post:]`（导出函数位于 `@safe` 模块时：其 unsafe 契约亦使模块 `@safe` 检查失败——`@safe` 模块 MUST NOT 导出 unsafe 函数）。
 - 跨边界类型 MUST 为：标量、`repr(C)` 结构体、`repr(transparent)` 新类型、或显式的 `*const T` / `*mut T` 裸指针（带 `valid`/`len` 契约）；其他类型 MUST 被拒绝（`error[E-FFI-LAYOUT]`）。
 - GC 引用（`.linx` 对象、GC 句柄、带 `'r = Heap<gc>` 的借用）MUST NOT 作为参数或返回值出现在 `extern` 边界；需要传递时 MUST 使用不透明句柄（整数）或复制为 `owned` 值。
 - 所有权约定：每个 `extern` 声明的 `post` 契约 MUST 说明四种约定之一：`copy` / `borrow` / `callee-owned`（被调方分配并返回，且同一 ABI 提供配对释放） / `caller-alloc`（调用方传入分配器或缓冲区）。缺失时 `linx audit` SHOULD 告警。

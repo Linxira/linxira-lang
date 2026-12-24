@@ -1,0 +1,64 @@
+// 语法巡览 · .lin + @tier(proved)（数学严谨模式，Verus 路线）
+// 覆盖：spec fn、量词、requires/ensures/decreases/invariant、ghost、lemma、proof 块。
+module proved @tier(proved)
+
+// 规格函数：纯、总（默认要求终止）、编译期擦除；返回 Prop 或数学值
+pub spec fn sorted(xs: Seq<i32>) -> Prop {
+    forall |i: int, j: int| 0 <= i && i < j && j < xs.len() => xs[i] <= xs[j]
+}
+
+pub spec fn ordered_pair(a: i32, b: i32) -> Prop {
+    exists |d: int| 0 <= d && a + d == b
+}
+
+// 引理：义务默认交 SMT；没有 proof 块时等价于"自动证明"
+pub lemma add_comm(a: int, b: int)
+    ensures a + b == b + a
+{
+}
+
+// 幽灵参数与幽灵局部变量：运行时零开销（量词 0 擦除）
+pub fn checked_add(x: i32, y: i32, ghost limit: i32) -> i32
+    requires x >= 0 && x <= limit
+    requires y >= 0 && y <= limit
+    ensures result == x + y
+{
+    ghost let proof_sum: int = x + y
+    return x + y
+}
+
+// 循环不变式 invariant 与终止度量 decreases
+pub fn find_max(xs: &[i32]) -> i32
+    requires xs.len() >= 1
+    ensures forall |i: int| 0 <= i && i < xs.len() => result >= xs[i]
+{
+    var best = xs[0]
+    var i: usize = 1
+    while i < xs.len()
+        invariant 1 <= i && i <= xs.len()
+        invariant forall |j: int| 0 <= j && j < i => best >= xs[j]
+        decreases xs.len() - i
+    {
+        if xs[i] > best {
+            best = xs[i]
+        }
+        i += 1
+    }
+    return best
+}
+
+// 结构化证明脚本：默认自动优先，tactic 只是逃生舱；admit 必须显式（入信任账本）
+pub lemma ordered_pair_refl(a: int)
+    ensures ordered_pair(a, a) || true
+proof {
+    assert a <= a
+    have h: a + 0 == a by a + 0 == a
+    apply h
+}
+
+// 证明未完成时必须显式 admit（会出现在 linx audit --trust 的账本里）
+pub lemma admit_is_visible(a: int)
+    ensures a == a
+proof {
+    admit
+}

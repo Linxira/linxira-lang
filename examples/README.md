@@ -1,15 +1,23 @@
-# 设计样例说明
+# 示例说明
 
-本目录是 M0 阶段的**语法与语义草案样例**，用于评审"一套语法 + 双档单向依赖"的手感。它们**不是**可编译代码；语法细节会随 RFC 调整。
+本目录的所有 `.lin` / `.linx` 文件都是**可被 `linx parse` 解析的真实 v0 语法**（`cargo test` 会遍历本目录逐个解析并检查"模块名 = 文件名主干"）。语义执行器仍在 M1 开发中，因此这些文件目前只验证语法与文件头规则，不运行。
 
-## 扩展名 = 档位 = 生命周期
+## 语法巡览 `tour/`（推荐先读）
+
+| 文件 | 扩展名 / 画像 | 覆盖内容 |
+|---|---|---|
+| `tour/base.linx` | `.linx` · `base`（默认） | 常量/静态量/类型别名、struct/enum/trait/impl、泛型、for-in/while/C 风格 for、if let、match、字符串插值、`Result` + `?`、闭包、`scope` + `spawn` + `Chan` |
+| `tour/checked.lin` | `.lin` · `checked`（默认） | `@repr(C)`/`@inline` 属性、`let`/`var`、方法接收者、`unsafe[pre:, post:]` 函数与块、生命周期 `'a` 与借用视图、数组/切片/范围、模式与守卫、`extern "C"` |
+| `tour/proved.lin` | `.lin` · `@tier(proved)` | `spec fn`、`forall`/`exists`、`requires`/`ensures`/`decreases`/`invariant`、`ghost` 参数与局部、`lemma`、`proof` 块与 `admit` |
+
+## 三种画像的最小例子
 
 | 文件 | 扩展名 / 画像 | 演示点 |
 |---|---|---|
-| `base_hello.linx` | `.linx` · `base`（默认） | Go 态：无层级标注、`:=`/`let`/`var`、`Result` + `?`、字符串插值 |
-| `base_ringbuf.linx` | `.linx` · `base` | Go 态结构化并发与 `chan` |
-| `checked_buffer.lin` | `.lin` · `checked`（默认） | Rust 态：所有权/借用、`unsafe[pre:, post:]` 契约、`safe` 模块 |
-| `proved_insert_sort.lin` | `.lin` · `proved` | Lean 态：`spec fn`、`requires/ensures`、`proof` 块 |
+| `hello.linx` | `.linx` · `base`（默认） | Go 态：无层级标注、`let`/`var`、`Result` + `?`、字符串插值 |
+| `ringbuf.linx` | `.linx` · `base` | Go 态结构化并发：`scope`、`spawn`、`Chan`、`for v in ch` |
+| `buffer.lin` | `.lin` · `checked`（默认） | Rust 态：所有权/借用、`unsafe[pre:, post:]` 契约、`@safe` 模块 |
+| `insert_sort.lin` | `.lin` · `proved` | Lean/Verus 态：`spec fn`、`requires/ensures`、循环 `invariant`、`proof` 块 |
 
 ## 混合工程 `mixed/`（双档 · 单向依赖）
 
@@ -21,13 +29,21 @@ app.linx ──▶ report.linx ──▶ codec.lin ──▶ math_core.lin
 
 | 文件 | 画像 | 演示点 |
 |---|---|---|
-| `mixed/math_core.lin` | `proved` | 核心算法带证明；被 `codec.lin` 引用 |
-| `mixed/codec.lin` | `checked` + `safe` | `.lin` 只导入 `.lin`；返回 owned 值（move 过境）；接收 `&mut [u8]` 借用视图 |
-| `mixed/report.linx` | `base` | `.linx` 单向导入 `.lin`；演示 move（②）与 borrow view（③，调用期临时借用）两种过境 |
-| `mixed/app.linx` | `base` | 应用入口；`.linx` 导入 `.lin` 与 `.linx` |
+| `mixed/math_core.lin` | `.lin` · `proved` | 核心算法带规格与证明；被 `codec.lin` 引用 |
+| `mixed/codec.lin` | `.lin` · `checked` · `@safe` | `.lin` 只导入 `.lin`；返回 owned 值（move 过境）；接收 `&mut [u8]` 借用视图 |
+| `mixed/report.linx` | `.linx` · `base` | `.linx` 单向导入 `.lin`；演示 move（②）与 borrow view（③，调用期临时借用）两种过境 |
+| `mixed/app.linx` | `.linx` · `base` | 应用入口；`.linx` 导入 `.lin` 与 `.linx` |
 
 ## 互操作 `interop/`
 
 | 文件 | 演示点 |
 |---|---|
-| `interop/crc32.lin` | `.lin` 无 GC 内核通过 `extern "C"` 导出给现有语言，导入外部 C 库；边界契约 `unsafe[pre:, post:]` 是跨语言唯一依据，计入信任账本 FFI 类 |
+| `interop/crc32.lin` | `.lin` 无 GC 内核通过 `extern "C"` 导出给现有语言、导入外部 C 库；`@export_c("linx_crc32")` 与 `unsafe[pre:, post:]` 契约是跨语言唯一依据，计入信任账本 FFI 类 |
+
+## 验证命令
+
+```bash
+cd compiler
+cargo test
+cargo run -- check ../examples/tour/base.linx ../examples/tour/checked.lin ../examples/tour/proved.lin
+```

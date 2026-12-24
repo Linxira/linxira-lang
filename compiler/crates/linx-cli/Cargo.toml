@@ -1,0 +1,11 @@
+[package]
+name = "linx-cli"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "linx"
+path = "src/main.rs"
+
+[dependencies]
+linx-syntax = { path = "../linx-syntax" }

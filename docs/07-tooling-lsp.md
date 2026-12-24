@@ -1,6 +1,6 @@
 # 07 · 工具链与 LSP 服务器
 
-> 目标：**IDE-first，但不是另写一个分析器**——LSP 服务器与 CLI/CI 共用同一个编译器内核（同一套查询、同一套诊断、同一套规则），从 M1 就存在。
+> 目标：**IDE-first，但不是另写一个分析器**——LSP 服务器与 CLI/CI 共用同一个编译器内核（同一套查询、同一套诊断、同一套规则），从 M1 就存在。CLI 调试器、TUI 调试界面、REPL 与 `std.cli`/`std.tui` 见 [10-cli-tui.md](10-cli-tui.md)。
 
 ## 1. 原则
 
@@ -65,7 +65,7 @@ lsp features: hover / goto / completion / inlay_hints / semantic_tokens / code_a
 | `E-GC-NOT-IN-LIN` | `.lin` 模块头写了 `effect gc` | 删除该属性；若确实需要 GC，建议整文件迁移为 `.linx` |
 | `E-DISC-SET-BY-EXT` | `.linx` 写了 `discipline = ...` | 删除属性（扩展名已决定 `trace`） |
 | `E-UNSAFE-NO-CONTRACT` | 裸 `unsafe` | 插入 `unsafe[pre: ..., post: ...]` 模板并把光标放到 `pre` |
-| `E-FFI-LAYOUT` | 跨 FFI 类型布局不稳定 | 建议加 `@[repr(C)]`/改用标量/句柄；拒绝时给出类型路径 |
+| `E-FFI-LAYOUT` | 跨 FFI 类型布局不稳定 | 建议加 `@repr(C)`/改用标量/句柄；拒绝时给出类型路径 |
 | `E-GC-VALUE-CROSS` | GC 引用作为 `.lin` 参数/返回 | 建议 ① `&'a T` 借用视图；② `to_owned()` 转 owned |
 
 `linx lsp` 的 rename 支持**文件重命名**（`workspace/willRenameFiles`）：重命名 `a.linx → a.lin` 时，批量更新所有 import 的扩展名，并给出迁移诊断（"需要 `@tier(checked)`；以下 3 处借用需标注生命周期"）。

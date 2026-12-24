@@ -1,0 +1,256 @@
+(* ============================================================================
+   Linxira 表面语法 v0（草案 / normative-ish draft）
+   ----------------------------------------------------------------------------
+   适用范围：.lin（无 GC 档）与 .linx（GC 档）共用同一份语法。
+   两档与各保障层级（base / checked / proved）只改变"检查什么、允许什么"，
+   不改变词法与文法。哪些组合合法见 rfcs/0001、0002、0003。
+
+   约定：
+     - 用 ISO 风格 EBNF：= 定义，| 选择，{ } 重复 0+，[ ] 可选，( ) 分组。
+     - 双引号内的内容是终结符；ident 等小写名字是非终结符。
+     - "newline" 指语句分隔：换行或分号（;）都可；分号可省略。
+     - 注释：// 行注释、/// 文档注释、/* 可嵌套块注释 */。
+   ============================================================================ *)
+
+(* ---------------------------------- 词法 ---------------------------------- *)
+
+ident           = ident_start, { ident_cont } ;
+ident_start     = "a".."z" | "A".."Z" | "_" ;
+ident_cont      = ident_start | "0".."9" ;
+lifetime        = "'", ident ;
+
+int_lit         = dec_lit | hex_lit | bin_lit | oct_lit, [ int_suffix ] ;
+dec_lit         = digit, { digit | "_" } ;
+hex_lit         = "0x", hex_digit, { hex_digit | "_" } ;
+bin_lit         = "0b", bin_digit, { bin_digit | "_" } ;
+oct_lit         = "0o", oct_digit, { oct_digit | "_" } ;
+int_suffix      = "i8" | "i16" | "i32" | "i64" | "i128" | "isize"
+                | "u8" | "u16" | "u32" | "u64" | "u128" | "usize" ;
+
+float_lit       = digit, { digit | "_" }, ".", digit, { digit | "_" },
+                  [ exponent ], [ "f32" | "f64" ] ;
+exponent        = ( "e" | "E" ), [ "+" | "-" ], digit, { digit } ;
+
+char_lit        = "'", ( escape | any_char_except_quote_backslash ), "'" ;
+string_lit      = '"', { string_char | escape | "{{" | "}}" | interpolation }, '"' ;
+interpolation   = "{", expr, [ ":", format_spec ], "}" ;
+format_spec     = "?" | "x" | "X" | "b" | "o" | "#?" ;
+
+(* 关键字（保留字；不能作为 ident）：
+   as break const continue else enum extern false fn for
+   ghost if impl import in lemma let match module mut
+   pre post proof pub requires ensures invariant decreases
+   return self Self spec spawn scope static struct trait true type
+   unsafe var while
+   上下文关键字（仅在特定位置有意义）：forall exists admit apply assert have result
+   注意：@safe 中的 safe 是属性名（ident），不是保留字。 *)
+
+(* ------------------------------- 文件与模块 ------------------------------- *)
+
+file            = module_decl, { import_decl }, { item } ;
+
+(* 模块名 MUST 等于文件名主干；一个文件一个模块。
+   .lin 与 .linx 的模块头约束（RFC 0002/0003）：
+     .linx: @tier(base) 可省略；允许 base / checked / proved；禁止 @safe
+     .lin : @tier 省略时为 checked；允许 checked / proved；base 非法（E-TIER-BASE-NOGC）
+            @safe 仅 .lin 允许；discipline = region 仅 .lin 允许 *)
+module_decl     = "module", ident, { attr } ;
+
+(* 导入路径 MUST 带 .lin / .linx 扩展名；.lin 导入 .linx 非法（E-UPWARD-IMPORT）。
+   标准库模块以 "std/..." 开头（如 "std/seq.lin"）。 *)
+import_decl     = "import", string_lit, [ "as", ident ] ;
+
+(* 属性统一写作 @name 或 @name(args)。
+   模块属性：@tier(base|checked|proved [, discipline = owned|region])、@safe
+   条目属性：@inline、@repr(C)、@export_c("symbol")、@admit 等 *)
+attr            = "@", ident, [ "(", [ attr_arg, { ",", attr_arg } ], ")" ] ;
+attr_arg        = ident, [ "=", ident ] | string_lit | int_lit ;
+
+(* ---------------------------------- 条目 ---------------------------------- *)
+
+item            = { attr }, [ "pub" ], item_kind ;
+item_kind       = fn_item | spec_fn | lemma_item | struct_item | enum_item
+                | trait_item | impl_item | type_item | const_item | static_item
+                | extern_block ;
+
+(* 函数：修饰符顺序固定为 属性 -> pub -> unsafe[契约] -> fn *)
+fn_item         = [ contract ], "fn", ident, [ generics ],
+                  "(", [ params ], ")", [ "->", type ], [ effect_row ],
+                  { spec_clause }, block, [ proof_block ] ;
+
+contract        = "unsafe", "[", contract_clause, { ",", contract_clause }, "]" ;
+contract_clause = ( "pre" | "post" ), ":", expr ;
+effect_row      = "!", eff, { "+", eff } ;
+eff             = ident, [ "<", type, { ",", type }, ">" ] ;
+
+params          = param, { ",", param }, [ "," ] ;
+param           = [ "ghost" ], ( receiver | ident, ":", type ) ;
+receiver        = "self"
+                | "&", [ lifetime ], [ "mut" ], "self"
+                | "mut", "self" ;
+
+generics        = "<", generic_param, { ",", generic_param }, [ "," ], ">" ;
+generic_param   = lifetime | ident, [ ":", bound, { "+", bound } ] ;
+bound           = lifetime | path, [ type_args ] ;
+
+spec_clause     = "requires", expr
+                | "ensures", expr
+                | "invariant", expr
+                | "decreases", expr ;
+
+(* 规格函数：纯、总（默认要求终止）；返回命题或数学值；编译期擦除 *)
+spec_fn         = "spec", "fn", ident, [ generics ],
+                  "(", [ params ], ")", "->", type, block ;
+
+(* 引理：只存在于 proved 层；义务交 SMT 或由 proof 脚本完成 *)
+lemma_item      = "lemma", ident, [ generics ], "(", [ params ], ")",
+                  { spec_clause }, block ;
+
+proof_block     = "proof", "{", { proof_stmt }, "}" ;
+proof_stmt      = "admit"
+                | "assert", expr
+                | "apply", expr
+                | "have", ident, ":", expr, [ "by", expr ] ;
+
+struct_item     = "struct", ident, [ generics ],
+                  "{", [ field, { ",", field }, [ "," ] ], "}" ;
+field           = { attr }, [ "pub" ], ident, ":", type ;
+
+enum_item       = "enum", ident, [ generics ],
+                  "{", [ variant, { ",", variant }, [ "," ] ], "}" ;
+variant         = { attr }, ident,
+                  [ "(", [ type, { ",", type }, [ "," ] ], ")"
+                  | "{", [ field, { ",", field }, [ "," ] ], "}" ] ;
+
+trait_item      = "trait", ident, [ generics ],
+                  [ ":", bound, { "+", bound } ], "{", { trait_member }, "}" ;
+trait_member    = { attr }, [ "pub" ], fn_sig ;
+fn_sig          = [ contract ], "fn", ident, [ generics ],
+                  "(", [ params ], ")", [ "->", type ], [ effect_row ],
+                  { spec_clause } ;
+
+impl_item       = "impl", [ generics ], type, [ "for", type ],
+                  "{", { method }, "}" ;
+method          = { attr }, [ "pub" ], fn_item ;
+
+type_item       = "type", ident, [ generics ], "=", type ;
+const_item      = "const", ident, ":", type, "=", expr ;
+static_item     = "static", ident, ":", type, "=", expr ;
+
+(* 外部 C 边界：入参/返回值 MUST 满足 FFI 布局白名单；契约必写 *)
+extern_block    = "extern", string_lit, "{", { extern_item }, "}" ;
+extern_item     = { attr }, [ "pub" ], [ contract ], "fn", ident,
+                  "(", [ params ], ")", [ "->", type ], { spec_clause } ;
+
+(* ----------------------------------- 类型 ---------------------------------- *)
+
+type            = "&", [ lifetime ], [ "mut" ], type
+                | "*", ( "const" | "mut" ), type
+                | "[", type, [ ";", expr ], "]"
+                | "(", [ type, { ",", type }, [ "," ] ], ")"
+                | "!",                                              (* never *)
+                | "fn", "(", [ type, { ",", type } ], ")", [ "->", type ], [ effect_row ]
+                | path, [ type_args ] ;
+type_args       = "<", type, { ",", type }, [ "," ], ">" ;
+
+(* 运算数类型：i8/i16/i32/i64/i128/isize、u8/u16/u32/u64/u128/usize、f32/f64、
+   bool、char、()；内建名义类型：string、Vec<T>、Option<T>、Result<T, E>、Chan<T>；
+   裸指针 *const T / *mut T 仅在 checked/proved 的 unsafe 能力内合法。
+   数学整数 int 与 Seq<T>、Prop 只在 spec/契约/ghost 位置使用。 *)
+
+(* -------------------------------- 语句与块 -------------------------------- *)
+
+block           = "{", { stmt }, [ expr ], "}" ;
+
+stmt            = let_stmt | var_stmt | short_var | assign_stmt
+                | while_stmt | for_stmt | expr ;
+
+let_stmt        = [ "ghost" ], "let", pattern, [ ":", type ], "=", expr ;
+var_stmt        = [ "ghost" ], "var", pattern, [ ":", type ], [ "=", expr ] ;
+short_var       = ident, ":=", expr ;                    (* var x = e 的简写 *)
+assign_stmt     = expr, assign_op, expr ;
+assign_op       = "=" | "+=" | "-=" | "*=" | "/=" | "%="
+                | "&=" | "|=" | "^=" | "<<=" | ">>=" ;
+
+while_stmt      = "while", expr, { spec_clause }, block ;
+for_stmt        = "for", pattern, "in", expr, block
+                | "for", ident, ":=", expr, ";", expr, ";", ident, assign_op, expr, block ;
+
+(* ---------------------------------- 表达式 --------------------------------- *)
+
+(* 优先级由低到高：
+   => <=> .. ..=  ->  ||  ->  &&  ->  比较  ->  |  ->  ^  ->  &  ->  << >>
+   ->  + -  ->  * / %  ->  as  ->  一元 ! - & &mut *  ->  后缀调用/字段/索引/? *)
+expr            = or_expr, { ( "=>" | "<=>" | ".." | "..=" ), or_expr } ;
+or_expr         = and_expr, { "||", and_expr } ;
+and_expr        = cmp_expr, { "&&", cmp_expr } ;
+cmp_expr        = bitor_expr, { ( "==" | "!=" | "<" | "<=" | ">" | ">=" ), bitor_expr } ;
+bitor_expr      = bitxor_expr, { "|", bitxor_expr } ;
+bitxor_expr     = bitand_expr, { "^", bitand_expr } ;
+bitand_expr     = shift_expr, { "&", shift_expr } ;
+shift_expr      = add_expr, { ( "<<" | ">>" ), add_expr } ;
+add_expr        = mul_expr, { ( "+" | "-" ), mul_expr } ;
+mul_expr        = cast_expr, { ( "*" | "/" | "%" ), cast_expr } ;
+cast_expr       = unary_expr, { "as", type } ;
+
+unary_expr      = ( "!" | "-" | "&", [ "mut" ] | "*" ), unary_expr
+                | postfix_expr ;
+
+postfix_expr    = primary, { postfix } ;
+postfix         = "(", [ args ], ")"
+                | ".", ident
+                | ".", int_lit
+                | "[", expr, "]"
+                | "?" ;
+args            = expr, { ",", expr }, [ "," ] ;
+
+primary         = int_lit | float_lit | string_lit | char_lit
+                | "true" | "false"
+                | "(", ")"
+                | "(", expr, ")"
+                | "(", expr, ",", [ expr, { ",", expr }, [ "," ] ], ")"
+                | "[", [ array_elems ], "]"
+                | block
+                | if_expr
+                | match_expr
+                | "scope", block
+                | "spawn", expr
+                | "unsafe", "[", contract_clause, { ",", contract_clause }, "]", block
+                | ( "forall" | "exists" ), "|", quant_bind, { ",", quant_bind }, "|", expr
+                | closure
+                | "return", [ expr ]
+                | "break"
+                | "continue"
+                | path_expr, [ "{" , [ field_init, { ",", field_init }, [ "," ] ], "}" ] ;
+
+array_elems     = expr, ";", expr                            (* [e; n] 重复 *)
+                | expr, { ",", expr }, [ "," ] ;             (* [a, b, c] *)
+
+if_expr         = "if", cond_expr, block, [ "else", ( if_expr | block ) ]
+                | "if", "let", pattern, "=", cond_expr, block, [ "else", ( if_expr | block ) ] ;
+
+match_expr      = "match", cond_expr, "{", { match_arm }, "}" ;
+match_arm       = pattern, [ "if", expr ], "=>", expr, [ "," ] ;
+
+quant_bind      = pattern, ":", type ;
+closure         = "||", expr
+                | "|", [ closure_param, { ",", closure_param }, [ "," ] ], "|", expr ;
+closure_param   = ident, [ ":", type ] ;
+
+(* cond_expr = expr，但禁止把 { 解析为结构体字面量（与 Rust 相同的限制） *)
+cond_expr       = expr_no_struct ;
+
+(* 路径与结构体字面量 *)
+path            = ident, { "::", ident } ;
+path_expr       = ident, [ "::", type_args ], { "::", ident, [ "::", type_args ] } ;
+field_init      = ident, [ ":", expr ] ;
+
+(* ----------------------------------- 模式 ---------------------------------- *)
+
+pattern         = "_"
+                | ident                          (* 绑定或单元变体；名称解析阶段区分 *)
+                | literal
+                | "(", [ pattern, { ",", pattern }, [ "," ] ], ")"
+                | path, "(", [ pattern, { ",", pattern }, [ "," ] ], ")"
+                | path, "{", [ ident, [ ":", pattern ], { ",", ident, [ ":", pattern ] }, [ "," ] ], "}" ;
+literal         = int_lit | float_lit | string_lit | char_lit | "true" | "false" ;

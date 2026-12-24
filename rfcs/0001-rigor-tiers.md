@@ -27,13 +27,14 @@ Linxira 的核心主张是"一门语言、保障可调"。要让这句话可执�
 
 ```
 module_attr ::= "@tier" "(" tier ("," "discipline" "=" discipline)? ")"
-              | "safe"
+              | "@safe"
 ```
 
+- 属性统一写作 `@name` 或 `@name(args)`（见 `grammar/linxira.ebnf` 与 `docs/09-syntax.md`）。
 - 模块头中的 `@tier(...)` MAY 省略，缺省值由扩展名决定：`.linx` → `base`；`.lin` → `checked`（见 RFC 0002 §2）。
 - `.lin` 模块 MAY 写 `@tier(checked, discipline = region)` 选择区域纪律；`discipline` 不出现时默认 `owned`。
 - `.linx` 模块 MUST NOT 写 `discipline`。
-- `safe` 只允许出现在 `.lin` 模块上（`base` 不属于 `.lin` 的合法层级，天然无需额外禁止）。
+- `@safe` 只允许出现在 `.lin` 模块上（`base` 不属于 `.lin` 的合法层级，天然无需额外禁止）。
 
 ### 3. 合法画像
 

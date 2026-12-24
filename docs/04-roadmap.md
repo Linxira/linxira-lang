@@ -2,30 +2,33 @@
 
 > 原则：每一阶段都要有**可运行的演示 + 可度量的判据**。并行三条线：语言/编译器主线、工具链（LSP）、自举/内核化；后两条从 M1 就与主线共用查询引擎，不另起炉灶。细节见 [07-tooling-lsp.md](07-tooling-lsp.md)、[08-bootstrap-and-kernel.md](08-bootstrap-and-kernel.md)。
 
-## M0 · 调研与设计（当前，基本完成）
+## M0 · 调研与设计（已完成）
 
 **交付**
 
-- 愿景、调研、设计、核心演算、开放问题、互操作、LSP、自举与内核文档（00–08）
+- 愿景、调研、设计、核心演算、开放问题、互操作、LSP、自举与内核、语法、CLI/TUI 文档（00–10）
 - RFC 0001–0003（层级/契约；扩展名；双档单向依赖）
-- 设计样例：`.linx`/`.lin` 分层、`mixed/`、`interop/`
+- **语法 v0 冻结**：`grammar/linxira.ebnf` + `compiler/crates/linx-syntax`（零依赖 parser，解析全部示例）
+- **规则检查原型**：`linx check` 覆盖扩展名、模块名、`@tier`、`@safe`、import 方向与扩展名
+- 示例：`examples/tour/{base.linx,checked.lin,proved.lin}`、`mixed/`（单向依赖）、`interop/crc32.lin`
 
-**退出判据**：RFC 0001–0003 自审通过；样例覆盖三种画像与跨档过境；开放问题清单 ≥ 12 条且有初步立场。
+**退出判据**：RFC 0001–0003 自审通过；样例覆盖三种画像与跨档过境；开放问题清单 ≥ 12 条且有初步立场；`cargo test` 全绿。
 
-## M1 · 语法与前端原型（Stage 0）+ 最小 LSP
+## M1 · 语法与前端原型（Stage 0）+ 最小 LSP + 最小调试器（进行中）
 
-**目标**：验证"Go 态"手感与编译速度直觉，同时把扩展名/层级/单向依赖规则跑起来；LSP 最小闭环。
+**目标**：验证"Go 态"手感与编译速度直觉，同时把扩展名/层级/单向依赖规则跑起来；LSP 与 `linx debug` 最小闭环。
 
 - 宿主语言：**Rust**（推荐；借用检查/区域/验证器是研究对象，用 Rust 写可复用经验；生态有 Cranelift/LLVM/Z3 绑定、salsa、codespan/ariadne；rust-analyzer 的架构可直接借鉴）
   - 备选：OCaml/Haskell（PL 原型更快）——若 3 个月内要出论文级形式化，前端用 OCaml、形式化用 Lean 4
+- 已完成（原第一周任务）：EBNF（`grammar/linxira.ebnf`）、`compiler/` workspace 骨架（`linx-syntax`、`linx-cli`）、规则检查（`linx check`）、示例按新语法统一并通过 parser 测试
 - 交付：
-  - 最小规则检查：文件扩展名、模块名=主干、`import` 带扩展名、`.lin` 写 `@tier(base)` 报错、`.lin` 导入 `.linx` 报错 `E-UPWARD-IMPORT`、模块头 `effect gc` 报错（RFC 0002/0003 的最小实现）
-  - 手写递归下降 parser（容错 + CST）+ AST + 诊断（错误码/多位置标签）
-  - `base` 子集解释器：变量/控制流/函数/struct/enum/match/接口/泛型（字典传递）/`Result` + `?`
+  - 手写递归下降 parser（已在 `linx-syntax` 中实现）→ 下一步接 CST/错误恢复 + 类型检查
+  - `base` 子集解释器：变量/控制流/函数/struct/enum/match/接口/泛型（字典传递）/`Result` + `?`/`scope`+`Chan`
   - 追踪 GC 解释器内建（heap 对象图 + mark-sweep，非移动）
+  - **`linx debug` CLI 最小版**：dev 行表 + 断点（行/函数）、`continue/next/step/finish`、`print/locals/bt/list`、`--script`、`--break`、`--trace-events`（见 [10-cli-tui.md](10-cli-tui.md) §2）
   - **`linx lsp` 最小版**：stdio JSON-RPC；诊断（与 CLI 共用快照）、跳转定义、hover（显示生效层级及其来源）
   - 最小 VS Code 扩展（语法高亮 + 启动 LSP）
-- **退出判据**：`linx run examples/base_hello.linx` 可运行；规则错误码的黄金测试全绿；LSP 能对打开的文件发布诊断并响应 hover/goto；单文件冷启动解析+检查 < 50ms。
+- **退出判据**：`linx run examples/hello.linx` 可运行；规则错误码的黄金测试全绿；`linx debug --script` 在 `examples/hello.linx` 命中指定断点并断言变量值；LSP 能对打开的文件发布诊断并响应 hover/goto；单文件冷启动解析+检查 < 50ms。
 
 ## M2 · LinxCore 落地 + `base` 完善 + LSP 基础 + B 子集冻结
 
@@ -36,7 +39,8 @@
 - 编译时延基准套件（`bench/compile/`）：按模块规模、依赖数、泛型深度度量
 - 增量查询红绿测试（编辑单文件→只重算本模块；接口哈希不变则下游短路）
 - LSP：补全（import 路径按档过滤）、inlay hints（生效层级/推断类型）、semantic tokens、`linx.toml` 策略联动
-- **退出判据**：两模块程序改动一处只重编受影响模块；时延基准进 CI 设红线；B 子集 RFC 通过评审；LSP 编辑→诊断 p95 ≤ 50ms（base）。
+- **TUI 与 REPL**：`linx debug --ui=tui`（五窗格、键位、共用命令语言）、`linx repl`（CLI）、`linx dap` 最小、`std.cli` 最小与 `linx new --template=cli`（见 [10-cli-tui.md](10-cli-tui.md)）
+- **退出判据**：两模块程序改动一处只重编受影响模块；时延基准进 CI 设红线；B 子集 RFC 通过评审；LSP 编辑→诊断 p95 ≤ 50ms（base）；TUI 调试器伪终端金屏测试通过；`linx repl` 能交互求值 `examples/hello.linx`。
 
 ## M3 · `checked` 层 + C 后端 + 互操作基线 + Stage 1 自举前端
 
@@ -48,7 +52,8 @@
 - **互操作基线**：`extern "C"` 声明/导出 + 契约；`repr(C)` 白名单；`linx ffi-header`；`examples/interop/crc32.lin` 可被外部 C 宿主调用；FFI 入信任账本
 - **Stage 1 自举前端**：用 B 子集重写 parser/resolver/typechecker，由 Stage 0 编译；与 Stage 0 差分测试（诊断快照/AST 转储/运行结果）
 - LSP：code actions（错误码 → quick fix 表）、文件重命名迁移（`.linx`↔`.lin`）、跨档过境提示
-- **退出判据**：悬垂/双重释放/数据竞争用例被拒且诊断可读；`checked_buffer.lin`、`mixed/` 可编译运行；`crc32.lin` 被 C 宿主调用成功；差分测试全绿；Stage 1 能检查 `examples/mixed/app.linx`。
+- 调试与 TUI：`break-contract`/`memory`、跨 `.linx`→`.lin` 逐步、确定性调度任务视图、DAP 补全；`std.tui` 最小与 `linx new --template=tui`
+- **退出判据**：悬垂/双重释放/数据竞争用例被拒且诊断可读；`buffer.lin`、`mixed/` 可编译运行；`crc32.lin` 被 C 宿主调用成功；差分测试全绿；Stage 1 能检查 `examples/mixed/app.linx`；`linx debug` 能跨 `.linx`→`.lin` 步进并显示契约断点。
 
 ## M4 · `proved` 层 + Stage 2 自举固定点
 
@@ -103,12 +108,13 @@
 | 内核承诺过度 | 把"具备能力"说成"能合入内核" | 文档明确差距清单（core 审计、ABI 稳定、后端裸机支持、流程）；先做 C ABI staticlib 与审计 |
 | LSP 拖慢主线 / proved 污染编辑路径 | 编辑卡顿、主线延期 | M1 只做最小 LSP；查询隔离（vc 只能显式触发/异步）；性能预算进 CI |
 
-## 立项后第一周建议
+## 立项后第一周建议（已完成项标注）
 
-1. 写 EBNF（`grammar/linx.ebnf`）+ 规则错误码表（`docs` 或 `spec/errors.md`：`E-*` → 触发/修复）
-2. 搭 `compiler/` Rust workspace：`linx-syntax`、`linx-db`、`linx-engine`、`linx-core`、`linx-runtime`、`linx-lsp`、`linx-cli`
-3. 先做**规则检查**（扩展名/模块名/`@tier`/import 方向/`effect gc`）→ 再跑 `linx run examples/base_hello.linx`
-4. 起 `linx lsp` 最小版（诊断 + hover 生效层级 + 跳转），VS Code 最小扩展
-5. 建 `bench/compile/` 数据集与脚本；建诊断快照测试骨架（CLI 与 LSP 共用）
-6. 选一个外部 C 库（如 zlib/crc32）写 `extern "C"` 绑定草稿，演练所有权四选一
-7. 起草 RFC 0004（B 子集与内核档硬指标）；开研究笔记：LinxCore 的量词/效果/区域三合一是否有一致性障碍（Q1）
+1. ~~写 EBNF + 规则错误码表~~ → 已完成：`grammar/linxira.ebnf`、`docs/09-syntax.md`、README 错误码表
+2. ~~搭 `compiler/` Rust workspace 骨架~~ → 已完成 `linx-syntax`、`linx-cli`；`linx-db`、`linx-engine`、`linx-core`、`linx-runtime`、`linx-lsp` 随 M1/M2 加入
+3. ~~规则检查~~（扩展名/模块名/`@tier`/import 方向）→ 已完成 `linx check`；待做 `linx run examples/hello.linx`
+4. 下一步：`base` 子集解释器（含非移动 mark-sweep GC）+ `linx debug` CLI 最小闭环
+5. 起 `linx lsp` 最小版（诊断 + hover 生效层级 + 跳转），VS Code 最小扩展
+6. 建 `bench/compile/` 数据集与脚本；建诊断快照测试骨架（CLI 与 LSP 共用）
+7. 选一个外部 C 库（如 zlib/crc32）补全 `examples/interop/crc32.lin` 的绑定实现，演练所有权四选一
+8. 起草 RFC 0004（B 子集与内核档硬指标）；开研究笔记：LinxCore 的量词/效果/区域三合一是否有一致性障碍（Q1）

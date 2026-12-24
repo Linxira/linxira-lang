@@ -1,6 +1,6 @@
 // Rust 态：.lin 扩展名 = 无 GC；未写 @tier 时默认 checked、纪律默认 owned。
 // 目标：无 GC 的内存安全；unsafe 必须带契约；safe 模块可传递认证。
-module buffer @tier(checked) safe
+module buffer @tier(checked) @safe
 
 pub struct Buffer {
     data: Vec<u8>,
@@ -20,7 +20,7 @@ impl Buffer {
         if self.len == self.data.capacity() {
             return Err(byte)
         }
-        // safe：写入已分配容量，边界由上面的分支保证
+        // unsafe 块（表达式形式）必须带契约；checked 层在调试构建把它编译为断言
         unsafe[pre: self.len < self.data.capacity()] {
             self.data.push(byte)
         }
@@ -28,9 +28,9 @@ impl Buffer {
         return Ok(())
     }
 
-    // 导出带契约的 unsafe 函数：调用方必须满足 pre
-    unsafe[pre: idx < self.len, post: result == self.data[idx]]
-    pub fn get_unchecked(&self, idx: usize) -> &u8 {
+    // 导出带契约的 unsafe 函数：修饰符顺序为 属性 -> pub -> unsafe[...] -> fn
+    pub unsafe[pre: idx < self.len, post: result == self.data[idx]]
+    fn get_unchecked(&self, idx: usize) -> &u8 {
         // 在 unsafe 能力下绕过边界检查读取
         return &self.data[idx]
     }
@@ -38,7 +38,7 @@ impl Buffer {
     // 安全封装：把契约责任在内部消化
     pub fn get(&self, idx: usize) -> Option<&u8> {
         if idx < self.len {
-            // 进入 unsafe 块时必须给出 pre；此处在 checked 下编译为调试断言
+            // 进入 unsafe 块时必须给出 pre；此处 checked 下编译为调试断言
             unsafe[pre: idx < self.len] {
                 return Some(self.get_unchecked(idx))
             }

@@ -4,7 +4,7 @@ module crc32 @tier(checked)
 
 // 导出给 C：调用方（C 侧）必须保证缓冲区有效且 len 不超过 2^31-1。
 // post 用标准 CRC-32 规格描述结果；在 proved 层它会是证明义务。
-@[export_c("linx_crc32")]
+@export_c("linx_crc32")
 pub unsafe[pre: len == 0 || valid(ptr, len), post: result == crc32_spec(ptr, len)]
 fn crc32(ptr: *const u8, len: usize) -> u32 {
     var crc: u32 = 0xffff_ffff
@@ -18,11 +18,12 @@ fn crc32(ptr: *const u8, len: usize) -> u32 {
 }
 
 // 导入外部 C 库：extern 函数在 proved 层是不可信公理，记入信任账本 "FFI" 类。
+// 条目以换行分隔，不写分号。
 extern "C" {
     // pre/post 写明谁分配、谁释放、内存归谁所有
     unsafe[pre: n > 0, post: valid(result, n)]
-    fn malloc(n: usize) -> *mut u8;
+    fn malloc(n: usize) -> *mut u8
 
     unsafe[pre: valid(p, n)]
-    fn free(p: *mut u8, n: usize);
+    fn free(p: *mut u8, n: usize)
 }

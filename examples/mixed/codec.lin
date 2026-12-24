@@ -1,6 +1,6 @@
-// 混合示例 · 层 2：.lin（无 GC 档）+ checked（默认），safe 模块
+// 混合示例 · 层 2：.lin（无 GC 档）+ checked（默认），@safe 模块
 // 导入 .lin 模块必须带扩展名；.lin 只能导入 .lin，永远不导入 .linx。
-module codec safe
+module codec @safe
 
 import "math_core.lin"
 

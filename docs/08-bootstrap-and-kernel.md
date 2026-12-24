@@ -56,7 +56,7 @@ core（无分配核心库）                          .lin，可被裸机/内核
 
 | 里程碑 | 内容 | 验收判据 |
 |---|---|---|
-| M1 | Stage 0 宿主编译器：解析 + 扩展名/层级/单向依赖规则 + `base` 子集解释器；最小 LSP | `linx run examples/base_hello.linx` 通过；错误码规则快照测试通过 |
+| M1 | Stage 0 宿主编译器：解析 + 扩展名/层级/单向依赖规则 + `base` 子集解释器；最小 LSP | `linx run examples/hello.linx` 通过；错误码规则快照测试通过 |
 | M2 | B 子集冻结（写成 RFC 0004）；`core`/`std` 最小面；Stage 0 类型检查器（base）；LSP 基础功能 | B 子集规格评审通过；Stage 0 能检查全部 `examples/*.linx` |
 | M3 | **Stage 1 自举前端**：用 B 子集重写 parser/resolver/typechecker，由 Stage 0 编译；与 Stage 0 差分测试；C 后端；互操作基线 | 差分测试全绿（同输入同诊断同退出码）；`linxc` 自举版能检查 `examples/mixed/app.linx` |
 | M4 | **Stage 2 固定点**：自举版能编译自身源码；`linx self-check` 对比 stage2/stage3 产物（字节或规范化 IR 哈希一致）；proved 层（可与自举并行） | `linx self-check` 通过；`git` 中只保留 B 子集源码，可用一条命令从 Stage 0 重建整条链 |
@@ -87,7 +87,7 @@ core（无分配核心库）                          .lin，可被裸机/内核
 | 层 | 可用档位 | 需要分配器 | 需要运行时/OS | 内容 |
 |---|---|---|---|---|
 | `core` | 全部（隐式可用） | ❌ | ❌ | 基础类型、`Option`/`Result`、切片/数组/元组、迭代器、原子、`Send`/`Sync`、裸指针、`unsafe` 原语、内联汇编（`asm!`，unsafe） |
-| `alloc` | `.lin`（`.linx` 亦可用） | ✅ 需分配器能力或 `#[global_allocator]` | ❌ | `Box`、`Vec`、`string`、`Map` 等集合类型 |
+| `alloc` | `.lin`（`.linx` 亦可用） | ✅ 需分配器能力或 `@global_allocator` | ❌ | `Box`、`Vec`、`string`、`Map` 等集合类型 |
 | `std` | **仅 `.linx`** | ✅（GC 堆） | ✅ 调度/IO | 追踪 GC、结构化并发、文件/网络/进程/时间；`.lin` MUST NOT 导入 `std` |
 | `runtime` | `.lin`（自研） | ✅ | ❌（绑定 OS 原语时 `extern "C"`） | GC 运行时、调度器；被 `std` 与编译器使用 |
 
@@ -97,11 +97,11 @@ core（无分配核心库）                          .lin，可被裸机/内核
 |---|---|
 | GC 运行时 | ❌ 不链接；`linx build --no-gc` 强制 |
 | libc / 系统调用 | ❌ 不依赖（由 `extern` 绑定按需声明，内核侧提供） |
-| 隐式分配 | ❌ 无（所有分配经 `Cap Alloc<'r>` 能力参数或 `#[global_allocator]` 显式提供） |
+| 隐式分配 | ❌ 无（所有分配经 `Cap Alloc<'r>` 能力参数或 `@global_allocator` 显式提供） |
 | 栈展开 / unwind | ❌ 禁用；`panic` 策略 = `abort`（`--panic=abort`，内核档默认）或 `no-panic` 编译选项 |
 | TLS / 全局构造器 | ❌ 无（静态初始化仅常量表达式） |
 | 线程局部 / 标准库 | ❌ 无（`std` 不可导入） |
-| 类型布局 / ABI | 稳定、可预测（`repr(C)`/`repr(transparent)`）；内核档下可加 `@[repr(C)]` 审计 |
+| 类型布局 / ABI | 稳定、可预测（`repr(C)`/`repr(transparent)`）；内核档下可加 `@repr(C)` 审计 |
 | 分配器 | 可选能力：`alloc` 参数；无分配器时 `core` 仍可用 |
 | 内联汇编 / MMIO / volatile | `unsafe[...]` 契约包裹；`asm!` 作为 unsafe 原语 |
 | 目标与产物 | `--target=x86_64-unknown-none` / `aarch64-unknown-none`；`--emit=obj` / `staticlib`；支持自定义链接脚本与符号节 |

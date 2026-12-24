@@ -80,8 +80,8 @@
 - 自举固定点：`linx self-check` 通过（stage2 ≡ stage3）；编译器与 LSP 服务器源码只依赖冻结的 B 子集；GC 运行时用 `.lin` 写。
 - 内核档：`linx build --target=x86_64-unknown-none --emit=staticlib --no-gc --panic=abort` 产出 `.lin` 静态库，产物审计无动态依赖、无 libc、无 GC 符号；最小 C 宿主/内核绑定示例可运行。
 
-## 6. 命名与扩展名（未最终确定）
+## 6. 命名与扩展名
 
-- 工作名：**Linxira**（未定；命令行暂用 `linx`）；核心演算 **LinxCore**。
-- 扩展名（暂定）：源码 `.lin`（无 GC）/ `.linx`（带 GC）；接口 `.lini`；证明产物 `.linproof`。
-- 注意：扩展名与名字绑定；最终定名时需一并核对 `.lin`/`.linx` 的生态冲突（见开放问题 Q11）。
+- 语言名 **Linxira**；命令行 `linx`；核心演算 **LinxCore**；GitHub 仓库 `Linxira/linxira-lang`。
+- 扩展名：源码 `.lin`（无 GC）/ `.linx`（带 GC）；接口 `.lini`；证明产物 `.linproof`。
+- 核对依据与残留风险的记录见 [05-open-questions.md](05-open-questions.md) Q11。

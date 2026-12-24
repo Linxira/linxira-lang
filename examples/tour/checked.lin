@@ -1,0 +1,106 @@
+// 语法巡览 · .lin（无 GC 档，默认 @tier(checked)，纪律 owned）
+// 覆盖：属性、可变/不可变绑定、impl 方法、unsafe 契约（函数与块）、
+//       生命周期与借用视图、数组/切片/范围、模式与守卫、extern "C"。
+module checked
+
+// 属性统一写作 @name 或 @name(args)；@repr(C) 用于 C ABI 布局
+@repr(C)
+pub struct Packet {
+    pub id: u32,
+    pub payload: [u8; 16],
+}
+
+pub struct Buffer {
+    data: Vec<u8>,
+    len: usize,
+}
+
+impl Buffer {
+    pub fn new() -> Buffer {
+        return Buffer { data: Vec::new(), len: 0 }
+    }
+
+    pub fn len(&self) -> usize {
+        return self.len
+    }
+
+    @inline
+    pub fn push(&mut self, byte: u8) -> Result<(), u8> {
+        if self.len == self.data.capacity() {
+            return Err(byte)
+        }
+        // unsafe 块（表达式）必须带契约；checked 层在调试构建把它编译为断言
+        unsafe[pre: self.len < self.data.capacity()] {
+            self.data.push(byte)
+        }
+        self.len += 1
+        return Ok(())
+    }
+
+    // 修饰符顺序固定：属性 -> pub -> unsafe[...] -> fn
+    pub unsafe[pre: idx < self.len, post: result == self.data[idx]]
+    fn get_unchecked(&self, idx: usize) -> &u8 {
+        return &self.data[idx]
+    }
+
+    pub fn get(&self, idx: usize) -> Option<&u8> {
+        if idx < self.len {
+            unsafe[pre: idx < self.len] {
+                return Some(self.get_unchecked(idx))
+            }
+        }
+        return None
+    }
+}
+
+// 生命周期显式标注：'a 表示返回值借用自 xs
+pub fn first<'a, T>(xs: &'a [T]) -> Option<&'a T> {
+    if xs.len() == 0 {
+        return None
+    }
+    return Some(&xs[0])
+}
+
+// 模式：字面量、绑定、通配、守卫
+fn parity(n: i64) -> string {
+    match n {
+        0 => "zero",
+        n if n % 2 == 0 => "even",
+        _ => "odd",
+    }
+}
+
+// 元组模式、结构体模式
+fn packet_id(p: Packet) -> u32 {
+    let Packet { id, payload: _ } = p
+    return id
+}
+
+fn tuple_pair(pair: (i64, i64)) -> i64 {
+    let (a, b) = pair
+    return a + b
+}
+
+// 数组、切片与范围索引
+fn sum_slice(xs: &[i64]) -> i64 {
+    var total = 0
+    var i = 0
+    while i < xs.len() {
+        total += xs[i]
+        i += 1
+    }
+    return total
+}
+
+fn zeroed() -> [u8; 32] {
+    return [0u8; 32]
+}
+
+// 外部 C 边界：extern 条目按换行分隔（不写分号）；契约必写
+extern "C" {
+    unsafe[pre: n > 0, post: valid(result, n)]
+    fn malloc(n: usize) -> *mut u8
+
+    unsafe[pre: valid(p), post: true]
+    fn free(p: *mut u8)
+}

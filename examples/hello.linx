@@ -13,7 +13,7 @@ fn main() {
     let who = "world"
     println("hello, {who}")
 
-    // `:=` 是 var 的简写；let 不可变
+    // let 不可变；var 可变；x := e 是 var x = e 的简写
     let xs = [1, 2, 3, 4, 5]
     var sum = 0
     for x in xs {

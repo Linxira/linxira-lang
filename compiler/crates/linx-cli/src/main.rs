@@ -1,0 +1,306 @@
+use std::path::Path;
+use std::process::ExitCode;
+
+use linx_syntax::ast::{AttrArg, ItemKind, Module};
+use linx_syntax::parse;
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.is_empty() || args[0] == "-h" || args[0] == "--help" {
+        print_help();
+        return ExitCode::SUCCESS;
+    }
+    match args[0].as_str() {
+        "version" | "--version" | "-V" => {
+            println!("linx {VERSION} (syntax prototype)");
+            ExitCode::SUCCESS
+        }
+        "parse" => cmd_parse(&args[1..]),
+        "check" => cmd_check(&args[1..]),
+        other => {
+            eprintln!("error: 未知子命令 `{other}`");
+            print_help();
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn print_help() {
+    println!(
+        "linx {VERSION} — Linxira 工具链（语法原型）
+
+用法:
+  linx parse [--dump] <文件.lin|.linx>...   解析并校验语法
+  linx check <文件.lin|.linx>...            语法 + 文件头/扩展名/导入方向规则（RFC 0002/0003）
+  linx version                              版本
+
+说明:
+  --dump   打印 AST（调试用）
+  退出码：0 成功；1 有诊断；2 用法错误"
+    );
+}
+
+fn want_dump(args: &[String]) -> (bool, Vec<String>) {
+    let mut dump = false;
+    let mut files = Vec::new();
+    for a in args {
+        if a == "--dump" {
+            dump = true;
+        } else {
+            files.push(a.clone());
+        }
+    }
+    (dump, files)
+}
+
+fn cmd_parse(args: &[String]) -> ExitCode {
+    let (dump, files) = want_dump(args);
+    if files.is_empty() {
+        eprintln!("error: 缺少文件路径\n\n用法: linx parse [--dump] <文件.lin|.linx>...");
+        return ExitCode::from(2);
+    }
+    let mut failed = false;
+    for file in &files {
+        match run_parse(file, dump) {
+            Ok(()) => {}
+            Err(()) => failed = true,
+        }
+    }
+    if failed {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+fn run_parse(file: &str, dump: bool) -> Result<(), ()> {
+    let src = match std::fs::read_to_string(file) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("error: 无法读取 {file}: {e}");
+            return Err(());
+        }
+    };
+    match parse(&src) {
+        Ok(m) => {
+            println!("ok {} — {}", file, linx_syntax::summarize(&m));
+            if dump {
+                println!("{m:#?}");
+            }
+            Ok(())
+        }
+        Err(d) => {
+            eprintln!("error[E-SYNTAX] {file}:{d}");
+            Err(())
+        }
+    }
+}
+
+fn cmd_check(args: &[String]) -> ExitCode {
+    let files: Vec<String> = args
+        .iter()
+        .filter(|a| !a.starts_with("--"))
+        .cloned()
+        .collect();
+    if files.is_empty() {
+        eprintln!("error: 缺少文件路径\n\n用法: linx check <文件.lin|.linx>...");
+        return ExitCode::from(2);
+    }
+    let mut failed = false;
+    for file in &files {
+        let ok = match run_check(file) {
+            Ok(diags) => {
+                for d in &diags {
+                    eprintln!(
+                        "error[{code}] {file}: {msg}",
+                        code = d.code,
+                        msg = d.message
+                    );
+                }
+                if diags.is_empty() {
+                    println!("ok {file}");
+                    true
+                } else {
+                    false
+                }
+            }
+            Err(()) => false,
+        };
+        if !ok {
+            failed = true;
+        }
+    }
+    if failed {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+fn run_check(file: &str) -> Result<Vec<Diag>, ()> {
+    let src = match std::fs::read_to_string(file) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("error: 无法读取 {file}: {e}");
+            return Err(());
+        }
+    };
+    let module = match parse(&src) {
+        Ok(m) => m,
+        Err(d) => {
+            eprintln!("error[E-SYNTAX] {file}:{d}");
+            return Err(());
+        }
+    };
+    Ok(check_rules(file, &module))
+}
+
+struct Diag {
+    code: &'static str,
+    message: String,
+}
+
+fn diag(code: &'static str, message: impl Into<String>) -> Diag {
+    Diag {
+        code,
+        message: message.into(),
+    }
+}
+
+/// RFC 0002 / 0003 中所有"只看文件头与 import 行就能判定"的规则。
+fn check_rules(file: &str, module: &Module) -> Vec<Diag> {
+    let path = Path::new(file);
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+    let mut out = Vec::new();
+
+    let is_linx = match ext {
+        "lin" => false,
+        "linx" => true,
+        _ => {
+            out.push(diag(
+                "E-EXT-UNKNOWN",
+                format!("扩展名必须是 .lin 或 .linx，实际为 `.{ext}`"),
+            ));
+            return out;
+        }
+    };
+
+    if module.name != stem {
+        out.push(diag(
+            "E-MODULE-NAME",
+            format!("模块名 `{}` 必须等于文件名主干 `{stem}`", module.name),
+        ));
+    }
+
+    let mut tier: Option<String> = None;
+    for attr in &module.attrs {
+        match attr.name.as_str() {
+            "tier" => {
+                let mut tier_name = None;
+                for arg in &attr.args {
+                    match arg {
+                        AttrArg::Name(n) if matches!(n.as_str(), "base" | "checked" | "proved") => {
+                            tier_name = Some(n.clone());
+                        }
+                        AttrArg::KeyVal(k, v) if k == "discipline" => {
+                            if is_linx {
+                                out.push(diag(
+                                    "E-DISC-SET-BY-EXT",
+                                    "`.linx` 的纪律固定为 trace（GC），不得写 `discipline`",
+                                ));
+                            } else if !matches!(v.as_str(), "owned" | "region") {
+                                out.push(diag(
+                                    "E-DISCIPLINE-UNKNOWN",
+                                    format!("未知 discipline `{v}`（只允许 owned / region）"),
+                                ));
+                            }
+                        }
+                        AttrArg::KeyVal(k, _) if k == "tier" => {}
+                        other => {
+                            if tier_name.is_none() {
+                                if let AttrArg::Name(n) = other {
+                                    out.push(diag(
+                                        "E-TIER-UNKNOWN",
+                                        format!(
+                                            "未知 tier `{n}`（只允许 base / checked / proved）"
+                                        ),
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+                tier = Some(tier_name.unwrap_or_else(|| "checked".to_string()));
+            }
+            "safe" => {
+                if is_linx {
+                    out.push(diag(
+                        "E-SAFE-ONLY-LIN",
+                        "`@safe` 只允许出现在 .lin 模块（.linx 档带 GC，不能做可传递 safe 认证）",
+                    ));
+                }
+            }
+            "inline" | "repr" | "export_c" | "admit" => {
+                out.push(diag(
+                    "E-ATTR-PLACE",
+                    format!("`@{}` 是条目属性，不能写在模块头", attr.name),
+                ));
+            }
+            other => {
+                out.push(diag(
+                    "E-ATTR-UNKNOWN",
+                    format!("模块头不支持属性 `@{other}`（只允许 @tier / @safe）"),
+                ));
+            }
+        }
+    }
+
+    let effective_tier = match (&tier, is_linx) {
+        (Some(t), _) => t.clone(),
+        (None, true) => "base".to_string(),
+        (None, false) => "checked".to_string(),
+    };
+
+    if !is_linx && effective_tier == "base" {
+        out.push(diag(
+            "E-TIER-BASE-NOGC",
+            ".lin（无 GC 档）不能使用 @tier(base)：默认 checked，可写 proved；需要 base 请改用 .linx",
+        ));
+    }
+
+    for imp in &module.imports {
+        let lower = imp.path.to_ascii_lowercase();
+        if !(lower.ends_with(".lin") || lower.ends_with(".linx")) {
+            out.push(diag(
+                "E-IMPORT-NO-EXT",
+                format!("import \"{}\" 必须带 .lin 或 .linx 扩展名", imp.path),
+            ));
+            continue;
+        }
+        if !is_linx && lower.ends_with(".linx") {
+            out.push(diag(
+                "E-UPWARD-IMPORT",
+                format!(
+                    "第 {} 行：.lin 模块不得导入 .linx（\"{}\"）；处理：把逻辑上移到 .linx 档，或把被调模块下沉为 .lin",
+                    imp.line, imp.path
+                ),
+            ));
+        }
+        if imp.path.contains('\\') {
+            out.push(diag(
+                "E-IMPORT-PATH",
+                format!("import \"{}\" 必须使用 `/` 分隔路径", imp.path),
+            ));
+        }
+    }
+
+    // 结构提醒：let mut 不是语法的一部分（编译器会报语法错），这里不需要额外规则。
+    let _ = module
+        .items
+        .iter()
+        .any(|i| matches!(i.kind, ItemKind::Fn(_)));
+    out
+}

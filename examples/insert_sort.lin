@@ -2,7 +2,7 @@
 // 目标：同一语法中写规格与证明；自动优先、tactic 逃生、内核裁决。
 module insert_sort @tier(proved)
 
-import logic.seq
+import "std/seq.lin"
 
 spec fn sorted(xs: Seq<i32>) -> Prop {
     forall |i: int, j: int| 0 <= i && i < j && j < xs.len() => xs[i] <= xs[j]
@@ -15,9 +15,9 @@ fn insert_sort(xs: Vec<i32>) -> Vec<i32>
     ensures  sorted(result.to_seq())
     ensures  result.to_seq().permutation_of(xs.to_seq())
 {
-    let mut out: Vec<i32> = Vec::new()
+    var out: Vec<i32> = Vec::new()
     // 循环不变式：out 是已处理前缀的有序排列
-    var i = 0
+    var i: usize = 0
     while i < xs.len()
         invariant i <= xs.len()
         invariant out.len() == i
@@ -34,8 +34,8 @@ fn insert_sort(xs: Vec<i32>) -> Vec<i32>
     // 缺省：全部义务交 SMT（序列/多重集片段）。
     // 若 SMT 不收敛，可在此给出结构化证明或用引理：
     //
-    //   apply insert_into_sorted_preserves_invariant;
-    //   ...
+    //   have h1: sorted(out.to_seq()) by insert_into_sorted_preserves_invariant
+    //   apply h1
     //
     // 不允许悄悄跳过：未完成必须显式写 admit（记入信任账本）。
 }

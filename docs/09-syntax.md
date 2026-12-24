@@ -1,0 +1,298 @@
+# 09 · 语法样貌 v0（已冻结的写法）
+
+> 状态：**v0 语法已定，可执行验证**。规范文法见 [`grammar/linxira.ebnf`](../grammar/linxira.ebnf)；全部示例由 `compiler/crates/linx-syntax` 的 parser 解析通过（`cargo test`），并可通过 `linx parse` / `linx check` 验证。
+>
+> 目的：先把"代码长什么样"定死，再讨论语言名字（命名见 [05-open-questions.md](05-open-questions.md) Q11）。`.lin` 与 `.linx` 共用**同一份词法与文法**；扩展名与 `@tier` 只决定"检查什么、允许什么"，不改变语法。
+
+## 1. 一眼看懂
+
+```lin
+// .linx：GC 档，默认 @tier(base) —— Go 态
+module hello
+
+fn main() {
+    let who = "world"
+    var count = 0
+    for x in [1, 2, 3] {
+        count += x
+    }
+    println("hello, {who}; sum = {count}")
+}
+```
+
+```lin
+// .lin：无 GC 档，默认 @tier(checked) —— Rust 态
+module buffer @tier(checked) @safe
+
+pub struct Buffer {
+    data: Vec<u8>,
+    len: usize,
+}
+
+impl Buffer {
+    pub fn len(&self) -> usize {
+        return self.len
+    }
+
+    pub unsafe[pre: idx < self.len, post: result == self.data[idx]]
+    fn get_unchecked(&self, idx: usize) -> &u8 {
+        return &self.data[idx]
+    }
+}
+```
+
+```lin
+// .lin + @tier(proved) —— 数学严谨模式（Verus 路线）
+module insert_sort @tier(proved)
+
+spec fn sorted(xs: Seq<i32>) -> Prop {
+    forall |i: int, j: int| 0 <= i && i < j && j < xs.len() => xs[i] <= xs[j]
+}
+
+fn insert_sort(xs: Vec<i32>) -> Vec<i32>
+    requires xs.len() <= 1_000_000
+    ensures  sorted(result.to_seq())
+{
+    // ...
+}
+```
+
+完整巡览：`examples/tour/base.linx`、`examples/tour/checked.lin`、`examples/tour/proved.lin`。
+
+## 2. 词法
+
+| 项目 | 写法 |
+|---|---|
+| 注释 | `//` 行注释；`///` 文档注释；`/* ... */` 可嵌套块注释 |
+| 标识符 | `[A-Za-z_][A-Za-z0-9_]*`；`_` 单独出现是通配模式 |
+| 生命周期 | `'a`、`'r`、`'static`（与字符字面量 `'a'` 按"闭引号是否存在"区分） |
+| 整数 | `42`、`1_000_000`、`0xff`、`0b1010`、`0o777`，可加后缀 `i8..i128/isize/u8..u128/usize`（如 `0u8`） |
+| 浮点 | `1.0`、`1.5e9`，可加 `f32`/`f64`；`0..n` 里的 `..` 不会被当作小数点 |
+| 布尔 / 字符 | `true`、`false`；`'x'`、`'\n'` |
+| 字符串 | `"..."`，支持 `{expr}` 插值与 `{expr:?}`、`{expr:x}` 等格式说明，`{{`/`}}` 转义 |
+| 分隔 | **不写分号**：语句以换行或 `;` 分隔（`;` 可省略，仅作显式分隔符）；列表尾逗号可选 |
+
+保留字：
+
+```
+as break const continue else enum extern false fn for ghost if impl import in
+lemma let match module mut pre post proof pub requires ensures invariant decreases
+return self Self spec spawn scope static struct trait true type unsafe var while
+forall exists
+```
+
+上下文关键字（只在特定位置生效，不是保留字）：`result`（`ensures` 里的返回值）、`admit / assert / apply / have / by`（`proof` 块内）、`safe / tier / discipline / inline / repr / export_c`（属性名）。
+
+## 3. 文件、模块头、导入
+
+```lin
+module <名字> [@tier(...)] [@safe]
+import "relative/path/mod.lin" [as alias]
+import "std/seq.lin"
+```
+
+- 一个文件恰好一个模块；**模块名 = 文件名主干**；同目录不允许 `foo.lin` 与 `foo.linx` 并存。
+- **模块属性只写在 `module` 同一行**；换行后的 `@...` 属于下一个条目。
+- 属性统一为 `@name` 或 `@name(args)`：
+  - 模块头：`@tier(base|checked|proved)`、`@tier(checked, discipline = region)`、`@safe`；
+  - 条目：`@inline`、`@repr(C)`、`@export_c("symbol")`、`@admit`。
+- `import` 路径**必须带扩展名**；标准库写作 `"std/..."`（如 `"std/seq.lin"`）；裸模块名导入报 `E-IMPORT-NO-EXT`。
+- 默认值与合法性（由 `linx check` 强制执行，规则见 RFC 0001–0003）：
+
+| 文件 | 默认 `@tier` | 可写 tier | 纪律 | `@safe` |
+|---|---|---|---|---|
+| `.linx` | `base` | `base` / `checked` / `proved` | `trace`（隐含，禁止写 `discipline`） | 禁止 |
+| `.lin` | `checked` | `checked` / `proved`（`base` → `E-TIER-BASE-NOGC`） | `owned`（默认）/ `region` | 允许 |
+
+- `.lin` 导入 `.linx` → `E-UPWARD-IMPORT`；`.linx` 导入 `.lin` 合法。
+
+## 4. 条目（顶层声明）
+
+修饰符顺序固定：**属性 → `pub` → `unsafe[契约]` → `fn`**。
+
+```lin
+// 普通函数（.linx 示例）
+pub fn describe(num: i64, den: i64) -> string { ... }
+
+// 泛型函数 + 约束
+fn largest<T: Ord>(items: &[T]) -> Option<&T> { ... }
+
+// 带契约的 unsafe 函数：没有裸 unsafe
+pub unsafe[pre: idx < self.len, post: result == self.data[idx]]
+fn get_unchecked(&self, idx: usize) -> &u8 { ... }
+
+// 结构体 / 枚举 / trait / impl
+pub struct Point { pub x: i64, pub y: i64 }
+
+enum Shape {
+    Dot,
+    Circle(i64),
+    Rect { w: i64, h: i64 },
+}
+
+pub trait Area {
+    fn area(&self) -> i64
+    fn name(&self) -> string
+}
+
+impl Area for Shape {
+    fn area(&self) -> i64 { return 0 }
+    fn name(&self) -> string { return "shape" }
+}
+
+impl<T> Boxed<T> {
+    pub fn new(value: T) -> Boxed<T> { return Boxed { value } }
+}
+
+// 类型别名 / 常量 / 静态量
+type Pair = (i64, i64)
+const MAX_ITEMS: usize = 1024
+static GREETING: string = "hello"
+
+// 外部 C 边界：条目换行分隔，不写分号；契约必写
+extern "C" {
+    unsafe[pre: n > 0, post: valid(result, n)]
+    fn malloc(n: usize) -> *mut u8
+
+    unsafe[pre: valid(p), post: true]
+    fn free(p: *mut u8)
+}
+
+// 规格与证明（proved 层）
+pub spec fn sorted(xs: Seq<i32>) -> Prop { ... }
+
+pub lemma add_comm(a: int, b: int)
+    ensures a + b == b + a
+{ }
+
+fn find_max(xs: &[i32]) -> i32
+    requires xs.len() >= 1
+    ensures forall |i: int| 0 <= i && i < xs.len() => result >= xs[i]
+{
+    // ...
+} proof {
+    assert true
+}
+```
+
+- 函数：`fn 名<泛型>(参数) -> 返回 { 函数体 } [proof { ... }]`；无返回值可省 `->`。
+- 参数：`名: 类型`；可带 `ghost`（仅 proved 层有意义，运行时擦除）。方法接收者：`self`、`&self`、`&mut self`、`&'a self`、`&'a mut self`、`mut self`。
+- 泛型：`<T: Bound + Bound2>`、`<'a, T>`；`trait` 可写父约束 `trait A: B + C`。
+- 规格子句：`requires` / `ensures` / `invariant` / `decreases`，写在签名后或 `while` 条件后，每个子句一个表达式。
+- `unsafe[pre: P, post: Q]` 两子句可只写其一；写 `unsafe[pre: true, post: true]` 合法但会被 `linx audit` 标红。
+- 效果行（可选）：返回类型后写 `! io` / `! E`，效果多态用 `+` 连接（如 `! E + alloc`）。`.lin` 的效果行永远不含 `gc`（结构性保证）。
+- 函数体是块；块的值是最后一个不带 `return` 的尾表达式，也可显式 `return`。
+
+## 5. 语句
+
+```lin
+let x = 1               // 不可变绑定
+var y: i64 = 0          // 可变绑定
+z := 2                  // var z = 2 的简写
+y += z                  // 复合赋值：= += -= *= /= %= &= |= ^= <<= >>=
+
+if cond { ... } else if other { ... } else { ... }
+if let Some(v) = maybe { ... } else { ... }
+
+match value {
+    0 => "zero",
+    n if n % 2 == 0 => "even",
+    Shape::Circle(r) => "circle {r}",
+    Shape::Rect { w, h } => "rect {w}x{h}",
+    _ => "other",
+}
+
+for x in xs { ... }                     // 迭代
+for i in 0..n { ... }                   // 范围迭代
+for i := 0; i < n; i += 1 { ... }       // C 风格三段式
+
+while cond invariant P decreases d {    // 循环（可带规格子句）
+    ...
+}
+
+scope { spawn worker(1, ch) }           // 结构化并发
+```
+
+- **可变绑定只有 `var`，没有 `let mut`**（`&mut` 只用于借用类型/表达式）。
+- 块是表达式；`if` / `if let` / `match` 是表达式；`while` / `for` 只在语句位置。
+- `?` 是后缀表达式，只做值传播。
+- 语句末尾的 `;` 可写可不写；同一行多语句用 `;` 分隔。
+
+## 6. 表达式
+
+优先级从低到高：
+
+```
+=>  <=>  ..  ..=     （蕴含、等价、范围）
+||
+&&
+==  !=  <  <=  >  >=
+|
+^
+&
+<<  >>
++  -
+*  /  %
+as 类型
+一元：!  -  &  &mut  *
+后缀：f(...)   x.m(...)   x.field   x.0   x[i]   x?
+```
+
+要点：
+
+- **路径**：`codec::encode_ratio`、`Self::new`；泛型实参用 turbofish：`Chan::<i64>::new(16)`（`let ch: Chan<i64> = Chan::new(16)` 更常见）。
+- **字面量**：数组 `[1, 2, 3]`、重复 `[0u8; 32]`；元组 `(a, b)`、单元 `()`；结构体字面量 `Point { x: 1, y: 2 }` 或字段简写 `Point { x, y }`。
+- **范围**：`0..n`（左闭右开）、`a..=b`（闭区间）；用于 `for` 与切片 `buf[0..n]`。**不支持开放范围** `a..` / `..b`（v0 限制）。
+- **闭包**：`|x: i64| x * 2`、`|| 42`；参数类型可省略由上下文推断。
+- **量词**（spec/契约位置）：`forall |i: int, j: int| expr`、`exists |d: int| expr`；蕴含用 `=>`，等价用 `<=>`。
+- **并发**：`scope { ... }` 块内可 `spawn expr`；`Chan<T>` 提供 `send/close`，`for v in ch` 消费。
+- **unsafe 块**：`unsafe[pre: P] { ... }`（必须带契约；无裸 `unsafe { }`）。
+- **字符串插值**：`"ratio {num}/{den} = {bytes:?}"`；`{...}` 内允许表达式（如 `{buf[0..n]}`）。v0 解析器把字符串内容当作不透明串，插值内部表达式在后续类型检查阶段接入解析。
+- **结构体字面量限制**：`if` / `while` / `match` / `for` 的条件位置禁止把 `{` 解析为结构体字面量（与 Rust 相同；`if cond { ... }` 里的 `{` 一定是块）。
+- **空参数调用与具名参数**：不支持具名实参。`Chan::new(16)` 而不是 `Chan::new(cap = 16)`。
+
+## 7. 类型
+
+| 类别 | 写法 |
+|---|---|
+| 整数 / 浮点 / 布尔 / 字符 / 单元 | `i8 i16 i32 i64 i128 isize`、`u8 u16 u32 u64 u128 usize`、`f32 f64`、`bool`、`char`、`()` |
+| 字符串与集合（内建名义类型） | `string`、`Vec<T>`、`Option<T>`、`Result<T, E>`、`Chan<T>` |
+| 引用 / 指针 | `&T`、`&mut T`、`&'a T`、`&'a mut T`、`&[T]`、`&mut [T]`、`*const T`、`*mut T`（裸指针仅 checked/proved 的 unsafe 能力内合法） |
+| 数组 / 切片 / 元组 | `[T; N]`、`[T]`（仅作切片/引用目标）、`(A, B)` |
+| 函数类型 | `fn(A, B) -> C`、`fn(A) -> B ! E` |
+| 永不返回 | `!` |
+| 规格专用（仅 spec/契约/ghost） | `int`（数学整数）、`Seq<T>`、`Prop` |
+| 泛型 / 路径 | `Name<A, B>`、`module::Name<T>`、`Self` |
+
+- 裸指针只在 `unsafe[...]` 契约/函数体/块内出现；FFI 边界类型必须满足 `@repr(C)` 白名单（RFC 0002）。
+- lifetimes 默认省略并推断；需要时才写 `'a`，如 `fn first<'a, T>(xs: &'a [T]) -> Option<&'a T>`。
+
+## 8. 模式
+
+`_`、绑定名、字面量（含负数）、元组 `(a, b)`、变体 `Some(v)` / `Ok(v)` / `Shape::Circle(r)`、结构体 `Packet { id, payload: _ }`。`match` 分支可带守卫 `n if n % 2 == 0 => ...`；v0 不支持或模式 `A | B`、`mut` 模式与 `@` 绑定。
+
+## 9. 与早期草案相比锁定的写法
+
+| 早期草案 | v0 定稿 | 原因 |
+|---|---|---|
+| `module codec safe` | `module codec @safe` | 属性统一 `@name` |
+| `@[inline]`、`@[repr(C)]`、`@[export_c("x")]` | `@inline`、`@repr(C)`、`@export_c("x")` | 同上，去掉方括号 |
+| `unsafe[...] pub fn f` 与 `pub unsafe[...] fn f` 混用 | 只允许 `pub unsafe[...] fn f` | 修饰符顺序固定 |
+| `let mut out` + `var i` 混用 | 只用 `let`（不可变）/ `var`（可变）/ `x := e` | 一种可变绑定写法 |
+| 文档称"无独立 `while` 关键字"，示例却用 `while` | 支持 `while cond ... { }`（可带 `invariant`/`decreases`），另有 for-in 与 C 风格 `for` | 语法与规则一致；`while` 是带规格循环的自然形式 |
+| `import logic.seq`（裸名导入） | `import "std/seq.lin"`，所有 import 带扩展名 | 与 RFC 0002 一致 |
+| `Chan<int>::new(cap = 16)` | `let ch: Chan<i64> = Chan::new(16)`（turbofish 可用） | 去掉具名参数；`int` 仅用于规格 |
+| `extern` 条目带 `;` | 换行分隔，不写分号 | 语言无分号 |
+| 示例用 `...` 占位 | 全部替换为可解析代码（空 `proof {}` / 注释说明） | 示例必须能被 parser 验证 |
+| 示例文件名 `base_*.linx` 等，模块名与文件主干不一致 | `examples/hello.linx`、`ringbuf.linx`、`buffer.lin`、`insert_sort.lin`、`tour/{base,checked,proved}` | 执行"模块名 = 文件主干"规则 |
+
+## 10. 语法相关的未决问题（不阻塞 v0）
+
+- 或模式 `A | B`、`mut` 绑定模式、切片模式 `[a, b]`、`..rest`。
+- 开放范围 `a..`、`..b`、`..=b`。
+- 具名/默认参数是否作为可选语法（当前明确不支持）。
+- `where` 子句、关联类型（`trait Iter { type Item }`）、`dyn Trait` / `impl Trait`。
+- 效果行在表面语法的必写程度（当前可省略；`.lini` 中完整记录）。
+- 宏/元编程（当前语法没有宏；`println` 是普通函数）。
+- 结构体字面量中的 `..base`（函数式更新）。
+- 字符串插值内部表达式在 parser 中的正式接入（当前保留为不透明串）。

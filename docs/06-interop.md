@@ -58,7 +58,7 @@
 
 ## 3. 互操作设计约定
 
-1. **`extern` 必须带 ABI 与契约**：`extern "C" { unsafe[pre:, post:] fn ... }`；导出用 `@[export_c("name")]`；契约可空，但空契约入账本标红。
+1. **`extern` 必须带 ABI 与契约**：`extern "C" { unsafe[pre:, post:] fn ... }`；导出用 `@export_c("name")`；契约可空，但空契约入账本标红。
 2. **布局稳定**：跨边界类型必须是标量、`repr(C)` 结构体、`repr(transparent)` 新类型，或显式句柄；普通结构体/枚举默认不可跨。
 3. **GC 引用不跨 FFI 边界**（v1 硬规则）。需要把 `.linx` 对象交给外部时，只能传 opaque 句柄 + 句柄表，或复制为 `owned` 值（与 RFC 0003 的过境规则一致）；未来扩展"宿主根登记 API"。
 4. **所有权跨边界四选一**（`post` 契约里必须写明）：`copy` / `borrow` / `callee-owned`（被调方分配并返回，配配对释放）/ `caller-alloc`（调用方传 `Cap Alloc<'r>` 或 buffer+len）。

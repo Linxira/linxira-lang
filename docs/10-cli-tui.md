@@ -1,0 +1,186 @@
+# 10 · 工具链：CLI 调试与 TUI
+
+> 需求：工具链必须**开箱支持终端调试（CLI 调试器）**与**终端界面（TUI）**：
+> ① `linx debug` 在终端里调试程序（交互式命令行 / 脚本 / DAP）；
+> ② `linx debug --ui=tui` 与 `linx repl` 提供全屏 TUI（同一套调试内核）；
+> ③ 标准库提供 `std.cli` 与 `std.tui`，让用本语言写的程序本身能是 CLI / TUI 应用。
+>
+> 原则：**一份调试内核，四种入口**——`linx debug`（CLI）、`linx debug --ui=tui`（TUI）、`linx dap`（编辑器，DAP over stdio）、脚本/CI（`--script` / `--trace-events`）。命令语言在 CLI 与 TUI 里完全一致，不存在"TUI 里能做的事 CLI 做不了"。
+
+## 1. 调试信息与运行时约定
+
+- **只对 dev 构建生成调试信息**（`linx build --profile=dev` 默认带行表/变量表；release 默认剥离，`--debug-info` 可保留）。
+- 调试信息包含：源码文件与行号表、函数/方法名、参数与局部变量名及类型、泛型实例化后的实际布局、作用域范围。
+- **擦除保证**：`ghost` 变量、`spec fn`、`proof` 块、契约中仅用于验证的表达式不生成运行时变量（量词 `0`）；调试器不显示它们，也永远不会因求值它们而触发副作用。
+- **跨档调用栈**：`.linx` → `.lin` 调用合法，栈帧显示来源档与层级（例如 `codec::encode_ratio  [.lin · checked]`）；栈中不可能出现 `.lin` → `.linx`（RFC 0003 单向依赖）。
+- **契约断言**：dev 构建下 `unsafe[pre: P]` 块与 `unsafe[pre: P, post: Q]` 函数在入口/出口插入断言；断言失败等价于在契约位置命中一个伪断点（`breakpoint kind=contract`），`print` 可直接查看 `pre`/`post` 中的变量。
+- **GC 检查**：`.linx` 帧额外提供 `gc-stats`（策略、堆大小、累计回收次数/耗时）；`.lin` 帧没有该命令（无 GC 运行时）。
+- **并发**：`scope` 内的每个 `spawn` 是可见 task；调试会话默认 `--sched=deterministic`（可复现调度），`tasks` 列出任务与状态。`.linx` base 档的 `scope` 任务在调试器中独立成帧。
+
+## 2. `linx debug`：CLI 调试器
+
+```text
+linx debug [--ui=cli|tui|auto] [--script <file>] [--break <file:line>]...
+           [--break-fn <name>] [--stop-on-entry] [--trace-events] [--sched=deterministic]
+           [--gc=<strategy>] [-- args...] <file.linx|file.lin>
+```
+
+- `--ui=auto`（默认）：stdout 是 TTY 且没有 `--script` 时使用 TUI；否则使用逐行 CLI。
+- 断点来源：`--break` / `--break-fn` 命令行、脚本文件、交互命令、TUI 里按 `b`。
+- 退出码：正常退出 0；调试目标异常终止或被契约断言打断且未被继续 1；用法错误 2。
+
+### 2.1 交互命令（CLI 与 TUI 共用）
+
+| 命令 | 简写 | 说明 |
+|---|---|---|
+| `break <file>:<line> [if <cond>] [--hit N]` | `b` | 文件行断点；可带条件与命中次数 |
+| `break-fn <name>` | `bf` | 函数入口断点（重载按首个匹配） |
+| `break-contract <name>` | `bc` | 在某个 `unsafe` 契约断言处停（dev 构建） |
+| `delete <id>` / `delete all` | `d` | 删除断点 |
+| `list-breaks` | `bl` | 列出断点（id、位置、条件、命中次数） |
+| `continue [n]` | `c` | 继续运行 |
+| `next` | `n` | 步过（同一帧下一行） |
+| `step` | `s` | 步入（可进入 `.lin` 函数） |
+| `finish` | `o` | 运行到当前帧返回 |
+| `until <file>:<line>` | `u` | 运行到指定行 |
+| `print <expr>` | `p` | 在当前帧作用域求值并打印（支持 `{x:?}` 风格格式） |
+| `locals` / `args` | — | 列出局部变量 / 参数（含类型） |
+| `backtrace` | `bt` | 调用栈，含档位与层级标注 |
+| `frame <n>` / `up` / `down` | — | 切换当前帧 |
+| `watch <expr>` / `unwatch <id>` | `w` | 监视表达式 |
+| `tasks` | — | 列出 `scope`/`spawn` 任务（`.linx` 为协程；`.lin` 无线程则空） |
+| `gc-stats` | — | 仅 `.linx` 帧：GC 策略、堆与累计统计 |
+| `memory <expr> [--len N]` | `m` | 仅 checked/proved 的 unsafe 能力下：查看裸指针/切片内存 |
+| `list [n]` | `l` | 显示当前行附近源码（前后各 n 行） |
+| `help` / `quit` | `h` / `q` | 帮助 / 退出 |
+
+求值规则：`print` 默认只允许**无副作用表达式**（字面量、局部变量、字段/索引、纯算术/逻辑、`len` 等内建与 `spec fn`）；调用普通函数必须显式 `--allow-call`（等价于 gdb 的 `call`，可能改变程序状态）。对 `.lin` 的 `print` 遵守借用检查：不能通过求值制造悬垂借用。
+
+### 2.2 脚本与自动化
+
+```text
+# debug.cmds
+break examples/hello.linx:15
+continue
+print who
+locals
+next
+print sum
+quit
+```
+
+```bash
+linx debug --script debug.cmds examples/hello.linx
+```
+
+- `--script <file>` 按行执行命令；`#` 开头为注释；脚本执行失败（未知命令/断点无效/求值失败）立即以退出码 2 结束，`--keep-going` 可忽略继续。
+- `--trace-events`：向 stdout 输出 NDJSON 事件流（`session-started`、`stopped`、`breakpoint-hit`、`step-finished`、`output`、`exited`），供 CI 断言与编辑器适配。
+- 调试命令可复现：`--sched=deterministic` + 固定 GC 策略 → 同一程序同一断点序列得到同一停点。
+
+### 2.3 DAP（编辑器）
+
+- `linx dap` 起一个 Debug Adapter Protocol 服务器（JSON-RPC over stdio），与 `linx debug` 共用调试内核；支持 `initialize`、`launch`、`setBreakpoints`（含条件/日志点）、`configurationDone`、`threads`、`stackTrace`、`scopes`、`variables`、`evaluate`、`continue`/`next`/`stepIn`/`stepOut`、`disconnect`。
+- 支持 `launch`（`program`、`args`、`stopOnEntry`、`gc`、`sched`）与 `attach`（M3+，仅 `.linx` 解释器内建调试会话）。
+- 编辑器集成（VS Code 等）只做薄 UI，不重复实现调试逻辑。
+
+## 3. TUI：终端全屏调试与 REPL
+
+### 3.1 `linx debug --ui=tui`
+
+一个全屏、键盘驱动的调试界面，不依赖外部编辑器：
+
+```text
+┌─ 源码 ──────────────────────────────┬─ 变量 / 监视 ──────────────────┐
+│  14 │     let who = "world"          │ locals                         │
+│  15 │     println("hello, {who}")   │   who: string = "world"        │
+│ ●16 │     var sum = 0               │   sum: i64 = 3                 │
+│ ▶17 │     for x in xs {             │ watch                          │
+│  18 │         sum += x              │   sum > 0 → true               │
+│     │                               │                                │
+├─ 调用栈 ────────────────────────────┼─ 断点 ─────────────────────────┤
+│ #0 main [.linx · base]    hello:17  │ ● hello:16  hit 2/∞            │
+│ #1 __start                        │ ● codec:24  hit 0/∞  if n > 0  │
+├─ REPL / 输出 ───────────────────────┴────────────────────────────────┤
+│ > print sum                                                           │
+│ 3                                                                     │
+└───────────────────────────────────────────────────────────────────────┘
+```
+
+- **五个窗格**：源码（当前行高亮、断点 `●`、当前执行位置 `▶`）、变量/监视、调用栈（标注档位与层级）、断点列表、REPL/程序输出。
+- **键位**（默认，可在 `~/.config/linx/debug.toml` 覆盖）：
+
+| 键 | 动作 |
+|---|---|
+| `c` / `F5` | continue |
+| `n` / `F10` | next（步过） |
+| `s` / `F11` | step（步入） |
+| `o` / `Shift+F11` | finish（步出） |
+| `b` / `F9` | 在当前行切换断点 |
+| `p` | 聚焦 REPL 求值（回车执行，同 CLI 命令语言） |
+| `tab` / `Shift+tab` | 切换窗格焦点 |
+| `↑` `↓` / `PgUp` `PgDn` | 移动断点/栈帧/滚动源码 |
+| `:` | 打开命令输入（可直接输入 `watch x`、`frame 1` 等全部 CLI 调试命令） |
+| `?` | 帮助浮层 |
+| `q` | 退出（`Q` 强制退出目标） |
+
+- TUI 仅使用 ANSI/VT100 序列，不依赖第三方库；兼容 Windows Terminal、xterm-256color、tmux、SSH；支持 256 色（`NO_COLOR` 环境变量时降级为单色）；CJK 宽字符按终端宽度正确对齐。
+- 断点条件、监视表达式、REPL 均走同一调试内核；TUI 崩溃/退出时保证恢复终端原始模式（RAII + 信号处理）。
+
+### 3.2 `linx repl`
+
+- `linx repl [--ui=cli|tui]`：交互执行 `.linx` 的 `base` 子集（GC 档解释器）；支持多行输入（不完整表达式自动续行）、历史、补全（局部符号/模块成员）、`?expr` 查看类型、`:load file.linx`、`:gc-stats`、`:quit`。
+- `--ui=tui` 时为全屏 REPL：上方输出/下方输入，带语法高亮与补全弹层。
+- `.lin`（checked/proved）不直接进 REPL（所有权/验证语义需要整个模块上下文）；用 `linx debug` 或 `linx run`。
+
+## 4. 标准库：`std.cli` 与 `std.tui`
+
+两者均为 `.linx` 档（base 可用；GC 档负责事件循环的分配）。`.lin` 内核档不引入 `std`（内核不需要终端库）；内核态若需要终端，只用 `core` 的原始 I/O 原语。
+
+### 4.1 `std.cli`（构建 CLI 应用）
+
+| API | 说明 |
+|---|---|
+| `Args::parse()` | 解析进程参数；`--flag`、`--opt=value`/`--opt value`、位置参数、`--` 之后原样保留 |
+| `Command` | 子命令树：`name`、`about`、`args`、`run(fn)`；自动生成 `--help` / `--version` |
+| `Out` / `Err` | 标准输出/错误；`print`、`eprint`、颜色检测（TTY 才着色，遵守 `NO_COLOR`） |
+| `Input` | 逐行读取、`is_tty()`、管道检测 |
+| `exit(code)` / `on_signal(Sig)` | 退出码；SIGINT/SIGTERM 优雅退出钩子 |
+| `Debug`（可选） | 程序内断言/日志：`debug_assert(cond)`、`trace("...")` 在 dev 构建输出到 stderr，release 移除 |
+
+约定：`fn main(args: Args) -> i32`（或 `fn main() {}` 由 `linx run` 包裹）；`linx new --template=cli` 生成可直接 `linx run` 的骨架（含 `--help`、基础测试）。
+
+### 4.2 `std.tui`（构建 TUI 应用）
+
+| 模块 | 内容 |
+|---|---|
+| `Terminal` | 进入/离开 raw mode 与备用屏（Drop 保证恢复）；`size()`、resize 事件 |
+| `Event` | `Key(code, modifiers)`、`Char`、`Mouse`、`Resize(w, h)`、`Paste`、`Tick(duration)`；`poll(timeout)` |
+| `run(app)` | 事件循环：`draw(frame)` → `handle(event)` → 按需重绘；退出时恢复终端 |
+| `Buffer` | 双缓冲 + 脏区差分；`set(x, y, style, cell)`；CJK 宽字符占位与裁剪；滚动区域 |
+| `Style` | 前景/背景色（256 色 + RGB 能力探测）、`bold`/`dim`/`italic`/`underline`/`reverse` |
+| 布局 | `Rect`；`split(Rect, axis, [Constraint])`，约束 `Length(n)` / `Percent(p)` / `Min(n)` / `Max(n)` / `Fill` |
+| 组件（内建） | `Block`（边框+标题）、`Paragraph`（自动换行/滚动）、`List`（选中态）、`Table`（列宽约束）、`Input`（单行编辑/光标）、`Gauge`、`Sparkline`、`Tabs` |
+| 事件循环与并发 | 输入读取任务与 UI 任务在 `scope { spawn ... }` 内；退出时取消；`Tick` 由调度器提供节流（默认 30fps，上限 60fps） |
+
+约定：
+
+- **零第三方依赖**：`std.tui` 自研，不依赖 crates；API 面保持小（上表为 v1 全部组件）。
+- 全 UTF-8 / Unicode 宽度（`char` 宽度表最小集 + 组合字符按宽度 0 处理）；Windows 通过 VT 序列（启用 `ENABLE_VIRTUAL_TERMINAL_PROCESSING`）。
+- 任何终端写入失败（管道关闭）以正常退出处理，不 panic。
+- 脚手架：`linx new --template=tui` 生成计数器/列表演示应用（含事件循环与键位处理）。
+
+## 5. 里程碑与验收
+
+| 阶段 | 调试（CLI / TUI） | 标准库 CLI/TUI |
+|---|---|---|
+| **M1** | dev 行表 + `linx debug` CLI 最小：`break`/`break-fn`、`continue`、`next`、`step`、`print`、`locals`、`bt`、`list`、`quit`；`--script`、`--break`、`--trace-events`；会话快照测试 | — |
+| **M2** | `linx debug --ui=tui`（五窗格、键位表、共用命令）；TUI 伪终端金屏测试；`linx repl`（CLI）；`linx dap` 最小（launch/断点/栈/变量/continue/step） | `std.cli` 最小（`Args`、`--help`、`exit`）；`linx new --template=cli` |
+| **M3** | `break-contract`、`memory`、跨 `.linx`→`.lin` 步入、`--sched=deterministic` 任务视图；DAP 补全条件断点/监视/求值 | `std.tui` 最小（`Terminal`、`Event`、`Buffer`、`Block`、`Paragraph`、`List`、`Input`、`Gauge`）；`linx new --template=tui` |
+| **M4+** | proved 层：`print` 显示规格值与证明状态（只读）；证明失败时可停在失败 VC 对应行（与 `linx prove` 定位一致） | 表格/滚动区域/粘贴/鼠标；REPL TUI 完整版 |
+
+验收判据：
+
+1. 给定任意一个示例程序，`linx debug --script` 能在 CI 中以确定性方式命中指定断点并断言变量值（退出码和输出文本都能作为黄金测试）。
+2. CLI 与 TUI 使用同一命令语言：脚本里能跑的调试命令，在 TUI 的 `:` 命令行里逐条可用。
+3. TUI 在 Windows Terminal / xterm / tmux 下无第三方库运行，退出后终端状态完全恢复。
+4. `linx new --template=cli|tui` 生成的项目不需要手动改配置即可 `linx run`。

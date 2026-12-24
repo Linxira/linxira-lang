@@ -57,9 +57,15 @@
 
 ## Q11 · 命名、扩展名与生态
 
-- **问题**：名字未最终确定。工作名 **Linxira**（命令行 `linx`），扩展名暂定 `.lin` / `.linx`。
-- **待定**：最终名称；扩展名是否沿用 `.lin`/`.linx`（若改名，扩展名随之调整，需要核对与既有工具的冲突：`.lin` 可能被其他工具占用）；接口文件 `.lini` 与证明产物 `.linproof` 是否提交入库；包管理/依赖版本（是否借鉴 Nix 的可复现构建思想——把依赖、编译器版本、证明产物哈希纳入可复现的 lockfile）。
-- **原则**：先把机制定下来（RFC 0002），名字只是外壳；改名时做一次全局 `git mv` + 文档替换即可。
+- **结论（2026-12-24 核对后）**：语言名采用 **Linxira**；CLI `linx`、核心 `LinxCore`、扩展名 `.lin` / `.linx`、接口 `.lini`、证明产物 `.linproof`。仓库位于 GitHub 组织 [`Linxira`](https://github.com/Linxira)，仓库名 `linxira-lang`（组织下所有仓库统一 `linxira-*` 前缀）。
+- **核对依据**（`gh` CLI + 公开 registry）：
+  - GitHub 组织 `Linxira` 是本人管理的组织（显示名 "Linxira OS"，现有 30+ 仓库，全部 `linxira-*` 命名）；`Linxira/linxira-lang` 此前不存在，无命名冲突。
+  - `linx`：crates.io 已有同名 crate（2022 年更新）、npm 已占用、GitHub 已有 `LINX` 用户/组织，且历史上 Microsoft 有同名语言 Linx → **不采用**。
+  - `lira`、`xira`：npm 已占用；`xira` GitHub 用户已存在 → 不采用。
+  - `linxira`：crates.io、npm 均未占用，GitHub 组织/NPM 作用域与组织一致 → **唯一干净且已拥有的名字**。
+- **与 Linxira OS 的关系**：Linxira 是总品牌；语言叫 Linxira（本仓库），发行版叫 Linxira OS（组织内 `linxira-os` 等仓库）；二者不在同一命名空间，不需要区分大小写或后缀。CLI 名 `linx` 是 Linxira 的截短，恰好也是 `.linx` 扩展名。
+- **仍待定**：`.lin` 可能与既有工具冲突（例如某些工具用 `.lin` 做行号/词表文件）；v0 阶段保留 `.lin`/`.linx`，等需要对外发布时再核对并决定是否扩成 `.linxira`（`import` 必须带扩展名的规则让迁移是一次全局替换）。接口文件 `.lini` 与证明产物 `.linproof` 是否提交入库、包管理是否借鉴 Nix 的可复现 lockfile，归入后续 RFC。
+- **原则**：机制先于名字（RFC 0002 已完成）；如果将来改名，一次全局 `git mv` + 文本替换即可。
 
 ## Q12 · 多语言组合的边界语义与最大互操作面
 

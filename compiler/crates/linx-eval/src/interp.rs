@@ -8,7 +8,8 @@
 //! - GC 是**可插拔策略**：缺省 `mark-sweep`（非移动，`ObjId` 稳定），可切 `off` 对照；
 //! - 根集合 = 活跃环境栈 `env_stack` + 求值临时值 `temps`；所有分配点通过
 //!   `alloc_obj` 把正在构造的值临时入根；
-//! - 尚未实现：`.lin` 借用检查/区域纪律、GC 暂停时间约束、并发调度器。
+//! - 安全点（safepoint）：所有分配点与循环回边（`while`/`while let`/`for`/`loop`）协作式检查
+//!   回收阈值（stop-the-world）；暂停时间约束、并发标记与真调度器尚未实现。
 //!
 //! 原型边界：
 //! - `spawn` 同步执行，`Chan` 为有界队列（`Chan::new(cap)`；单线程原型满时 send 报错而非挂起）；
@@ -225,6 +226,11 @@ impl Interp {
             return;
         }
         self.collect_now();
+    }
+
+    /// GC 安全点：循环回边协作式检查阈值（分配点之外的第二类 safepoint）。
+    fn safepoint(&mut self) {
+        self.maybe_collect();
     }
 
     /// 主动执行一次回收（调试器命令 / 观察用）。
@@ -702,6 +708,7 @@ impl Interp {
             }
             Stmt::While { cond, body, .. } => {
                 loop {
+                    self.safepoint();
                     let c = self.eval_expr(cond, env)?;
                     if !as_bool(&c).map_err(Signal::Error)? {
                         break;
@@ -717,6 +724,7 @@ impl Interp {
             }
             Stmt::WhileLet { pat, value, body } => {
                 loop {
+                    self.safepoint();
                     let v = self.eval_expr(value, env)?;
                     let mut binds = HashMap::new();
                     if !match_pattern(pat, &v, &self.heap, &mut binds) {
@@ -746,6 +754,7 @@ impl Interp {
                 self.temps.extend(items.iter().cloned());
                 let mut result: EvalResult<()> = Ok(());
                 for item in &items {
+                    self.safepoint();
                     let loop_env = env.child();
                     if let Err(e) = self.bind_pattern_into(&loop_env, pat, item.clone(), true) {
                         result = Err(e);
@@ -779,6 +788,7 @@ impl Interp {
                 self.env_stack.push(loop_env.clone());
                 let result = (|| -> EvalResult<()> {
                     loop {
+                        self.safepoint();
                         let c = self.eval_expr(cond, &loop_env)?;
                         if !as_bool(&c).map_err(Signal::Error)? {
                             break;
@@ -1026,6 +1036,7 @@ impl Interp {
             Expr::Block(b) => self.eval_block(b, env),
             Expr::Loop(body) => {
                 loop {
+                    self.safepoint();
                     match self.eval_block(body, env) {
                         Ok(_) => {}
                         Err(Signal::Break) => break,

@@ -502,7 +502,7 @@ impl Server {
         let byte_col = utf16_to_byte(line, char0);
         let path = uri_to_path(uri);
 
-        let module = parse(&text).ok()?;
+        let module = parse_lenient(&text)?;
 
         // 1) 标识符（可带 `mod::` 限定）→ 函数签名 + 定义模块的层级来源
         if let Some((qualifier, name, start, end)) = ident_chain_at(line, byte_col) {
@@ -537,7 +537,7 @@ impl Server {
         let byte_col = utf16_to_byte(line, char0);
         let path = uri_to_path(uri);
 
-        let module = parse(&text).ok()?;
+        let module = parse_lenient(&text)?;
         let (qualifier, name, _, _) = ident_chain_at(line, byte_col)?;
         let f = resolve_fn(&module, &path, qualifier.as_deref(), &name)?;
 
@@ -723,7 +723,7 @@ impl Server {
     /// `textDocument/inlayHint`：未标注类型的 `let`/`var` 绑定显示推断类型。
     fn inlay_hints(&self, uri: &str, range: Option<(u32, u32)>) -> Option<Vec<Json>> {
         let text = self.text_for(uri)?;
-        let module = parse(&text).ok()?;
+        let module = parse_lenient(&text)?;
         let path = uri_to_path(uri);
         let (deps, _) = linx_types::resolve_imports(Path::new(&path), &module);
         let hints = linx_types::infer_binding_hints_with_deps(&module, &deps);
@@ -1934,6 +1934,13 @@ fn hex_val(b: u8) -> Option<u8> {
         b'a'..=b'f' => Some(b - b'a' + 10),
         b'A'..=b'F' => Some(b - b'A' + 10),
         _ => None,
+    }
+}
+
+fn parse_lenient(text: &str) -> Option<Module> {
+    match parse(text) {
+        Ok(m) => Some(m),
+        Err(_) => linx_syntax::parse_recovering(text).0,
     }
 }
 

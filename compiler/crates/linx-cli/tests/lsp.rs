@@ -738,3 +738,38 @@ fn cache_metric(json: &str, key: &str) -> i64 {
         .parse()
         .unwrap_or(0)
 }
+
+#[test]
+fn lsp_hover_recovers_from_syntax_error_line() {
+    let dir = std::env::temp_dir().join(format!("linx_lsp_recov_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("recov.linx");
+    let src = "module recov\n\nfn helper(x: i64) -> i64 {\n    return x + 1\n}\n\nfn main() {\n    let bad = @\n    let y = helper(1)\n    println(\"{y}\")\n}\n";
+    std::fs::write(&path, src).unwrap();
+    let uri = format!("file:///{}", path.to_string_lossy().replace('\\', "/"));
+    let mut lsp = Lsp::start();
+    let _ = lsp.request(1, "initialize", r#"{"capabilities":{}}"#);
+    lsp.notify("initialized", "{}");
+    lsp.notify(
+        "textDocument/didOpen",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{uri}","languageId":"lin","version":1,"text":"{}"}}}}"#,
+            json_escape(src)
+        ),
+    );
+    let push = lsp.recv();
+    assert!(push.contains("E-"), "语法错误仍应发布诊断：{push}");
+    let hover = lsp.request(
+        2,
+        "textDocument/hover",
+        &format!(r#"{{"textDocument":{{"uri":"{uri}"}},"position":{{"line":8,"character":14}}}}"#),
+    );
+    assert!(
+        hover.contains("helper") && hover.contains("i64"),
+        "错误恢复后合法函数仍应有 hover：{hover}"
+    );
+    let _ = lsp.request(3, "shutdown", "null");
+    lsp.notify("exit", "null");
+    let _ = lsp.child.wait();
+    let _ = std::fs::remove_dir_all(&dir);
+}

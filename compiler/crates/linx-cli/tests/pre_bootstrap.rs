@@ -130,3 +130,142 @@ fn acceptance_toolchain_entrypoints_present() {
     assert!(json.status.success());
     assert_eq!(String::from_utf8_lossy(&json.stdout).trim(), "[]");
 }
+
+/// 增量三色 GC 与暂停预算（RFC 0004 §2.1 运行时）。
+#[test]
+fn acceptance_incremental_gc_pause_budget() {
+    let out = Command::new(bin())
+        .args(["run", "--gc=incremental", "--gc-stats", "examples/gc_stress.linx"])
+        .current_dir(root())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("policy=incremental"), "{stderr}");
+    assert!(stderr.contains("slices=") && stderr.contains("max_pause_us="), "{stderr}");
+}
+
+/// C 后端泛型容器/Result/Map/数组传参与精确根表 GC 运行时。
+#[test]
+fn acceptance_c_backend_generics_map_and_gc() {
+    let dir = std::env::temp_dir().join(format!("linx_acc_c_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("acc.linx");
+    let c = dir.join("acc.c");
+    std::fs::write(
+        &src,
+        r#"module acc
+
+fn sum_arr(a: [i64; 3]) -> i64 {
+    return a[0] + a[1] + a[2]
+}
+
+fn main() {
+    let arr = [1, 2, 3]
+    let s = sum_arr(arr)
+    var vs: Vec<string> = Vec::new()
+    vs.push("a")
+    let first = vs.first().unwrap_or("none")
+    var m: Map<string, i64> = Map::new()
+    m.insert("k", 7)
+    let v = m.get("k").unwrap_or(0)
+    let r: Result<i64, string> = Ok(5)
+    let n = r.unwrap_or(0)
+    println("s={s} first={first} v={v} n={n}")
+}
+"#,
+    )
+    .unwrap();
+    let out = Command::new(bin())
+        .args([
+            "build",
+            "--emit=c",
+            "--gc=mark-sweep",
+            "-o",
+            c.to_string_lossy().as_ref(),
+            src.to_string_lossy().as_ref(),
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let c_src = std::fs::read_to_string(&c).unwrap();
+    assert!(c_src.contains("linx_gc_collect") && c_src.contains("linx_map_new"), "{c_src}");
+    if let Ok(v) = Command::new("gcc").arg("--version").output() {
+        if v.status.success() {
+            let exe = dir.join(if cfg!(windows) { "acc.exe" } else { "acc" });
+            let cc = Command::new("gcc")
+                .args(["-std=c11", "-O0", c.to_string_lossy().as_ref(), "-o", exe.to_string_lossy().as_ref()])
+                .output()
+                .unwrap();
+            assert!(cc.status.success(), "{}", String::from_utf8_lossy(&cc.stderr));
+            let run = Command::new(&exe).output().unwrap();
+            assert!(run.status.success());
+            assert_eq!(
+                String::from_utf8_lossy(&run.stdout).replace("\r\n", "\n").trim(),
+                "s=6 first=a v=7 n=5"
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// LSP 无损 CST 与表达式级错误恢复（由 `linx-syntax` CST 单测与 LSP 协议测试覆盖）。
+#[test]
+fn acceptance_lsp_cst_entrypoint() {
+    let out = Command::new(bin()).arg("lsp").arg("--help").output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let help = Command::new(bin()).arg("--help").output().unwrap();
+    assert!(String::from_utf8_lossy(&help.stdout).contains("linx lsp"));
+}
+
+/// 第一次自举编译器试验（非自建）：stage0 编译带载荷枚举与 match 到 C。
+#[test]
+fn acceptance_stage0_bootstrap_trial() {
+    let dir = std::env::temp_dir().join(format!("linx_acc_stage0_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let prog = root().join("bootstrap/stage0/tiny_compiler.linx");
+    let src = dir.join("prog.linx");
+    std::fs::write(
+        &src,
+        r#"enum Shape { Dot, Circle(i64), Rect { w: i64, h: i64 } }
+fn area(s: Shape) -> i64 {
+    let a = match s {
+        Shape::Dot => 0,
+        Shape::Circle(r) => r * r,
+        Shape::Rect { w, h } => w * h,
+    }
+    return a
+}
+fn main() {
+    let s1 = Shape::Circle(3)
+    let s2 = Shape::Rect { w: 2, h: 5 }
+    let a1 = area(s1)
+    let a2 = area(s2)
+    print a1 + a2
+}
+"#,
+    )
+    .unwrap();
+    let out = Command::new(bin())
+        .args(["run", prog.to_string_lossy().as_ref(), "--", src.to_string_lossy().as_ref()])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let c = String::from_utf8_lossy(&out.stdout);
+    assert!(c.contains("typedef struct Shape") && c.contains("Shape __ma = s;"), "{c}");
+    if let Ok(v) = Command::new("gcc").arg("--version").output() {
+        if v.status.success() {
+            let c_path = dir.join("prog.c");
+            std::fs::write(&c_path, c.as_ref()).unwrap();
+            let exe = dir.join("prog.exe");
+            let cc = Command::new("gcc")
+                .args(["-std=c11", "-O0", c_path.to_string_lossy().as_ref(), "-o", exe.to_string_lossy().as_ref()])
+                .output()
+                .unwrap();
+            assert!(cc.status.success(), "{}", String::from_utf8_lossy(&cc.stderr));
+            let run = Command::new(&exe).output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "19");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

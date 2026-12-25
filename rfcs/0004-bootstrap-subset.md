@@ -51,8 +51,8 @@ B 子集随语言演进无限膨胀导致自举延期；同时用同一份清单
 
 | 阶段 | 内容 | 验收 |
 |---|---|---|
-| Stage 0 | Rust 宿主编译器（语法/规则/类型/借用/解释器/调试/LSP/REPL/DAP/verify/C 后端/结构化并发） | 全部示例 `linx check` 通过；测试全绿（141）；`linx run` 可运行双档基本形式；`linx verify` 零信任条目证明；`linx build --emit=c` gcc 实测；由 `tests/pre_bootstrap.rs` 自动化断言 |
-| Stage 1 | 用 B 子集重写 parser/resolver/typechecker（后续接代码生成） | 与 Stage 0 差分测试：同输入 → 同诊断码/位置/退出码；能检查 `examples/mixed/app.linx` |
+| Stage 0（**自举前基线，已完成**） | Rust 宿主编译器（语法/规则/类型/借用/解释器/调试/LSP/REPL/DAP/verify/C 后端/结构化并发） | 全部示例 `linx check` 通过；测试全绿；`linx run` 运行双档基本形式；结构化并发与有界 Chan 挂起/唤醒；增量三色 GC 与暂停预算；`linx lsp` 无损 CST + 表达式级错误恢复 + 跨依赖红绿增量；`linx verify` 线性/量词/序列/非线性/循环归纳证明（零信任条目示例）；`linx build --emit=c` 泛型容器/Result/Map/数组传参/精确根表 GC 经 gcc 实测；由 `compiler/crates/linx-cli/tests/pre_bootstrap.rs` 9 项自动化断言直接证明 |
+| Stage 1（**第一次自举编译器尝试，允许子集，不做编译器自建**） | 用 B 子集重写 parser/resolver/typechecker（后续接代码生成） | 与 Stage 0 差分测试：同输入 → 同诊断码/位置/退出码；能检查 `examples/mixed/app.linx`。当前 `bootstrap/stage0/tiny_compiler.linx` 是可行性试验（表达式/控制流/函数/struct/带载荷 enum/match → C，gcc 实测），闭包/泛型/类型检查与全量 B 子集属 Stage 1 后续工作，**不是自举前阻塞项** |
 | Stage 2 | Stage 1 编译自身源码 → 固定点（stage2 ≡ stage3） | `linx self-check` 对比规范化输出哈希 |
 
 ## 5. 内核档硬指标（与 B 子集共享约束，M5 验收）

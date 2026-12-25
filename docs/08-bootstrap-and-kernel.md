@@ -40,7 +40,7 @@ Stage 2（M4）     Stage 1 编译自身源码 → stage1 二进制编译 stage2
 - `compiler/crates/linx-cli/tests/bootstrap.rs`（3 个测试）与 `tests/build.rs`（7 个测试，含结构体聚合的 C 后端与本机 gcc 可选实测）覆盖；`bootstrap/README.md` 记录范围与局限。
 - 尚未覆盖（Stage 1 之前的剩余工作）：结构体/枚举/match/闭包/泛型/完整字符串插值的 stage0 编译、类型检查与跨模块 import、B 子集全量语法、C 后端的其余容器元素类型、Map、数组返回与 GC 运行时对接。
 
-**`proved` 最小验证进度**：新增独立 crate `linx-prove`（无量词线性整数算术 LIA：DNF + 带整数收紧的 Fourier–Motzkin 消元）与 `linx verify [--format=text|json]`；验证 `requires`/`ensures`/`lemma`/`assert`/`have`/调用点前置条件，`admit` 与假设的循环不变式进入信任账本（不伪装为已证明）；超出 LIA 片段报 `E-PROVE-UNSUPPORTED`。`examples/proved_arith.lin` 7 个义务全证明、零信任条目；全仓 142 测试全绿；`compiler/crates/linx-cli/tests/pre_bootstrap.rs` 将 RFC 0004 §4 Stage 0 验收条款（全部示例 check、双档运行、并发背压、proved 零信任、工具链入口）落为自动化断言。仍待：量词、序列/多重集、非线性、循环不变式归纳证明与 SMT 对接。
+**`proved` 最小验证进度**：新增独立 crate `linx-prove`（无量词线性整数算术 LIA：DNF + 带整数收紧的 Fourier–Motzkin 消元）与 `linx verify [--format=text|json]`；验证 `requires`/`ensures`/`lemma`/`assert`/`have`/调用点前置条件，`admit` 与假设的循环不变式进入信任账本（不伪装为已证明）；超出 LIA 片段报 `E-PROVE-UNSUPPORTED`。`examples/proved_arith.lin` 7 个义务全证明、零信任条目；全仓 148 测试全绿；`compiler/crates/linx-cli/tests/pre_bootstrap.rs` 将 RFC 0004 §4 Stage 0 验收条款（全部示例 check、双档运行、并发背压、proved 零信任、工具链入口）落为自动化断言。仍待：量词、序列/多重集、非线性、循环不变式归纳证明与 SMT 对接。
 
 **core 与 std 的分界**：`core`（无分配、无运行时）始终可用；`alloc` 需分配器能力；`std` 仅 `.linx` 可用（GC 运行时、文件/进程/线程）。编译器写 `.linx` 所以能用完整 `std`；运行时写 `.lin` 所以只用 `core` + 显式分配器。
 

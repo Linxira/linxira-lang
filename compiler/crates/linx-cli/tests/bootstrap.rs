@@ -315,3 +315,83 @@ fn main() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn stage0_compiles_payload_enums_and_match() {
+    let dir = std::env::temp_dir().join(format!("linx_stage0_match_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let prog = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../bootstrap/stage0/tiny_compiler.linx");
+    let src = dir.join("prog.linx");
+    std::fs::write(
+        &src,
+        r#"enum Shape {
+    Dot,
+    Circle(i64),
+    Rect { w: i64, h: i64 }
+}
+
+fn area(s: Shape) -> i64 {
+    let a = match s {
+        Shape::Dot => 0,
+        Shape::Circle(r) if r > 10 => r * 100,
+        Shape::Circle(r) => r * r,
+        Shape::Rect { w, h } => w * h,
+    }
+    return a
+}
+
+fn main() {
+    let s1 = Shape::Circle(3)
+    let s2 = Shape::Rect { w: 2, h: 5 }
+    let s3 = Shape::Circle(12)
+    let s4 = Shape::Dot
+    let a1 = area(s1)
+    let a2 = area(s2)
+    let a3 = area(s3)
+    let a4 = area(s4)
+    print a1 + a2 + a3 + a4
+}
+"#,
+    )
+    .unwrap();
+    let c_path = dir.join("prog.c");
+    let out = Command::new(env!("CARGO_BIN_EXE_linx"))
+        .args([
+            "run",
+            prog.to_string_lossy().as_ref(),
+            "--",
+            src.to_string_lossy().as_ref(),
+        ])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    for needle in [
+        "typedef struct Shape {",
+        "int64_t tag;",
+        "union {",
+        "#define Shape_Circle 1",
+        "Shape __ma = s;",
+        "int64_t r = (__ma).u.Circle.f0;",
+        "int64_t w = (__ma).u.Rect.w;",
+        "((Shape){ .tag = Shape_Circle, .u = { .Circle = { .f0 = 3 } } })",
+    ] {
+        assert!(stdout.contains(needle), "缺少 `{needle}`：\n{stdout}");
+    }
+    std::fs::write(&c_path, stdout.as_ref()).unwrap();
+    if let Ok(v) = Command::new("gcc").arg("--version").output() {
+        if v.status.success() {
+            let exe = dir.join(if cfg!(windows) { "prog.exe" } else { "prog" });
+            let cc = Command::new("gcc")
+                .args(["-std=c11", "-O0", c_path.to_string_lossy().as_ref(), "-o", exe.to_string_lossy().as_ref()])
+                .output()
+                .unwrap();
+            assert!(cc.status.success(), "gcc 编译失败：{}", String::from_utf8_lossy(&cc.stderr));
+            let run = Command::new(&exe).output().unwrap();
+            assert!(run.status.success());
+            assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "1219");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

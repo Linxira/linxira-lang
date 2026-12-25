@@ -34,6 +34,37 @@ fn is_alpha(c: string) -> bool {
     return c == "_" || (c >= "a" && c <= "z") || (c >= "A" && c <= "Z")
 }
 
+// 非负整数转十进制字符串（用于生成带编号的 C 标识符）。
+// 查找 needle 最后一次出现的位置；不存在返回 -1。
+fn rfind_str(s: string, needle: string) -> i64 {
+    var last = -1
+    var from = 0
+    while from < s.len() {
+        let sub = s.slice(from, s.len())
+        let hit = sub.find(needle)
+        if hit.is_none() {
+            break
+        }
+        last = from + hit.unwrap()
+        from = last + needle.len()
+    }
+    return last
+}
+
+fn i64_str(n: i64) -> string {
+    if n == 0 {
+        return "0"
+    }
+    var x = n
+    var out = ""
+    while x > 0 {
+        let d = x % 10
+        out = ch("0123456789", d) + out
+        x = x / 10
+    }
+    return out
+}
+
 fn pad(n: i64) -> string {
     return "    ".repeat(n)
 }
@@ -132,6 +163,31 @@ fn enum_const_name(path: string) -> string {
     return path.slice(0, last) + "_" + path.slice(last + 2, path.len())
 }
 
+// `Shape::Circle` → `Circle`（C union 成员名）。
+fn enum_variant_key(path: string) -> string {
+    let p = rfind_str(path, "::")
+    if p < 0 {
+        return path
+    }
+    return path.slice(p + 2, path.len())
+}
+
+// 判断 `enum Name { ... }` 是否为带载荷的 tag+union 枚举。
+fn is_tagged_enum(s: string, name: string) -> bool {
+    let start = s.find("enum " + name + " {{")
+    if start.is_none() {
+        return false
+    }
+    let a = start.unwrap()
+    let end = s.slice(a, s.len()).find("}")
+    if end.is_none() {
+        return false
+    }
+    let header = "enum " + name + " {{"
+    let body = s.slice(a + header.len(), a + end.unwrap())
+    return body.find("(").is_some() || body.find("{{").is_some()
+}
+
 // 从 `Color_Red` 形式的常量推断枚举类型名（需源码中存在 `enum Color `）。
 fn enum_type_of(s: string, code: string) -> string {
     var last = -1
@@ -204,11 +260,75 @@ fn parse_primary(s: string, pos: i64, allow_struct: bool) -> R {
         var q = skip_ws(s, id.pos)
         var code = id.code
         if id.code.contains("::") {
-            if ch(s, q) == "(" {
-                println("// error: stage0 暂不支持带载荷的枚举变体")
-                return R { code: "0", pos: q }
+            var ecode = enum_const_name(id.code)
+            if ch(s, q) == "(" && allow_struct {
+                var args = ""
+                var apos = q + 1
+                var acount = 0
+                while true {
+                    let a = parse_expr(s, apos, true)
+                    if acount > 0 {
+                        args = args + ", "
+                    }
+                    args = args + ".f" + i64_str(acount) + " = " + a.code
+                    acount += 1
+                    let sep = skip_ws(s, a.pos)
+                    if ch(s, sep) == "," {
+                        apos = sep + 1
+                        continue
+                    }
+                    if ch(s, sep) == ")" {
+                        apos = sep + 1
+                    } else {
+                        apos = sep
+                    }
+                    break
+                }
+                let etype = id.code.slice(0, rfind_str(id.code, "::"))
+                return parse_postfix(s, "((" + etype + "){{ .tag = " + ecode + ", .u = {{ ." + enum_variant_key(id.code) + " = {{ " + args + " }} }} }})", apos)
             }
-            return parse_postfix(s, enum_const_name(id.code), q)
+            if allow_struct && ch(s, q) == "{{" {
+                let vkey = enum_variant_key(id.code)
+                var fq = q + 1
+                var parts = ""
+                var fcount = 0
+                while true {
+                    fq = skip_ws(s, fq)
+                    if ch(s, fq) == "}}" {
+                        fq += 1
+                        break
+                    }
+                    let fname = parse_ident(s, fq)
+                    if fname.code == "" {
+                        break
+                    }
+                    var val = fname.code
+                    var after = skip_ws(s, fname.pos)
+                    if ch(s, after) == ":" {
+                        let v = parse_expr(s, after + 1, true)
+                        val = v.code
+                        after = v.pos
+                    }
+                    if fcount > 0 {
+                        parts = parts + ", "
+                    }
+                    parts = parts + "." + fname.code + " = " + val
+                    fcount += 1
+                    let sep = skip_ws(s, after)
+                    if ch(s, sep) == "," {
+                        fq = sep + 1
+                    } else {
+                        fq = sep
+                    }
+                }
+                let etype = id.code.slice(0, rfind_str(id.code, "::"))
+                return parse_postfix(s, "((" + etype + "){{ .tag = " + ecode + ", .u = {{ ." + vkey + " = {{ " + parts + " }} }} }})", fq)
+            }
+            let under = rfind_str(ecode, "_")
+            if under < 0 || !is_tagged_enum(s, ecode.slice(0, under)) {
+                return parse_postfix(s, ecode, q)
+            }
+            return parse_postfix(s, "((" + ecode.slice(0, under) + "){{ .tag = " + ecode + " }})", q)
         }
         if ch(s, q) == "(" {
             var args = ""
@@ -443,7 +563,7 @@ fn parse_struct_decl(s: string, pos: i64) -> R {
     }
 }
 
-// 顶层 `enum Name { A, B, ... }` → C 枚举（单元变体）。
+// 顶层 `enum Name { A, B(i64), C { x: i64 } }` → C 枚举或 tag+union 结构体。
 fn parse_enum_decl(s: string, pos: i64) -> R {
     let p = eat_kw(s, pos, "enum")
     let id = parse_ident(s, p)
@@ -453,7 +573,10 @@ fn parse_enum_decl(s: string, pos: i64) -> R {
     }
     q += 1
     var vars = ""
+    var defines = ""
+    var union_fields = ""
     var count = 0
+    var payload_kind = ""
     while true {
         q = skip_ws(s, q)
         if ch(s, q) == "}}" {
@@ -467,19 +590,217 @@ fn parse_enum_decl(s: string, pos: i64) -> R {
         if count > 0 {
             vars = vars + ", "
         }
-        vars = vars + id.code + "_" + v.code
+        let vname = id.code + "_" + v.code
+        vars = vars + vname
+        defines = defines + "#define " + vname + " " + i64_str(count) + "\n"
+        var after = skip_ws(s, v.pos)
+        if ch(s, after) == "(" {
+            // 元组变体：(i64, i64) 等，仅支持 i64 载荷。
+            var fq = after + 1
+            var fields = ""
+            var fi = 0
+            while true {
+                fq = skip_ws(s, fq)
+                if ch(s, fq) == ")" {
+                    fq += 1
+                    break
+                }
+                let t = parse_ident(s, fq)
+                if fields.len() > 0 {
+                    fields = fields + "; "
+                }
+                fields = fields + c_type_ident(t.code) + " f" + i64_str(fi)
+                fi += 1
+                let sep = skip_ws(s, t.pos)
+                if ch(s, sep) == "," {
+                    fq = sep + 1
+                } else {
+                    fq = sep
+                }
+            }
+            if union_fields.len() > 0 {
+                union_fields = union_fields + "\n"
+            }
+            union_fields = union_fields + "        struct {{ " + fields + "; }} " + v.code + ";"
+            payload_kind = "union"
+            after = fq
+        } else if ch(s, after) == "{{" {
+            // 结构体变体：{ w: i64, h: i64 }
+            var fq = after + 1
+            var fields = ""
+            while true {
+                fq = skip_ws(s, fq)
+                if ch(s, fq) == "}}" {
+                    fq += 1
+                    break
+                }
+                let fname = parse_ident(s, fq)
+                if fname.code == "" {
+                    break
+                }
+                var fa = skip_ws(s, fname.pos)
+                var fty = "int64_t"
+                if ch(s, fa) == ":" {
+                    let t = parse_ident(s, fa + 1)
+                    fty = c_type_ident(t.code)
+                    fa = skip_ws(s, t.pos)
+                }
+                if fields.len() > 0 {
+                    fields = fields + "; "
+                }
+                fields = fields + fty + " " + fname.code
+                let sep = skip_ws(s, fa)
+                if ch(s, sep) == "," {
+                    fq = sep + 1
+                } else {
+                    fq = sep
+                }
+            }
+            if union_fields.len() > 0 {
+                union_fields = union_fields + "\n"
+            }
+            union_fields = union_fields + "        struct {{ " + fields + "; }} " + v.code + ";"
+            payload_kind = "union"
+            after = fq
+        }
         count += 1
-        let sep = skip_ws(s, v.pos)
+        let sep = skip_ws(s, after)
         if ch(s, sep) == "," {
             q = sep + 1
         } else {
             q = sep
         }
     }
+    if payload_kind == "union" {
+        return R {
+            code: "typedef struct " + id.code + " {{\n    int64_t tag;\n    union {{\n" + union_fields + "\n    }} u;\n}} " + id.code + ";\n" + defines,
+            pos: q,
+        }
+    }
     return R {
         code: "typedef enum " + id.code + " {{ " + vars + " }} " + id.code + ";",
         pos: q,
     }
+}
+
+// 匹配 arm 的一个模式：绑定名与被匹配的条件表达式。
+struct Pat {
+    cond: string,
+    binds: string,
+    pos: i64,
+}
+
+// 解析 `Enum::Variant(x)` / `Enum::Variant { w, h }` / `Enum::Variant` / `name` / `_`。
+fn parse_match_pat(s: string, pos: i64, var_expr: string) -> Pat {
+    let p = skip_ws(s, pos)
+    if s.slice(p, p + 1) == "_" {
+        return Pat { cond: "1", binds: "", pos: p + 1 }
+    }
+    let id = parse_path_ident(s, p)
+    var q = skip_ws(s, id.pos)
+    var cond = "1"
+    var binds = ""
+    if id.code.contains("::") {
+        let vkey = enum_variant_key(id.code)
+        cond = "((" + var_expr + ").tag == " + enum_const_name(id.code) + ")"
+        if ch(s, q) == "(" {
+            let b = parse_ident(s, q + 1)
+            var after = skip_ws(s, b.pos)
+            if ch(s, after) == ")" {
+                after += 1
+            }
+            binds = "int64_t " + b.code + " = (" + var_expr + ").u." + vkey + ".f0;"
+            q = after
+        } else if ch(s, q) == "{{" {
+            var fq = q + 1
+            while true {
+                fq = skip_ws(s, fq)
+                if ch(s, fq) == "}}" {
+                    fq += 1
+                    break
+                }
+                let fname = parse_ident(s, fq)
+                if fname.code == "" {
+                    break
+                }
+                binds = binds + "int64_t " + fname.code + " = (" + var_expr + ").u." + vkey + "." + fname.code + "; "
+                let sep = skip_ws(s, fname.pos)
+                if ch(s, sep) == "," {
+                    fq = sep + 1
+                } else {
+                    fq = sep
+                }
+            }
+            q = fq
+        }
+    } else if id.code != "" {
+        binds = "int64_t " + id.code + " = (" + var_expr + ").tag;"
+    }
+    return Pat { cond: cond, binds: binds, pos: q }
+}
+
+// `match` 语句降级为 C if/else if 链，结果写入 result_var。
+fn parse_match_into(s: string, pos: i64, indent: i64, result_var: string) -> R {
+    let p = eat_kw(s, pos, "match")
+    let subj = parse_expr(s, p, false)
+    var q = skip_ws(s, subj.pos)
+    if ch(s, q) == "{{" {
+        q += 1
+    }
+    let tmp = "__m" + result_var
+    var tmp_ty = infer_c_type(s, subj.code)
+    if tmp_ty == "int64_t" {
+        let hit = s.slice(q, s.len()).find("::")
+        if hit.is_some() {
+            let prefix = s.slice(q, q + hit.unwrap()).trim()
+            let sp = rfind_str(prefix, " ")
+            if sp >= 0 {
+                tmp_ty = prefix.slice(sp + 1, prefix.len())
+            }
+        }
+    }
+    let done = "__done" + result_var
+    var out = "{{\n" + pad(indent + 1) + tmp_ty + " " + tmp + " = " + subj.code + ";\n"
+        + pad(indent + 1) + "int64_t " + done + " = 0;\n"
+    while true {
+        q = skip_ws(s, q)
+        if ch(s, q) == "}}" || q >= s.len() {
+            break
+        }
+        let pat = parse_match_pat(s, q, tmp)
+        var after = skip_ws(s, pat.pos)
+        var guard = ""
+        if eat_kw(s, after, "if") >= 0 {
+            let gp = eat_kw(s, after, "if")
+            let g = parse_expr(s, gp, false)
+            guard = " && (" + g.code + ")"
+            after = skip_ws(s, g.pos)
+        }
+        let arrow = skip_ws(s, after)
+        if ch(s, arrow) != "=" || ch(s, arrow + 1) != ">" {
+            break
+        }
+        let val = parse_expr(s, arrow + 2, true)
+        out = out + pad(indent + 1) + "{{ "
+        if pat.binds.len() > 0 {
+            out = out + pat.binds + " "
+        }
+        out = out + "if (!" + done + " && ((" + pat.cond + ")" + guard + ")) {{\n"
+        out = out + pad(indent + 2) + result_var + " = " + val.code + ";\n"
+        out = out + pad(indent + 2) + done + " = 1;\n"
+        out = out + pad(indent + 1) + "}} }}\n"
+        let sep = skip_ws(s, val.pos)
+        if ch(s, sep) == "," {
+            q = sep + 1
+        } else {
+            q = sep
+        }
+    }
+    out = out + pad(indent + 1) + "}}\n"
+    if ch(s, q) == "}}" {
+        q += 1
+    }
+    return R { code: out, pos: q }
 }
 
 fn parse_block(s: string, pos: i64, indent: i64) -> R {
@@ -601,12 +922,29 @@ fn fn_ret_type(s: string, name: string) -> string {
     return ""
 }
 
-// 根据初始化表达式推断 C 类型：结构体字面量 / 函数调用返回 / 字符串字面量 / 默认 int64_t。
+// 从函数签名中查找参数 `name: Type` 的 C 类型。
+fn param_type_of(s: string, name: string) -> string {
+    let needle = name + ": "
+    let at = s.find(needle)
+    if at.is_none() {
+        return ""
+    }
+    if at.unwrap() > 0 && is_alpha(ch(s, at.unwrap() - 1)) {
+        return ""
+    }
+    let t = parse_ident(s, at.unwrap() + needle.len())
+    return c_type_ident(t.code)
+}
+
+// 根据初始化表达式推断 C 类型：字面量 / 函数返回 / 参数类型 / 默认 int64_t。
 fn infer_c_type(s: string, init: string) -> string {
     if init.starts_with("(") {
         let brace = init.find("){{")
         if brace.is_some() {
-            let name = init.slice(1, brace.unwrap())
+            var name = init.slice(1, brace.unwrap()).trim()
+            if name.starts_with("(") {
+                name = name.slice(1, name.len())
+            }
             if name.len() > 0 && is_alpha(ch(name, 0)) {
                 return name
             }
@@ -625,6 +963,10 @@ fn infer_c_type(s: string, init: string) -> string {
         if rt != "" {
             return rt
         }
+    }
+    let pt = param_type_of(s, init)
+    if pt != "" {
+        return pt
     }
     return "int64_t"
 }
@@ -645,10 +987,18 @@ fn parse_binding(s: string, pos: i64, indent: i64, is_let: bool) -> R {
         q = skip_ws(s, t.pos)
     }
     var init = "0"
+    var prefix = ""
     if ch(s, q) == "=" && ch(s, q + 1) != "=" {
-        let e = parse_expr(s, q + 1, true)
-        init = e.code
-        q = e.pos
+        if eat_kw(s, q + 1, "match") >= 0 {
+            let m = parse_match_into(s, q + 1, indent, id.code)
+            prefix = pad(indent) + infer_c_type(s, id.code) + " " + id.code + " = 0;\n" + m.code
+            q = m.pos
+            return R { code: prefix, pos: q }
+        } else {
+            let e = parse_expr(s, q + 1, true)
+            init = e.code
+            q = e.pos
+        }
         if ty == "" {
             ty = infer_c_type(s, init)
         }
@@ -657,7 +1007,7 @@ fn parse_binding(s: string, pos: i64, indent: i64, is_let: bool) -> R {
     } else if ty == "" {
         ty = "int64_t"
     }
-    let line = pad(indent) + ty + " " + id.code + " = " + init + ";"
+    let line = prefix + pad(indent) + ty + " " + id.code + " = " + init + ";"
     return R { code: line, pos: q }
 }
 

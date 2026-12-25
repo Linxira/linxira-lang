@@ -35,7 +35,7 @@ B 子集随语言演进无限膨胀导致自举延期；同时用同一份清单
 - 运行时：独立 `linx-runtime`，缺省非移动 `mark-sweep`、`generational` 分代对照、`incremental` 增量三色标记（暂停分片 + 写屏障）、
   `--gc=off`；`linx.toml` 可设 `[runtime] gc`，显式 `--gc=` 覆盖。
 - 工具链/后端：`linx check --format=json`、`linx lsp`（stdio JSON-RPC，缓存 + 导出接口指纹红绿失效 + 条目级 + 语句级错误恢复解析 + 无损 CST 红绿增量）、`linx repl`/`debug`（含 TUI）/`dap`、`linx build --emit=c`（标量/字符串/结构体/枚举与 match/`Vec<i64>` 核心方法（含 pop/first/get 返回 Option<i64>）/`Option<i64>`/`[i64; N]` 数组/控制流/函数；Vec<T>/Option<T> 泛型、Result、Map、数组传参、泛型与运行时对接仍待）。
-- 第一次自举编译器试验：`bootstrap/stage0/tiny_compiler.linx` 用 Linxira 实现表达式/赋值/if/while/for/loop/break/continue/return 顶层函数、`struct` 定义/字面量/字段访问与单元 `enum` 编译为 C（已用 gcc 验证生成程序可运行）；仅覆盖子集、未含类型检查与全量 B 子集语法，且不进行编译器自建。
+- 第一次自举编译器试验：`bootstrap/stage0/tiny_compiler.linx` 用 Linxira 实现表达式/赋值/if/while/for/loop/break/continue/return 顶层函数、`struct` 定义/字面量/字段访问、单元与带载荷 `enum` 及 `match`（守卫/模式绑定）编译为 C（已用 gcc 验证生成程序可运行）；仅覆盖子集、未含类型检查与全量 B 子集语法，且不进行编译器自建。
 - 验证工具：`linx verify [--format=text|json]` 对 `@tier(proved)` 模块输出义务状态（`E-PROVE-OK/UNPROVED/UNSUPPORTED/ADMITTED`）与信任账本；`examples/proved_arith.lin` 7 个义务全证明、零信任条目。
 - 差异（待后续里程碑补齐，不阻塞 B 子集冻结）：`Map` 尚未内建、`spawn` 在独立任务线程执行、`scope` 退出前汇合（结构化并发），
   `Chan` 为线程安全有界队列（并发任务下满 send / 空 recv 挂起唤醒；纯同步程序满 send 报错，跨任务仅传可移植值）、C 后端其余元素类型/Map/数组返回/GC 运行时对接仍待、

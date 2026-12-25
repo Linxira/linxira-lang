@@ -38,7 +38,7 @@ B 子集随语言演进无限膨胀导致自举延期；同时用同一份清单
 - 第一次自举编译器试验：`bootstrap/stage0/tiny_compiler.linx` 用 Linxira 实现表达式/赋值/if/while/for/loop/break/continue/return 顶层函数、`struct` 定义/字面量/字段访问与单元 `enum` 编译为 C（已用 gcc 验证生成程序可运行）；仅覆盖子集、未含类型检查与全量 B 子集语法，且不进行编译器自建。
 - 验证工具：`linx verify [--format=text|json]` 对 `@tier(proved)` 模块输出义务状态（`E-PROVE-OK/UNPROVED/UNSUPPORTED/ADMITTED`）与信任账本；`examples/proved_arith.lin` 7 个义务全证明、零信任条目。
 - 差异（待后续里程碑补齐，不阻塞 B 子集冻结）：`Map` 尚未内建、`spawn` 在独立任务线程执行、`scope` 退出前汇合（结构化并发），
-  `Chan` 为线程安全有界队列（并发任务下满 send / 空 recv 挂起唤醒；纯同步程序满 send 报错，跨任务仅传可移植值）、C 后端 Vec/Option 泛型/Result/Map/数组传参/GC 运行时对接仍待、
+  `Chan` 为线程安全有界队列（并发任务下满 send / 空 recv 挂起唤醒；纯同步程序满 send 报错，跨任务仅传可移植值）、C 后端其余元素类型/Map/数组返回/GC 运行时对接仍待、
   LSP 表达式级完整错误恢复 CST 与 CST 级红绿增量仍待、`proved` 已落地最小 LIA 验证器 `linx verify`（无量词线性整数算术 + 显式 `admit`/不变式信任账本；量词/序列/非线性仍待）。
 
 ## 3. 变更规则

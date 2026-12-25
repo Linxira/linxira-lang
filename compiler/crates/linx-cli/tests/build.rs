@@ -706,3 +706,117 @@ fn main() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn build_supports_array_params_generic_containers_and_result() {
+    let dir = std::env::temp_dir().join(format!("linx_build_gen_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("build_gen.linx");
+    std::fs::write(
+        &src,
+        r#"module build_gen
+
+fn sum_arr(a: [i64; 4]) -> i64 {
+    var s = 0
+    for x in a {
+        s += x
+    }
+    return s + a.len()
+}
+
+fn parse_num(s: string) -> Result<i64, string> {
+    if s == "bad" {
+        return Err("bad number")
+    }
+    return Ok(7)
+}
+
+fn wrapped(s: string) -> Result<i64, string> {
+    let n = parse_num(s)?
+    return Ok(n * 2)
+}
+
+fn main() {
+    let arr = [1, 2, 3, 4]
+    let sa = sum_arr(arr)
+    var vs: Vec<string> = Vec::new()
+    vs.push("alpha")
+    vs.push("beta")
+    vs[0] = "Alpha"
+    let joined = vs[0] + "/" + vs[1]
+    let has = vs.contains("beta")
+    let first = vs.first().unwrap_or("none")
+    let popped = vs.pop()
+    let p = popped.unwrap_or("empty")
+    var words = ""
+    for w in vs {
+        words = words + w
+    }
+    let opt: Option<string> = Some("hi")
+    let o = opt.unwrap_or("no")
+    let m = match opt {
+        Some(x) => x + "!",
+        None => "none",
+    }
+    let none_s: Option<string> = None
+    let ns = none_s.unwrap_or("fallback")
+    let r1 = wrapped("ok")
+    let r2 = wrapped("bad")
+    let ok1 = r1.is_ok()
+    let bad1 = r2.is_err()
+    let v1 = r1.unwrap_or(-1)
+    let v2 = r2.unwrap_or(-1)
+    let rm = match r1 {
+        Ok(x) => x + 100,
+        Err(e) => -1,
+    }
+    println("sa={sa} joined={joined} has={has} first={first} p={p} words={words} o={o} m={m} ns={ns}")
+    println("ok1={ok1} bad1={bad1} v1={v1} v2={v2} rm={rm}")
+}
+"#,
+    )
+    .unwrap();
+    let c_path = dir.join("out.c");
+    let out = Command::new(bin())
+        .args([
+            "build",
+            "--emit=c",
+            "-o",
+            c_path.to_string_lossy().as_ref(),
+            src.to_string_lossy().as_ref(),
+        ])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout={stdout} stderr={stderr}");
+    let c = std::fs::read_to_string(&c_path).unwrap();
+    for needle in [
+        "static int64_t sum_arr(int64_t* a)",
+        "typedef struct LinxVecStr { const char** data; size_t len; size_t cap; } LinxVecStr;",
+        "typedef struct LinxOptionStr { int64_t tag; const char* val; } LinxOptionStr;",
+        "typedef struct LinxResultI64Str { int64_t tag; int64_t ok; const char* err; } LinxResultI64Str;",
+        "LinxVecStr vs = linx_vec_new_str();",
+        "LinxResultI64Str __try",
+    ] {
+        assert!(c.contains(needle), "缺少 `{needle}`：\n{c}");
+    }
+    if let Ok(v) = Command::new("gcc").arg("--version").output() {
+        if v.status.success() {
+            let exe = dir.join(if cfg!(windows) { "prog.exe" } else { "prog" });
+            let cc = Command::new("gcc")
+                .args(["-std=c11", "-O0", c_path.to_string_lossy().as_ref(), "-o", exe.to_string_lossy().as_ref()])
+                .output()
+                .unwrap();
+            assert!(cc.status.success(), "gcc 编译失败：{}", String::from_utf8_lossy(&cc.stderr));
+            let run = Command::new(&exe).output().unwrap();
+            assert!(run.status.success());
+            let got = String::from_utf8_lossy(&run.stdout).replace("\r\n", "\n");
+            assert_eq!(
+                got.trim(),
+                "sa=14 joined=Alpha/beta has=1 first=Alpha p=beta words=Alpha o=hi m=hi! ns=fallback\nok1=1 bad1=1 v1=14 v2=-1 rm=114"
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

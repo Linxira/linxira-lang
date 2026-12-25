@@ -845,3 +845,55 @@ fn lsp_interface_hash_keeps_importer_cache_on_body_only_edit() {
     let _ = lsp.child.wait();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn lsp_cst_red_green_incremental_and_expression_error_nodes() {
+    let dir = std::env::temp_dir().join(format!("linx_lsp_cst_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("cst_probe.linx");
+    let uri = format!("file:///{}", path.to_string_lossy().replace('\\', "/"));
+    let src = "module cst_probe\n\nfn a() -> i64 {\n    return 1\n}\n\nfn b() -> i64 {\n    return 2\n}\n";
+    std::fs::write(&path, src).unwrap();
+    let mut lsp = Lsp::start();
+    lsp.request(
+        1,
+        "initialize",
+        r#"{"processId":null,"rootUri":null,"capabilities":{}}"#,
+    );
+    lsp.notify(
+        "textDocument/didOpen",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{uri}","languageId":"linx","version":1,"text":"{}"}}}}"#,
+            json_escape(src)
+        ),
+    );
+    let _ = lsp.recv();
+    let cst1 = lsp.request(
+        2,
+        "linx/cst",
+        &format!(r#"{{"textDocument":{{"uri":"{uri}"}}}}"#),
+    );
+    assert!(cst1.contains(r#""name":"a""#) && cst1.contains(r#""name":"b""#), "{cst1}");
+
+    // 增量替换 fn b 的 return 2 为语法错误：只应标红 b 的表达式/语句，a 保持绿节点。
+    let edit = r#"{"textDocument":{"uri":"URI","version":2},"contentChanges":[{"range":{"start":{"line":9,"character":4},"end":{"line":9,"character":13}},"text":"let x = @"}]}"#;
+    let edit = edit.replace("URI", &uri);
+    lsp.notify("textDocument/didChange", &edit);
+    let _ = lsp.recv();
+    let cst2 = lsp.request(
+        3,
+        "linx/cst",
+        &format!(r#"{{"textDocument":{{"uri":"{uri}"}}}}"#),
+    );
+    assert!(cst2.contains(r#""errorNodes":[{"kind":"error""#), "应产生表达式级错误节点：{cst2}");
+    assert!(cst2.contains(r#""red":["#), "{cst2}");
+    assert!(cst2.contains(r#""green":["#), "{cst2}");
+    let stats = lsp.request(4, "linx/stats", "{}");
+    assert!(stats.contains("\"cstRedNodes\":"), "{stats}");
+    assert!(stats.contains("\"cstGreenNodes\":"), "{stats}");
+    assert!(cache_metric(&stats, "cstErrorNodes") >= 1, "{stats}");
+    let _ = lsp.request(5, "shutdown", "null");
+    lsp.notify("exit", "null");
+    let _ = lsp.child.wait();
+    let _ = std::fs::remove_dir_all(&dir);
+}

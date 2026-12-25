@@ -11,6 +11,8 @@ pub use parser::{parse, parse_expr};
 pub fn parse_recovering(src: &str) -> (Option<ast::Module>, Vec<Diagnostic>) {
     parser::parse_recovering(src)
 }
+pub mod cst;
+pub use cst::{build_cst, Cst, CstKind, CstNode, ItemSpan};
 pub use token::{Diagnostic, Tok, Token};
 
 /// 解析结果摘要（给 CLI 用）。

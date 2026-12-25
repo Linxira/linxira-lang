@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use linx_syntax::ast::*;
+use linx_syntax::{build_cst, Cst, CstNode, ItemSpan};
 use linx_syntax::lexer::lex;
 use linx_syntax::parse;
 use linx_syntax::token::{Kw, Tok, Token};
@@ -134,6 +135,63 @@ struct CachedAnalysis {
     interface: u64,
 }
 
+#[derive(Clone, Debug)]
+struct CstPatch {
+    kind: String,
+    line: u32,
+    start: usize,
+    end: usize,
+    text: String,
+}
+
+fn cst_node_patch(n: &CstNode) -> CstPatch {
+    let mut t: String = n.text.chars().take(120).collect();
+    if n.text.chars().count() > 120 {
+        t.push('…');
+    }
+    CstPatch {
+        kind: n.kind.as_str().to_string(),
+        line: n.line,
+        start: n.start,
+        end: n.end,
+        text: t,
+    }
+}
+
+fn item_patch(i: &ItemSpan) -> CstPatch {
+    CstPatch {
+        kind: "item".to_string(),
+        line: i.line,
+        start: i.start,
+        end: i.end,
+        text: i.name.clone(),
+    }
+}
+
+fn patch_json(p: &CstPatch) -> Json {
+    Json::obj(vec![
+        ("kind", Json::Str(p.kind.clone())),
+        ("line", Json::Int(p.line as i64)),
+        ("start", Json::Int(p.start as i64)),
+        ("end", Json::Int(p.end as i64)),
+        ("text", Json::Str(p.text.clone())),
+    ])
+}
+
+#[derive(Clone)]
+struct CstSnapshot {
+    cst: Cst,
+    red: Vec<CstPatch>,
+    green: Vec<CstPatch>,
+    errors: Vec<CstPatch>,
+}
+
+#[derive(Default)]
+struct CstStats {
+    red: u64,
+    green: u64,
+}
+
 #[derive(Default)]
 struct Server {
     /// uri → 当前缓冲区文本（未保存的编辑覆盖磁盘内容）。
@@ -144,6 +202,9 @@ struct Server {
     roots: Vec<String>,
     /// 查询图缓存：按文件路径缓存诊断结果与直接依赖；编辑/打开/关闭时按依赖反向失效。
     cache: RefCell<CacheState>,
+    /// CST 级红绿增量：每个文档的错误恢复 CST 与最近一次编辑的红/绿节点。
+    csts: RefCell<HashMap<String, CstSnapshot>>,
+    cst_stats: RefCell<CstStats>,
 }
 
 impl Server {
@@ -202,6 +263,49 @@ impl Server {
         } else {
             c.entries.remove(&key);
         }
+    }
+
+    /// 基于 CST 节点区间计算本次编辑的红色（受影响）与绿色（复用）节点。
+    fn update_cst(&self, uri: &str, text: &str, change: Option<(usize, usize)>) {
+        let old = self.csts.borrow().get(uri).map(|s| s.cst.clone());
+        let cst = build_cst(text);
+        let (start, end) = change.unwrap_or((0, text.len()));
+        let red: Vec<CstPatch> = cst
+            .dirty_nodes(start, end)
+            .iter()
+            .take(64)
+            .map(|n| cst_node_patch(n))
+            .collect();
+        let old_items: HashMap<(String, u64), bool> = old
+            .as_ref()
+            .map(|o| {
+                o.items
+                    .iter()
+                    .map(|i| ((i.name.clone(), i.hash), true))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let green: Vec<CstPatch> = cst
+            .green_items(start, end)
+            .iter()
+            .filter(|i| old_items.contains_key(&(i.name.clone(), i.hash)))
+            .take(64)
+            .map(|i| item_patch(i))
+            .collect();
+        let errors: Vec<CstPatch> = cst.error_nodes().iter().map(|n| cst_node_patch(n)).collect();
+        let mut st = self.cst_stats.borrow_mut();
+        st.red += red.len() as u64;
+        st.green += green.len() as u64;
+        drop(st);
+        self.csts.borrow_mut().insert(
+            uri.to_string(),
+            CstSnapshot {
+                cst,
+                red,
+                green,
+                errors,
+            },
+        );
     }
 
     fn handle(&mut self, msg: Json) -> Outcome {
@@ -328,6 +432,7 @@ impl Server {
                     params.get_path("textDocument.text").and_then(Json::as_str),
                 ) {
                     self.docs.insert(uri.to_string(), text.to_string());
+                    self.update_cst(uri, text, None);
                     self.invalidate_path(&uri_to_path(uri), Some(text));
                     Outcome::Send(self.publish(uri))
                 } else {
@@ -346,7 +451,8 @@ impl Server {
                         .cloned()
                         .or_else(|| self.text_for(uri))
                         .unwrap_or_default();
-                    for ch in changes {
+                    let mut change_range: Option<(usize, usize)> = None;
+                    for (ci, ch) in changes.iter().enumerate() {
                         let new_text = ch.get("text").and_then(Json::as_str).unwrap_or("");
                         let range = ch.get("range").and_then(|r| {
                             Some((
@@ -356,6 +462,16 @@ impl Server {
                                 r.get_path("end.character")?.as_i64()? as u32,
                             ))
                         });
+                        if changes.len() == 1 {
+                            change_range = range.map(|(sl, sc, el, ec)| {
+                                let a = pos_to_offset(&text, sl, sc);
+                                let b = pos_to_offset(&text, el, ec);
+                                (a.min(b), a.max(b).max(a.min(b) + new_text.len()))
+                            });
+                        } else {
+                            let _ = ci;
+                            change_range = None;
+                        }
                         text = match range {
                             Some((sl, sc, el, ec)) => {
                                 apply_incremental(&text, sl, sc, el, ec, new_text)
@@ -364,6 +480,7 @@ impl Server {
                         };
                     }
                     self.docs.insert(uri.to_string(), text.clone());
+                    self.update_cst(uri, &text, change_range);
                     self.invalidate_path(&uri_to_path(uri), Some(&text));
                 }
                 Outcome::Send(self.publish(uri))
@@ -373,6 +490,7 @@ impl Server {
                     return Outcome::None;
                 };
                 self.docs.remove(uri);
+                self.csts.borrow_mut().remove(uri);
                 self.invalidate_path(&uri_to_path(uri), None);
                 Outcome::Send(publish_diagnostics(uri, &[]))
             }
@@ -438,14 +556,51 @@ impl Server {
             }
             "linx/stats" => {
                 let c = self.cache.borrow();
+                let st = self.cst_stats.borrow();
+                let snaps = self.csts.borrow();
+                let cst_errors: u64 = snaps.values().map(|s| s.errors.len() as u64).sum();
                 Outcome::Send(reply(
                     id.unwrap_or(Json::Null),
                     Json::obj(vec![
                         ("cacheEntries", Json::Int(c.entries.len() as i64)),
                         ("cacheHits", Json::Int(c.hits as i64)),
                         ("cacheMisses", Json::Int(c.misses as i64)),
+                        ("cstRedNodes", Json::Int(st.red as i64)),
+                        ("cstGreenNodes", Json::Int(st.green as i64)),
+                        ("cstErrorNodes", Json::Int(cst_errors as i64)),
                     ]),
                 ))
+            }
+            "linx/cst" => {
+                let Some(uri) = uri_param(&params) else {
+                    return invalid_params(id, "linx/cst 缺少 textDocument.uri");
+                };
+                let snap = self.csts.borrow().get(uri).cloned();
+                let result = match snap {
+                    Some(s) => Json::obj(vec![
+                        ("red", Json::Arr(s.red.iter().map(patch_json).collect())),
+                        ("green", Json::Arr(s.green.iter().map(patch_json).collect())),
+                        ("errorNodes", Json::Arr(s.errors.iter().map(patch_json).collect())),
+                        (
+                            "items",
+                            Json::Arr(
+                                s.cst
+                                    .items
+                                    .iter()
+                                    .map(|i| Json::obj(vec![
+                                        ("name", Json::Str(i.name.clone())),
+                                        ("line", Json::Int(i.line as i64)),
+                                        ("start", Json::Int(i.start as i64)),
+                                        ("end", Json::Int(i.end as i64)),
+                                        ("hash", Json::Int(i.hash as i64)),
+                                    ]))
+                                    .collect(),
+                            ),
+                        ),
+                    ]),
+                    None => Json::Null,
+                };
+                Outcome::Send(reply(id.unwrap_or(Json::Null), result))
             }
             "textDocument/completion" => {
                 let Some(uri) = uri_param(&params) else {

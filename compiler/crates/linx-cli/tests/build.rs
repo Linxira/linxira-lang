@@ -900,3 +900,73 @@ fn main() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn build_supports_map_string_i64_with_gc() {
+    let dir = std::env::temp_dir().join(format!("linx_build_map_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("build_map.linx");
+    std::fs::write(
+        &src,
+        r#"module build_map
+
+fn main() {
+    var m: Map<string, i64> = Map::new()
+    m.insert("a", 1)
+    m.insert("b", 2)
+    m.insert("a", 10)
+    let x = m.get("a").unwrap_or(0)
+    let y = m.get("z").unwrap_or(-1)
+    let n = m.len()
+    let has = m.contains("b")
+    m.remove("a")
+    let n2 = m.len()
+    let x2 = m.get("a").unwrap_or(0)
+    let empty = m.is_empty()
+    println("x={x} y={y} n={n} has={has} n2={n2} x2={x2} empty={empty}")
+}
+"#,
+    )
+    .unwrap();
+    let c_path = dir.join("out.c");
+    let out = Command::new(bin())
+        .args([
+            "build",
+            "--emit=c",
+            "--gc=mark-sweep",
+            "-o",
+            c_path.to_string_lossy().as_ref(),
+            src.to_string_lossy().as_ref(),
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let c = std::fs::read_to_string(&c_path).unwrap();
+    for needle in [
+        "typedef struct LinxMapStrI64 {",
+        "LinxMapStrI64 m = linx_map_new();",
+        "linx_gc_root(&m);",
+        "linx_map_insert(&(m), \"a\", 10)",
+        "linx_map_get(&(m), \"a\")",
+        "linx_map_remove(&(m), \"a\")",
+    ] {
+        assert!(c.contains(needle), "缺少 `{needle}`：\n{c}");
+    }
+    if let Ok(v) = Command::new("gcc").arg("--version").output() {
+        if v.status.success() {
+            let exe = dir.join(if cfg!(windows) { "prog.exe" } else { "prog" });
+            let cc = Command::new("gcc")
+                .args(["-std=c11", "-O0", c_path.to_string_lossy().as_ref(), "-o", exe.to_string_lossy().as_ref()])
+                .output()
+                .unwrap();
+            assert!(cc.status.success(), "{}", String::from_utf8_lossy(&cc.stderr));
+            let run = Command::new(&exe).output().unwrap();
+            assert!(run.status.success());
+            assert_eq!(
+                String::from_utf8_lossy(&run.stdout).replace("\r\n", "\n").trim(),
+                "x=10 y=-1 n=2 has=1 n2=1 x2=0 empty=0"
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -36,7 +36,7 @@
 - 交付（剩余）：
   - `proved` 层接入与完整区域约束求解/`unsafe[pre:, post:]` 契约检查
   - LSP 错误恢复 CST/CST 级红绿增量/编辑器挂载样例（诊断缓存 + 依赖反向失效与新增测试已完成）；VS Code 扩展仅作为可选薄壳、延后
-  - 最小构建链路 `linx build --emit=c` 已落地（构建前复用 `analyze_source` 同源检查，错误报 `E-BUILD-CHECK`；标量 `i64`/字符串/结构体/枚举与 match/`Vec<i64>`/`Vec<string>`/`Option<i64>`/`Option<string>`/`Result<i64, string>`（含 `?`）/`[i64; N]` 数组（含传参）/`while`/`for`/`if-else`/函数/`println`，不支持项 `E-BUILD-UNSUPPORTED`）；其余容器元素类型、Map、数组返回待补（--gc=mark-sweep 精确根表 GC 已落地）、`linx.toml` 已联动 GC 策略、B 子集已写入 RFC 0004（review）；`spawn` 真并发与 `Chan` 挂起唤醒已完成；GC safepoint
+  - 最小构建链路 `linx build --emit=c` 已落地（构建前复用 `analyze_source` 同源检查，错误报 `E-BUILD-CHECK`；标量 `i64`/字符串/结构体/枚举与 match/`Vec<i64>`/`Vec<string>`/`Option<i64>`/`Option<string>`/`Result<i64, string>`（含 `?`）/`[i64; N]` 数组（含传参）/`while`/`for`/`if-else`/函数/`println`，不支持项 `E-BUILD-UNSUPPORTED`）；其余容器元素类型、数组返回待补（Map<string, i64> 与 --gc=mark-sweep 精确根表 GC 已落地）、`linx.toml` 已联动 GC 策略、B 子集已写入 RFC 0004（review）；`spawn` 真并发与 `Chan` 挂起唤醒已完成；GC safepoint
 - **退出判据**：`linx run examples/hello.linx` 可运行；规则错误码的黄金测试全绿；`linx debug --script` 在 `examples/hello.linx` 命中指定断点并断言变量值；LSP 能对打开的文件发布诊断并响应 hover/goto；单文件冷启动解析+检查 < 50ms。
 
 ## M2 · LinxCore 落地 + `base` 完善 + LSP 基础 + B 子集冻结

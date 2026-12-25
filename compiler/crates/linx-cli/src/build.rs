@@ -125,6 +125,7 @@ enum CType {
     OptionI64,
     OptionStr,
     ResultI64Str,
+    MapStrI64,
 }
 
 #[derive(Clone)]
@@ -173,6 +174,7 @@ fn c_type(t: &CType) -> String {
         CType::OptionI64 => "LinxOptionI64".to_string(),
         CType::OptionStr => "LinxOptionStr".to_string(),
         CType::ResultI64Str => "LinxResultI64Str".to_string(),
+        CType::MapStrI64 => "LinxMapStrI64".to_string(),
     }
 }
 
@@ -199,6 +201,19 @@ fn resolve_type(
                 other => Err(format!(
                     "C 后端 Option 目前支持 Option<i64>/Option<string>，得到 Option<{}>",
                     c_type(&other)
+                )),
+            }
+        }
+        Type::Named { path, args } if path == "Map" && args.len() == 2 => {
+            match (
+                resolve_type(&args[0], structs, enums)?,
+                resolve_type(&args[1], structs, enums)?,
+            ) {
+                (CType::Str, CType::Int) => Ok(CType::MapStrI64),
+                (a, b) => Err(format!(
+                    "C 后端 Map 目前支持 Map<string, i64>，得到 Map<{}, {}>",
+                    c_type(&a),
+                    c_type(&b)
                 )),
             }
         }
@@ -627,6 +642,16 @@ pub(crate) fn generate_c(module: &Module, gc: &str) -> Result<String, String> {
     proto.push_str("static int64_t linx_result_is_ok(LinxResultI64Str r) { return r.tag ? 1 : 0; }\n");
     proto.push_str("static int64_t linx_result_is_err(LinxResultI64Str r) { return r.tag ? 0 : 1; }\n");
     proto.push_str("static int64_t linx_result_unwrap_or(LinxResultI64Str r, int64_t d) { return r.tag ? r.ok : d; }\n\n");
+    proto.push_str("typedef struct LinxMapEntry { const char* key; int64_t val; } LinxMapEntry;\n");
+    proto.push_str("typedef struct LinxMapStrI64 { LinxMapEntry* items; size_t len; size_t cap; } LinxMapStrI64;\n");
+    proto.push_str("static LinxMapStrI64 linx_map_new(void) { LinxMapStrI64 m; m.items = NULL; m.len = 0; m.cap = 0; return m; }\n");
+    proto.push_str("static int64_t linx_map_find(const LinxMapStrI64* m, const char* key) { for (size_t i = 0; i < m->len; i++) if (strcmp(m->items[i].key, key) == 0) return (int64_t)i; return -1; }\n");
+    proto.push_str("static void linx_map_insert(LinxMapStrI64* m, const char* key, int64_t val) { int64_t i = linx_map_find(m, key); if (i >= 0) { m->items[i].val = val; return; } if (m->len == m->cap) { size_t cap = m->cap ? m->cap * 2 : 4; m->items = (LinxMapEntry*)GC_REALLOC(m->items, cap * sizeof(LinxMapEntry)); m->cap = cap; } m->items[m->len].key = key; m->items[m->len].val = val; m->len++; }\n");
+    proto.push_str("static int64_t linx_map_len(const LinxMapStrI64* m) { return (int64_t)m->len; }\n");
+    proto.push_str("static int64_t linx_map_is_empty(const LinxMapStrI64* m) { return m->len == 0 ? 1 : 0; }\n");
+    proto.push_str("static int64_t linx_map_contains(const LinxMapStrI64* m, const char* key) { return linx_map_find(m, key) >= 0 ? 1 : 0; }\n");
+    proto.push_str("static LinxOptionI64 linx_map_get(const LinxMapStrI64* m, const char* key) { int64_t i = linx_map_find(m, key); return i >= 0 ? linx_some_i64(m->items[i].val) : linx_none_i64(); }\n");
+    proto.push_str("static void linx_map_remove(LinxMapStrI64* m, const char* key) { int64_t i = linx_map_find(m, key); if (i < 0) return; for (size_t j = (size_t)i + 1; j < m->len; j++) m->items[j - 1] = m->items[j]; m->len--; }\n\n");
     // 结构体 typedef 必须先于函数原型（按名字排序保证输出稳定）。
     let mut struct_names: Vec<&String> = structs.keys().collect();
     struct_names.sort();
@@ -795,7 +820,7 @@ fn gen_fn(
     };
     for (name, ty) in &params {
         g.locals.insert(name.clone(), ty.clone());
-        if g.gc_enabled && matches!(ty, CType::VecI64 | CType::VecStr) {
+        if g.gc_enabled && matches!(ty, CType::VecI64 | CType::VecStr | CType::MapStrI64) {
             out.push_str(&format!("    linx_gc_root(&{name});\n"));
         }
     }
@@ -879,6 +904,8 @@ fn expr_ctype(g: &Gen, e: &Expr) -> Option<CType> {
                     })
                 } else if name == "Ok" || name == "Err" {
                     Some(CType::ResultI64Str)
+                } else if name == "Map::new" {
+                    Some(CType::MapStrI64)
                 } else if let Some((ename, _, _, _)) = resolve_variant(g, name) {
                     Some(CType::Enum(ename))
                 } else if name == "Vec::new" || name == "Vec::with_capacity" {
@@ -898,6 +925,11 @@ fn expr_ctype(g: &Gen, e: &Expr) -> Option<CType> {
             Some(CType::Int)
         }
         Expr::MethodCall { name, .. } if name == "contains" => Some(CType::Int),
+        Expr::MethodCall { recv, name, args }
+            if name == "get" && args.len() == 1 && expr_ctype(g, recv) == Some(CType::MapStrI64) =>
+        {
+            Some(CType::OptionI64)
+        }
         Expr::MethodCall { recv, name, args }
             if name == "unwrap_or" && args.len() == 1 =>
         {
@@ -1019,7 +1051,7 @@ fn emit_binding(
             }
             g.locals.insert(name.to_string(), kind.clone());
             out.push_str(&format!("{pad}{decl} {name} = {expr};\n"));
-            if g.gc_enabled && matches!(kind, CType::VecI64 | CType::VecStr) {
+            if g.gc_enabled && matches!(kind, CType::VecI64 | CType::VecStr | CType::MapStrI64) {
                 out.push_str(&format!("{pad}linx_gc_root(&{name});\n"));
             }
         }
@@ -1054,6 +1086,12 @@ fn emit_binding(
                 }
                 CType::ResultI64Str => {
                     out.push_str(&format!("{pad}LinxResultI64Str {name} = linx_err_i64_str(\"\");\n"))
+                }
+                CType::MapStrI64 => {
+                    out.push_str(&format!("{pad}LinxMapStrI64 {name} = linx_map_new();\n"));
+                    if g.gc_enabled {
+                        out.push_str(&format!("{pad}linx_gc_root(&{name});\n"));
+                    }
                 }
             }
         }
@@ -1330,7 +1368,7 @@ fn bind_pat(
                 "{pad}{} {name} = {value_expr};",
                 c_type(ty)
             ));
-            if g.gc_enabled && matches!(ty, CType::VecI64 | CType::VecStr) {
+            if g.gc_enabled && matches!(ty, CType::VecI64 | CType::VecStr | CType::MapStrI64) {
                 bindings.push(format!("{pad}linx_gc_root(&{name});"));
             }
             Ok(())
@@ -1683,6 +1721,9 @@ fn gen_expr_stmt(g: &mut Gen, e: &Expr, indent: usize, out: &mut String) -> Resu
                                             .to_string(),
                                     )
                                 }
+                                Some(CType::MapStrI64) => {
+                                    return Err("C 后端 println 暂不支持直接打印 Map".to_string())
+                                }
                                 None => {
                                     return Err(format!(
                                         "C 后端无法推断 println 参数类型：{other:?}"
@@ -1810,6 +1851,9 @@ fn gen_println_str(g: &Gen, s: &str, indent: usize, out: &mut String) -> Result<
                         "C 后端插值暂不支持直接打印 Result（请 is_ok/unwrap_or 或 match）"
                             .to_string(),
                     )
+                }
+                CType::MapStrI64 => {
+                    return Err("C 后端插值暂不支持直接打印 Map".to_string())
                 }
             }
             i = j + 1;
@@ -2057,6 +2101,12 @@ fn gen_expr(g: &mut Gen, e: &Expr) -> Result<String, String> {
                     }
                 ));
             }
+            if name == "Map::new" {
+                if !args.is_empty() {
+                    return Err("Map::new 不接受参数".to_string());
+                }
+                return Ok("linx_map_new()".to_string());
+            }
             if name == "Vec::new" {
                 if !args.is_empty() {
                     return Err("Vec::new 不接受参数".to_string());
@@ -2166,6 +2216,10 @@ fn gen_expr(g: &mut Gen, e: &Expr) -> Result<String, String> {
                     let v = gen_expr(g, recv)?;
                     Ok(format!("linx_vec_len_str(&({v}))"))
                 }
+                Some(CType::MapStrI64) => {
+                    let m = gen_expr(g, recv)?;
+                    Ok(format!("linx_map_len(&({m}))"))
+                }
                 Some(CType::ArrayI64(n)) => Ok(format!("((int64_t){n})")),
                 _ => Err("C 后端 .len() 目前支持字符串、Vec<i64>/Vec<string> 与 [i64; N]".to_string()),
             }
@@ -2179,6 +2233,10 @@ fn gen_expr(g: &mut Gen, e: &Expr) -> Result<String, String> {
                 Some(CType::VecStr) => {
                     let v = gen_expr(g, recv)?;
                     return Ok(format!("linx_vec_is_empty_str(&({v}))"));
+                }
+                Some(CType::MapStrI64) => {
+                    let m = gen_expr(g, recv)?;
+                    return Ok(format!("linx_map_is_empty(&({m}))"));
                 }
                 _ => Err("C 后端 .is_empty() 仅支持 Vec<i64>/Vec<string>".to_string()),
             }
@@ -2212,6 +2270,11 @@ fn gen_expr(g: &mut Gen, e: &Expr) -> Result<String, String> {
                     let x = gen_expr(g, &args[0])?;
                     Ok(format!("linx_vec_contains_str(&({v}), {x})"))
                 }
+                Some(CType::MapStrI64) => {
+                    let m = gen_expr(g, recv)?;
+                    let k = gen_expr(g, &args[0])?;
+                    Ok(format!("linx_map_contains(&({m}), {k})"))
+                }
                 _ => Err("C 后端 .contains() 仅支持 Vec<i64>/Vec<string>".to_string()),
             }
         }
@@ -2234,6 +2297,44 @@ fn gen_expr(g: &mut Gen, e: &Expr) -> Result<String, String> {
                 }
                 _ => Err("C 后端 .clear() 仅支持 Vec<i64>/Vec<string>".to_string()),
             }
+        }
+        Expr::MethodCall { recv, name, args } if name == "insert" && args.len() == 2 => {
+            if expr_ctype(g, recv) != Some(CType::MapStrI64) {
+                return Err("C 后端 .insert() 仅支持 Map<string, i64>".to_string());
+            }
+            let m = gen_expr(g, recv)?;
+            let prev = g.expected.replace(CType::Str);
+            let k = gen_expr(g, &args[0]);
+            g.expected = prev;
+            let k = k?;
+            let v = gen_expr(g, &args[1])?;
+            Ok(format!("linx_map_insert(&({m}), {k}, {v})"))
+        }
+        Expr::MethodCall { recv, name, args } if name == "get" && args.len() == 1 => {
+            if expr_ctype(g, recv) == Some(CType::MapStrI64) {
+                let m = gen_expr(g, recv)?;
+                let k = gen_expr(g, &args[0])?;
+                return Ok(format!("linx_map_get(&({m}), {k})"));
+            }
+            if expr_ctype(g, recv) != Some(CType::VecI64) && expr_ctype(g, recv) != Some(CType::VecStr) {
+                return Err("C 后端 .get() 仅支持 Vec / Map".to_string());
+            }
+            let v = gen_expr(g, recv)?;
+            let i = gen_expr(g, &args[0])?;
+            let helper = if expr_ctype(g, recv) == Some(CType::VecStr) {
+                "linx_vec_get_opt_str"
+            } else {
+                "linx_vec_get_opt"
+            };
+            Ok(format!("{helper}(&({v}), (int64_t)({i}))"))
+        }
+        Expr::MethodCall { recv, name, args } if name == "remove" && args.len() == 1 => {
+            if expr_ctype(g, recv) != Some(CType::MapStrI64) {
+                return Err("C 后端 .remove() 仅支持 Map<string, i64>".to_string());
+            }
+            let m = gen_expr(g, recv)?;
+            let k = gen_expr(g, &args[0])?;
+            Ok(format!("linx_map_remove(&({m}), {k})"))
         }
         Expr::MethodCall { recv, name, args } if name == "pop" && args.is_empty() => {
             match expr_ctype(g, recv) {
@@ -2259,21 +2360,6 @@ fn gen_expr(g: &mut Gen, e: &Expr) -> Result<String, String> {
                     Ok(format!("linx_vec_first_str(&({v}))"))
                 }
                 _ => Err("C 后端 .first() 仅支持 Vec<i64>/Vec<string>".to_string()),
-            }
-        }
-        Expr::MethodCall { recv, name, args } if name == "get" && args.len() == 1 => {
-            match expr_ctype(g, recv) {
-                Some(CType::VecI64) => {
-                    let v = gen_expr(g, recv)?;
-                    let i = gen_expr(g, &args[0])?;
-                    Ok(format!("linx_vec_get_opt(&({v}), (int64_t)({i}))"))
-                }
-                Some(CType::VecStr) => {
-                    let v = gen_expr(g, recv)?;
-                    let i = gen_expr(g, &args[0])?;
-                    Ok(format!("linx_vec_get_opt_str(&({v}), (int64_t)({i}))"))
-                }
-                _ => Err("C 后端 .get() 仅支持 Vec<i64>/Vec<string>".to_string()),
             }
         }
         Expr::MethodCall { recv, name, args } if name == "unwrap_or" && args.len() == 1 => {

@@ -128,6 +128,8 @@ struct CacheState {
 
 struct CachedAnalysis {
     hash: u64,
+    /// 缓存时的文档文本（供跨依赖 CST 级红绿判定检查引用了哪些符号）。
+    text: String,
     diags: Vec<Diag>,
     /// 直接 import 的依赖文件路径（规范化键），用于编辑依赖时使缓存失效。
     deps: Vec<String>,
@@ -232,6 +234,7 @@ impl Server {
             key,
             CachedAnalysis {
                 hash,
+                text: text.to_string(),
                 diags: diags.clone(),
                 deps,
                 interface,
@@ -240,8 +243,24 @@ impl Server {
         diags
     }
 
+    /// 对比新旧 CST 顶层条目哈希，返回发生变化的条目名（CST 级红节点）。
+    fn cst_changed_items(&self, uri: &str, new_text: &str) -> Vec<String> {
+        let old = self.csts.borrow().get(uri).map(|s| s.cst.clone());
+        let new_cst = build_cst(new_text);
+        let old_map: HashMap<String, u64> = old
+            .map(|o| o.items.into_iter().map(|i| (i.name, i.hash)).collect())
+            .unwrap_or_default();
+        new_cst
+            .items
+            .into_iter()
+            .filter(|i| old_map.get(&i.name) != Some(&i.hash))
+            .map(|i| i.name)
+            .collect()
+    }
+
     /// 某文件被打开/编辑/关闭：删除它自己的缓存；仅当导出接口指纹变化（或未知）时
-    /// 才反向失效直接依赖它的文档缓存（红绿增量近似：实现体变化不重算导入方）。
+    /// 才反向失效直接依赖它的文档缓存；进一步按 CST 条目差异判定导入方是否真正引用了
+    /// 变化的符号（未引用则保持绿色缓存）。
     fn invalidate_path(&self, path: &str, new_text: Option<&str>) {
         let key = norm_key(path);
         let new_iface = match new_text {
@@ -256,10 +275,25 @@ impl Server {
                 _ => true,
             }
         };
+        let uri = format!("file:///{key}");
+        let changed_items = new_text
+            .map(|t| self.cst_changed_items(&uri, t))
+            .unwrap_or_default();
         let mut c = self.cache.borrow_mut();
         if changed {
-            c.entries
-                .retain(|k, e| k != &key && !e.deps.iter().any(|d| d == &key));
+            c.entries.retain(|k, e| {
+                if k == &key {
+                    return false;
+                }
+                if !e.deps.iter().any(|d| d == &key) {
+                    return true;
+                }
+                // 跨依赖 CST 红绿增量：只失效引用了变化条目的导入方。
+                if changed_items.is_empty() {
+                    return false;
+                }
+                !changed_items.iter().any(|name| e.text.contains(name.as_str()))
+            });
         } else {
             c.entries.remove(&key);
         }
@@ -479,9 +513,10 @@ impl Server {
                             None => new_text.to_string(),
                         };
                     }
+                    // 先按旧 CST 判定跨依赖红绿条目，再更新当前文档的 CST 快照。
+                    self.invalidate_path(&uri_to_path(uri), Some(&text));
                     self.docs.insert(uri.to_string(), text.clone());
                     self.update_cst(uri, &text, change_range);
-                    self.invalidate_path(&uri_to_path(uri), Some(&text));
                 }
                 Outcome::Send(self.publish(uri))
             }
@@ -2135,10 +2170,12 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 
 /// 规范化文件路径键（存在则 canonicalize，否则统一分隔符；大小写按平台保留）。
 fn norm_key(path: &str) -> String {
-    match std::fs::canonicalize(path) {
+    let raw = match std::fs::canonicalize(path) {
         Ok(p) => p.to_string_lossy().replace('\\', "/"),
         Err(_) => path.replace('\\', "/"),
-    }
+    };
+    // Windows canonicalize 返回 `\\?\C://...`，去掉 verbatim 前缀以便与 LSP file:/// URI 对齐。
+    raw.strip_prefix("//?/").unwrap_or(&raw).to_string()
 }
 
 /// 解析文档源码中的直接 import，返回规范化依赖路径（用于缓存反向失效）。

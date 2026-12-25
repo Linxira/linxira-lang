@@ -39,7 +39,7 @@ B 子集随语言演进无限膨胀导致自举延期；同时用同一份清单
 - 验证工具：`linx verify [--format=text|json]` 对 `@tier(proved)` 模块输出义务状态（`E-PROVE-OK/UNPROVED/UNSUPPORTED/ADMITTED`）与信任账本；`examples/proved_arith.lin`（7 个 LIA 义务）与 `examples/proved_quant.lin`（5 个量词/序列/非线性义务）全证明、零信任条目。
 - 差异（待后续里程碑补齐，不阻塞 B 子集冻结）：`Map` 尚未内建、`spawn` 在独立任务线程执行、`scope` 退出前汇合（结构化并发），
   `Chan` 为线程安全有界队列（并发任务下满 send / 空 recv 挂起唤醒；纯同步程序满 send 报错，跨任务仅传可移植值）、C 后端其余元素类型/数组返回仍待（Map<string, i64> 与 --gc=mark-sweep 精确根表 GC 运行时已落地）、
-  LSP 跨依赖 CST 级细粒度增量仍待、`proved` 已落地 `linx verify`（线性整数算术 + 量词实例化、`spec fn` 内联、序列 `.len()`/非线性同余抽象 + 显式 `admit`/不变式信任账本；归纳证明与 SMT 对接仍待）。
+  LSP 工作区级全量索引仍待、`proved` 已落地 `linx verify`（线性整数算术 + 量词实例化、`spec fn` 内联、序列 `.len()`/非线性同余抽象 + 显式 `admit`/不变式信任账本；归纳证明与 SMT 对接仍待）。
 
 ## 3. 变更规则
 

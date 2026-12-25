@@ -897,3 +897,69 @@ fn lsp_cst_red_green_incremental_and_expression_error_nodes() {
     let _ = lsp.child.wait();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn lsp_cross_dep_cst_red_green_invalidation() {
+    let dir = std::env::temp_dir().join(format!("linx_lsp_xdep_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let dep_path = dir.join("dep.linx");
+    let main_path = dir.join("main.linx");
+    let dep_src = "module dep\n\npub fn f(x: i64) -> i64 {\n    return x + 1\n}\n\npub fn g(x: i64) -> i64 {\n    return x + 2\n}\n";
+    let main_src = "module main\n\nimport \"dep.linx\"\n\nfn main() {\n    let n: i64 = dep::f(1)\n    println(\"{n}\")\n}\n";
+    std::fs::write(&dep_path, dep_src).unwrap();
+    std::fs::write(&main_path, main_src).unwrap();
+    let dep_uri = format!("file:///{}", dep_path.to_string_lossy().replace('\\', "/"));
+    let main_uri = format!("file:///{}", main_path.to_string_lossy().replace('\\', "/"));
+    let mut lsp = Lsp::start();
+    let _ = lsp.request(1, "initialize", r#"{"capabilities":{}}"#);
+    for (uri, text) in [(&dep_uri, dep_src), (&main_uri, main_src)] {
+        lsp.notify(
+            "textDocument/didOpen",
+            &format!(
+                r#"{{"textDocument":{{"uri":"{uri}","languageId":"linx","version":1,"text":"{}"}}}}"#,
+                json_escape(text)
+            ),
+        );
+        let _ = lsp.recv();
+    }
+    let _ = lsp.request(2, "textDocument/diagnostic", &format!(r#"{{"textDocument":{{"uri":"{main_uri}"}}}}"#));
+
+    // 只改依赖中未被引用的 pub fn g 的签名：接口指纹变了，但 CST 红条目 `g` 未被导入方引用 → 应保持绿缓存。
+    let dep_g = "module dep\n\npub fn f(x: i64) -> i64 {\n    return x + 1\n}\n\npub fn g(x: i64) -> string {\n    return \"x\"\n}\n";
+    std::fs::write(&dep_path, dep_g).unwrap();
+    lsp.notify(
+        "textDocument/didChange",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{dep_uri}","version":2}},"contentChanges":[{{"text":"{}"}}]}}"#,
+            json_escape(dep_g)
+        ),
+    );
+    let _ = lsp.recv();
+    let before = lsp.request(3, "linx/stats", "{}");
+    let p = lsp.request(4, "textDocument/diagnostic", &format!(r#"{{"textDocument":{{"uri":"{main_uri}"}}}}"#));
+    assert!(p.contains(r#""items":[]"#), "{p}");
+    let after = lsp.request(5, "linx/stats", "{}");
+    assert!(
+        cache_metric(&after, "cacheHits") == cache_metric(&before, "cacheHits") + 1
+            && cache_metric(&after, "cacheMisses") == cache_metric(&before, "cacheMisses"),
+        "仅未引用的 pub 条目变化应命中绿缓存：before={before} after={after}"
+    );
+
+    // 改被引用条目 `f` 的签名：CST 红条目包含 main 引用的 `f`，应失效并重新诊断。
+    let dep_f = "module dep\n\npub fn f(x: i64) -> string {\n    return \"x\"\n}\n\npub fn g(x: i64) -> string {\n    return \"x\"\n}\n";
+    std::fs::write(&dep_path, dep_f).unwrap();
+    lsp.notify(
+        "textDocument/didChange",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{dep_uri}","version":3}},"contentChanges":[{{"text":"{}"}}]}}"#,
+            json_escape(dep_f)
+        ),
+    );
+    let _ = lsp.recv();
+    let p2 = lsp.request(6, "textDocument/diagnostic", &format!(r#"{{"textDocument":{{"uri":"{main_uri}"}}}}"#));
+    assert!(p2.contains("E-TYPE-MISMATCH"), "引用条目变化应触发重新诊断：{p2}");
+    let _ = lsp.request(7, "shutdown", "null");
+    lsp.notify("exit", "null");
+    let _ = lsp.child.wait();
+    let _ = std::fs::remove_dir_all(&dir);
+}

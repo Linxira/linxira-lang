@@ -1,0 +1,35 @@
+// .lin（无 GC）+ @tier(proved)：量词实例化、spec fn 内联、序列长度与非线性同余示例
+module proved_quant @tier(proved)
+
+pub spec fn ordered_pair(a: int, b: int) -> Prop {
+    exists |d: int| 0 <= d && a + d == b
+}
+
+pub lemma ordered_pair_refl(a: int)
+    ensures ordered_pair(a, a)
+{
+}
+
+pub lemma bounded_sum(a: int, b: int)
+    requires a >= 0 && a <= 3 && b >= 0 && b <= 3
+    ensures forall |i: int| 0 <= i && i < a => i <= b + 3
+{
+}
+
+pub lemma seq_len_nonneg(xs: Seq<i32>)
+    requires xs.len() >= 1
+    ensures xs.len() >= 1 && xs.len() + 1 > xs.len()
+{
+}
+
+pub lemma mul_congruence(a: int, b: int)
+    ensures a * b == a * b
+{
+}
+
+pub fn bounded_inc(x: i64) -> i64
+    requires x >= 0 && x <= 10
+    ensures result == x + 1 && result <= 11
+{
+    return x + 1
+}

@@ -12,6 +12,7 @@
 |---|---|---|
 | `tour/base.linx` | `.linx` · `base`（默认） | 常量/静态量/类型别名、struct/enum/trait/impl、泛型、for-in/while/C 风格 for、if let、match、字符串插值、`Result` + `?`、闭包、`scope` + `spawn` + `Chan` |
 | `tour/checked.lin` | `.lin` · `checked`（默认） | `@repr(C)`/`@inline` 属性、`let`/`var`、方法接收者、`unsafe[pre:, post:]` 函数与块、生命周期 `'a` 与借用视图、数组/切片/范围、模式与守卫、`extern "C"` |
+| `proved_quant.lin` | `.lin` · `@tier(proved)` | `linx verify` 量词实例化 / `spec fn` 内联 / 序列 `.len()` / 非线性同余全证明示例 |
 | `proved_arith.lin` | `.lin` · `@tier(proved)` | `linx verify` LIA 全证明示例（`requires`/`ensures`/`lemma`/`assert`/调用点前置条件，零信任条目） |
 | `tour/proved.lin` | `.lin` · `@tier(proved)` | `spec fn`、`forall`/`exists`、`requires`/`ensures`/`decreases`/`invariant`、`ghost` 参数与局部、`lemma`、`proof` 块与 `admit` |
 

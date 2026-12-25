@@ -90,7 +90,7 @@ proof {
 }
 
 #[test]
-fn verify_reports_unsupported_quantifiers_instead_of_false_claims() {
+fn verify_instantiates_quantifiers() {
     let p = fixture(
         "quant",
         r#"module quant @tier(proved)
@@ -107,8 +107,22 @@ pub lemma l(a: int)
         .args(["verify", p.to_string_lossy().as_ref()])
         .output()
         .unwrap();
-    assert_eq!(out.status.code(), Some(1));
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("E-PROVE-UNSUPPORTED"), "{stdout}");
+    assert!(stdout.contains("proved=1 admitted=0 failed=0 unsupported=0"), "{stdout}");
     let _ = std::fs::remove_dir_all(p.parent().unwrap());
+}
+
+#[test]
+fn verify_proves_quantifiers_spec_fns_and_sequence_congruence() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../examples/proved_quant.lin");
+    let out = Command::new(bin())
+        .args(["verify", src.to_string_lossy().as_ref()])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("proved=5 admitted=0 failed=0 unsupported=0"), "{stdout}");
+    assert!(!stdout.contains("trust:"), "{stdout}");
 }

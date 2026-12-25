@@ -99,6 +99,17 @@ fn acceptance_proved_kernel_arithmetic() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("proved=7 admitted=0 failed=0 unsupported=0"), "{stdout}");
     assert!(!stdout.contains("trust:"), "{stdout}");
+    let q = Command::new(bin())
+        .args(["verify", "examples/proved_quant.lin"])
+        .current_dir(root())
+        .output()
+        .unwrap();
+    assert!(q.status.success(), "{}", String::from_utf8_lossy(&q.stdout));
+    assert!(
+        String::from_utf8_lossy(&q.stdout).contains("proved=5 admitted=0 failed=0 unsupported=0"),
+        "{}",
+        String::from_utf8_lossy(&q.stdout)
+    );
 }
 
 /// 自举前工具链入口齐备（诊断 JSON / C 后端 / LSP / REPL / DAP / 调试 / verify）。

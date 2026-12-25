@@ -6,6 +6,7 @@ members = [
     "crates/linx-runtime",
     "crates/linx-eval",
     "crates/linx-cli",
+    "crates/linx-prove",
 ]
 
 [workspace.package]

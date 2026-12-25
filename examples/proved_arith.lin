@@ -1,0 +1,41 @@
+// .lin（无 GC）+ @tier(proved)：可由 linx verify 的 LIA 决策过程完全验证的内核算术示例
+module proved_arith @tier(proved)
+
+pub fn identity_bound(x: i64, upper: i64) -> i64
+    requires x >= 0 && x <= upper
+    ensures result >= 0 && result <= upper && result == x
+{
+    return x
+}
+
+pub fn sum_bounds(a: i64, b: i64, lo: i64, hi: i64) -> i64
+    requires a >= lo && a <= hi && b >= lo && b <= hi
+    ensures result >= 2 * lo && result <= 2 * hi
+{
+    var s = a
+    s += b
+    return s
+}
+
+pub lemma add_comm_lia(a: int, b: int)
+    ensures a + b == b + a
+{
+}
+
+pub lemma trans_le(a: int, b: int, c: int)
+    requires a <= b && b <= c
+    ensures a <= c
+proof {
+    assert a <= c
+}
+
+pub fn call_bound(x: i64) -> i64
+    requires x >= 0 && x <= 10
+    ensures result == x
+{
+    return identity_bound(x, 10)
+}
+
+fn main() {
+    println(sum_bounds(1, 2, 0, 10))
+}

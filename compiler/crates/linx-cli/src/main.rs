@@ -12,6 +12,7 @@ mod json;
 mod lsp;
 mod repl;
 mod tui;
+mod verify;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -34,6 +35,7 @@ fn main() -> ExitCode {
         "repl" => repl::cmd_repl(&args[1..]),
         "lsp" => lsp::cmd_lsp(&args[1..]),
         "dap" => dap::cmd_dap(&args[1..]),
+        "verify" => verify::cmd_verify(&args[1..]),
         other => {
             eprintln!("error: 未知子命令 `{other}`");
             print_help();
@@ -62,6 +64,8 @@ fn print_help() {
                                            CLI 调试器（断点/单步/print/locals/bt/list，支持脚本与 NDJSON 事件）
   linx lsp [--stdio]                        独立 LSP 服务器（stdio JSON-RPC：诊断/pull 诊断/符号/引用/跳转/hover/补全/语义高亮；不依赖扩展）
   linx dap [--gc=...] [<文件.lin|.linx>]     最小 Debug Adapter Protocol 适配器（stdio；断点/调用栈/变量/求值/单步）
+  linx verify [--format=text|json] <文件.lin|.linx>
+                                           proved 数学验证与内核档验收（LIA 义务 + 信任账本）
   linx version                              版本
 
 说明:

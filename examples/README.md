@@ -1,6 +1,6 @@
 # 示例说明
 
-本目录的所有 `.lin` / `.linx` 文件都是**可被 `linx parse` 解析、并被 `linx check` 做规则 + 类型检查（含跨模块签名解析）的真实 v0 语法**；`.lin` 文件还会接受 checked 档的最小所有权/借用检查（`cargo test` 会遍历本目录逐个解析、做类型检查与 `.lin` 借用检查）。`base`/`checked` 基本子集解释器原型已能让**两个档位**的基本例子运行：`.linx`（GC 档）在独立运行时 `linx-runtime` 的托管堆 + `mark-sweep`/`generational` 上运行（`hello.linx`、`ringbuf.linx`、`tour/base.linx`、`mixed/app.linx`、`gc_stress.linx`），`.lin`（无 GC 档）以 `--gc=off` 运行（`forms/nogc/` 全部 11 个、`ownership.lin`）；其余示例仍只验证语法、规则、类型与借用（`proved` 尚未开工）。`std/seq.lin` 是标准库占位模块，供 `insert_sort.lin` 的 import 解析。
+本目录的所有 `.lin` / `.linx` 文件都是**可被 `linx parse` 解析、并被 `linx check` 做规则 + 类型检查（含跨模块签名解析）的真实 v0 语法**；`.lin` 文件还会接受 checked 档的最小所有权/借用检查（`cargo test` 会遍历本目录逐个解析、做类型检查与 `.lin` 借用检查）。`base`/`checked` 基本子集解释器原型已能让**两个档位**的基本例子运行：`.linx`（GC 档）在独立运行时 `linx-runtime` 的托管堆 + `mark-sweep`/`generational` 上运行（`hello.linx`、`ringbuf.linx`、`tour/base.linx`、`mixed/app.linx`、`gc_stress.linx`），`.lin`（无 GC 档）以 `--gc=off` 运行（`forms/nogc/` 全部 11 个、`ownership.lin`）；其余示例仍只验证语法、规则、类型与借用；`proved` 层已有 `linx verify` 最小 LIA 验证（`examples/proved_arith.lin` 全部义务已证明，`tour/proved.lin`/`insert_sort.lin`/`mixed/math_core.lin` 的量词/序列/规格函数调用仍报 `E-PROVE-UNSUPPORTED`）。`std/seq.lin` 是标准库占位模块，供 `insert_sort.lin` 的 import 解析。
 
 ## 双档基本形式 `forms/`（GC 与无 GC 成对）
 
@@ -12,6 +12,7 @@
 |---|---|---|
 | `tour/base.linx` | `.linx` · `base`（默认） | 常量/静态量/类型别名、struct/enum/trait/impl、泛型、for-in/while/C 风格 for、if let、match、字符串插值、`Result` + `?`、闭包、`scope` + `spawn` + `Chan` |
 | `tour/checked.lin` | `.lin` · `checked`（默认） | `@repr(C)`/`@inline` 属性、`let`/`var`、方法接收者、`unsafe[pre:, post:]` 函数与块、生命周期 `'a` 与借用视图、数组/切片/范围、模式与守卫、`extern "C"` |
+| `proved_arith.lin` | `.lin` · `@tier(proved)` | `linx verify` LIA 全证明示例（`requires`/`ensures`/`lemma`/`assert`/调用点前置条件，零信任条目） |
 | `tour/proved.lin` | `.lin` · `@tier(proved)` | `spec fn`、`forall`/`exists`、`requires`/`ensures`/`decreases`/`invariant`、`ghost` 参数与局部、`lemma`、`proof` 块与 `admit` |
 
 ## 三种画像的最小例子

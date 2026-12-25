@@ -11,3 +11,4 @@ path = "src/main.rs"
 linx-syntax = { path = "../linx-syntax" }
 linx-types = { path = "../linx-types" }
 linx-eval = { path = "../linx-eval" }
+linx-prove = { path = "../linx-prove" }

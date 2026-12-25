@@ -366,3 +366,48 @@ fn main() {
     assert!(err.contains("跨任务 Chan"), "错误信息应说明限制：{err}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn incremental_gc_matches_mark_sweep_and_reports_pause_budget() {
+    let dir = std::env::temp_dir().join(format!("linx_inc_gc_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("inc_gc.linx");
+    std::fs::write(
+        &path,
+        r#"module inc_gc
+
+fn main() {
+    var kept: Vec<i64> = Vec::new()
+    var i = 0
+    while i < 400 {
+        var tmp: Vec<i64> = Vec::new()
+        var j = 0
+        while j < 16 {
+            tmp.push(i * 100 + j)
+            j += 1
+        }
+        if i % 4 == 0 {
+            kept.push(tmp[0] + tmp[15])
+        }
+        i += 1
+    }
+    let n = kept.len()
+    let total = kept[0] + kept[n - 1]
+    println("kept={n} sum={total}")
+}
+"#,
+    )
+    .unwrap();
+    let base = Interp::run_file_with(&path, "mark-sweep").expect("mark-sweep 应成功");
+    let inc = Interp::run_file_with(&path, "incremental").expect("incremental 应成功");
+    assert_eq!(base.stdout, inc.stdout);
+    assert_eq!(inc.gc.policy, "incremental");
+    assert!(inc.gc.gc_slices > 0, "应记录增量分片数：{:?}", inc.gc);
+    assert!(inc.gc.max_pause_us > 0, "应记录最大暂停时长：{:?}", inc.gc);
+    assert!(
+        inc.gc.max_pause_us < 100_000,
+        "单步暂停应受预算约束：{:?}",
+        inc.gc
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

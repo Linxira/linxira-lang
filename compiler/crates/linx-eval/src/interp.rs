@@ -31,7 +31,7 @@ use crate::env::Env;
 use linx_runtime::chan::chan_registry;
 use linx_runtime::SharedChan;
 use crate::heap::{
-    CollectKind, GcPolicy, Generational, Heap, MarkSweep, NoGc, Obj, ObjId, Roots,
+    CollectKind, GcPolicy, Generational, Heap, Incremental, MarkSweep, NoGc, Obj, ObjId, Roots,
 };
 use crate::value::*;
 
@@ -82,6 +82,12 @@ pub struct GcCounters {
     pub bytes_live: usize,
     /// 累计分配对象数。
     pub total_allocs: u64,
+    /// 最近一次 GC 分片暂停时长（微秒；仅 incremental 策略非零）。
+    pub last_pause_us: u64,
+    /// 观测到的最大单次暂停时长（微秒）。
+    pub max_pause_us: u64,
+    /// GC 分片数（增量回收次数）。
+    pub gc_slices: u64,
 }
 
 #[derive(Debug)]
@@ -213,10 +219,11 @@ impl Interp {
         let policy: Box<dyn GcPolicy> = match gc {
             "mark-sweep" => Box::new(MarkSweep),
             "generational" | "gen" => Box::new(Generational),
+            "incremental" | "inc" => Box::new(Incremental::default()),
             "off" => Box::new(NoGc),
             other => {
                 return Err(format!(
-                    "未知 GC 策略 `{other}`（支持 mark-sweep / generational / off）"
+                    "未知 GC 策略 `{other}`（支持 mark-sweep / generational / incremental / off）"
                 ))
             }
         };
@@ -269,6 +276,9 @@ impl Interp {
             live_objects: self.heap.live,
             bytes_live: self.heap.bytes_live,
             total_allocs: self.heap.total_allocs,
+            last_pause_us: self.gc.pause_stats().0,
+            max_pause_us: self.gc.pause_stats().1,
+            gc_slices: self.gc.pause_stats().2,
         }
     }
 

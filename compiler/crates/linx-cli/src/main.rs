@@ -54,9 +54,9 @@ fn print_help() {
                                           语法 + 规则 + 类型检查（含跨模块签名）+ `.lin` 所有权/借用检查；json 输出无状态诊断数组
   linx build [--emit=c] [-o <out.c>] <文件.lin|.linx>
                                            最小 C 后端（标量/控制流/函数/println；不支持项报 E-BUILD-UNSUPPORTED）
-  linx run [--gc=mark-sweep|generational|off] [--gc-stats] <文件.lin|.linx> [-- 脚本参数...]
+  linx run [--gc=mark-sweep|generational|incremental|off] [--gc-stats] <文件.lin|.linx> [-- 脚本参数...]
                                            `.linx`：base 子集 + 托管堆 GC；`.lin`：checked 基本子集 + 无 GC（固定 off）
-  linx repl [--gc=mark-sweep|generational|off] [--gc-stats] [--script <file>]
+  linx repl [--gc=mark-sweep|generational|incremental|off] [--gc-stats] [--script <file>]
                                            交互式求值（持久绑定；`:` 命令见 `:help`）
   linx debug [--script <file>] [--break <file:line>]... [--break-fn <name>]
              [--stop-on-entry] [--trace-events] [--gc=<strategy>]
@@ -70,7 +70,7 @@ fn print_help() {
 
 说明:
   --dump        打印 AST（调试用）
-  --gc=...      选择 GC 策略：mark-sweep（`.linx` 缺省，非移动）/ generational（分代对照，非移动）/ off（关闭回收，对照用；`.lin` 固定 off）
+  --gc=...      选择 GC 策略：mark-sweep（`.linx` 缺省，非移动）/ generational（分代对照，非移动）/ incremental（增量三色标记 + 暂停预算）/ off（关闭回收，对照用；`.lin` 固定 off）
   --gc-stats    运行结束后向 stderr 打印 GC 统计
   --stdio       与编辑器经标准输入输出通信（缺省即 stdio）
   退出码：0 成功；1 有诊断/运行错误；2 用法错误"
@@ -99,7 +99,7 @@ fn cmd_run(args: &[String]) -> ExitCode {
         } else if a == "--gc-stats" {
             gc_stats = true;
         } else if a.starts_with("--") {
-            eprintln!("error: 未知参数 `{a}`\n\n用法: linx run [--gc=mark-sweep|generational|off] [--gc-stats] <文件.lin|.linx>");
+            eprintln!("error: 未知参数 `{a}`\n\n用法: linx run [--gc=mark-sweep|generational|incremental|off] [--gc-stats] <文件.lin|.linx>");
             return ExitCode::from(2);
         } else {
             files.push(a.clone());
@@ -107,7 +107,7 @@ fn cmd_run(args: &[String]) -> ExitCode {
     }
     if files.is_empty() {
         eprintln!(
-            "error: 缺少文件路径\n\n用法: linx run [--gc=mark-sweep|generational|off] [--gc-stats] <文件.lin|.linx>"
+            "error: 缺少文件路径\n\n用法: linx run [--gc=mark-sweep|generational|incremental|off] [--gc-stats] <文件.lin|.linx>"
         );
         return ExitCode::from(2);
     }
@@ -152,7 +152,7 @@ fn cmd_run(args: &[String]) -> ExitCode {
                 if gc_stats {
                     let g = &outcome.gc;
                     eprintln!(
-                        "[gc] policy={} collections={} minor={} major={} promoted={} collected={} live={} bytes={} allocs={}",
+                        "[gc] policy={} collections={} minor={} major={} promoted={} collected={} live={} bytes={} allocs={} slices={} max_pause_us={}",
                         g.policy,
                         g.collections,
                         g.minor_collections,
@@ -161,7 +161,9 @@ fn cmd_run(args: &[String]) -> ExitCode {
                         g.collected,
                         g.live_objects,
                         g.bytes_live,
-                        g.total_allocs
+                        g.total_allocs,
+                        g.gc_slices,
+                        g.max_pause_us
                     );
                 }
             }

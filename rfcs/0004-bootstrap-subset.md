@@ -32,7 +32,7 @@ B 子集随语言演进无限膨胀导致自举延期；同时用同一份清单
 - 解析/类型/借用/解释器：`base` 与 `checked` 基本子集、跨模块签名与跨模块枚举路径
   （`mod::Enum::Variant` 构造与模式）、`Option`/`Result`/`?`、闭包、泛型、`trait`、
   `unsafe` 块、字符串插值/转义与扩展方法、序列方法、`loop`/`while let`。
-- 运行时：独立 `linx-runtime`，缺省非移动 `mark-sweep`、`generational` 分代对照、
+- 运行时：独立 `linx-runtime`，缺省非移动 `mark-sweep`、`generational` 分代对照、`incremental` 增量三色标记（暂停分片 + 写屏障）、
   `--gc=off`；`linx.toml` 可设 `[runtime] gc`，显式 `--gc=` 覆盖。
 - 工具链/后端：`linx check --format=json`、`linx lsp`（stdio JSON-RPC，缓存 + 导出接口指纹红绿失效 + 条目级 + 语句级错误恢复解析 + 无损 CST 红绿增量）、`linx repl`/`debug`（含 TUI）/`dap`、`linx build --emit=c`（标量/字符串/结构体/枚举与 match/`Vec<i64>` 核心方法（含 pop/first/get 返回 Option<i64>）/`Option<i64>`/`[i64; N]` 数组/控制流/函数；Vec<T>/Option<T> 泛型、Result、Map、数组传参、泛型与运行时对接仍待）。
 - 第一次自举编译器试验：`bootstrap/stage0/tiny_compiler.linx` 用 Linxira 实现表达式/赋值/if/while/for/loop/break/continue/return 顶层函数、`struct` 定义/字面量/字段访问与单元 `enum` 编译为 C（已用 gcc 验证生成程序可运行）；仅覆盖子集、未含类型检查与全量 B 子集语法，且不进行编译器自建。

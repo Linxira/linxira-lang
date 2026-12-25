@@ -26,7 +26,7 @@ pub(crate) fn cmd_dap(args: &[String]) -> ExitCode {
         } else if a == "--stdio" {
             // 缺省即 stdio
         } else if a.starts_with("--") {
-            eprintln!("error: 未知参数 `{a}`\n\n用法: linx dap [--gc=mark-sweep|generational|off] [<文件.lin|.linx>]");
+            eprintln!("error: 未知参数 `{a}`\n\n用法: linx dap [--gc=mark-sweep|generational|incremental|off] [<文件.lin|.linx>]");
             return ExitCode::from(2);
         } else if target.is_none() {
             target = Some(a.clone());

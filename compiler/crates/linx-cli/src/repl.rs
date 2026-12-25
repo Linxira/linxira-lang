@@ -34,7 +34,7 @@ pub(crate) fn cmd_repl(args: &[String]) -> ExitCode {
             script = Some(p.clone());
             i += 1;
         } else if a.starts_with("--") {
-            eprintln!("error: 未知参数 `{a}`\n\n用法: linx repl [--gc=mark-sweep|generational|off] [--gc-stats] [--script <file>]");
+            eprintln!("error: 未知参数 `{a}`\n\n用法: linx repl [--gc=mark-sweep|generational|incremental|off] [--gc-stats] [--script <file>]");
             return ExitCode::from(2);
         } else {
             eprintln!("error: 未知参数 `{a}`（REPL 不接受直接执行文件；请用 linx run）");
@@ -116,7 +116,7 @@ pub(crate) fn cmd_repl(args: &[String]) -> ExitCode {
     if gc_stats {
         let g = interp.gc_counters();
         eprintln!(
-            "[gc] policy={} collections={} minor={} major={} promoted={} collected={} live={} bytes={} allocs={}",
+            "[gc] policy={} collections={} minor={} major={} promoted={} collected={} live={} bytes={} allocs={} slices={} max_pause_us={}",
             g.policy,
             g.collections,
             g.minor_collections,
@@ -125,7 +125,9 @@ pub(crate) fn cmd_repl(args: &[String]) -> ExitCode {
             g.collected,
             g.live_objects,
             g.bytes_live,
-            g.total_allocs
+            g.total_allocs,
+            g.gc_slices,
+            g.max_pause_us
         );
     }
     ExitCode::SUCCESS
@@ -236,7 +238,7 @@ fn handle_line(interp: &mut Interp, line: &str, history: &mut Vec<String>) -> bo
             interp.repl_gc();
             let g = interp.gc_counters();
             println!(
-                "[gc] policy={} collections={} minor={} major={} promoted={} collected={} live={} bytes={} allocs={}",
+                "[gc] policy={} collections={} minor={} major={} promoted={} collected={} live={} bytes={} allocs={} slices={} max_pause_us={}",
                 g.policy,
                 g.collections,
                 g.minor_collections,
@@ -245,7 +247,9 @@ fn handle_line(interp: &mut Interp, line: &str, history: &mut Vec<String>) -> bo
                 g.collected,
                 g.live_objects,
                 g.bytes_live,
-                g.total_allocs
+                g.total_allocs,
+                g.gc_slices,
+                g.max_pause_us
             );
             return false;
         }

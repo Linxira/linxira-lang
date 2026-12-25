@@ -1,6 +1,6 @@
 //! 项目配置 `linx.toml` 的最小读取（零第三方依赖）。
 //!
-//! 当前支持 `[runtime] gc = "mark-sweep" | "generational" | "off"`（也接受顶层
+//! 当前支持 `[runtime] gc = "mark-sweep" | "generational" | "incremental" | "off"`（也接受顶层
 //! `gc = ...`）。`linx run` / `linx repl` / `linx debug` 在未显式传 `--gc=` 时使用它；
 //! `.lin` 仍固定无 GC（配置不改变档位语义）。
 

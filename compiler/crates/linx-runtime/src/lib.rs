@@ -15,5 +15,6 @@ pub mod value;
 
 pub use chan::{chan_registry, is_portable, ChanState, SharedChan};
 pub use heap::{
-    CollectKind, CollectStats, GcPolicy, Generational, Heap, MarkSweep, NoGc, Obj, ObjId, Roots,
+    CollectKind, CollectStats, GcPolicy, Generational, Heap, Incremental, MarkSweep, NoGc, Obj,
+    ObjId, Roots,
 };

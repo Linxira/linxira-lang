@@ -13,6 +13,8 @@
 
 
 use crate::env::Env;
+use std::time::{Duration, Instant};
+
 use crate::value::{ClosureObj, Payload, Value};
 
 pub type ObjId = usize;
@@ -76,6 +78,10 @@ pub trait GcPolicy {
     fn due(&self, heap: &Heap) -> bool;
     /// 执行一次回收。
     fn collect(&mut self, heap: &mut Heap, roots: &Roots<'_>) -> CollectStats;
+    /// 暂停时间统计 `(上次暂停 us, 最大暂停 us, 分片数)`；非增量策略恒为 0。
+    fn pause_stats(&self) -> (u64, u64, u64) {
+        (0, 0, 0)
+    }
 }
 
 const MIN_THRESHOLD: usize = 4 * 1024;
@@ -92,6 +98,12 @@ pub struct Heap {
     old: Vec<bool>,
     /// 写屏障记忆集：老对象被可变访问后置位，次回收时据此扫描其年轻引用。
     remembered: Vec<bool>,
+    // ---- 增量三色标记 ----
+    /// 灰色（已发现、待扫描子引用）位；marks 表示黑色（已扫描完成）。
+    gray: Vec<bool>,
+    gray_queue: Vec<ObjId>,
+    incremental_active: bool,
+    sweep_cursor: usize,
     free: Vec<ObjId>,
     pub live: usize,
     pub bytes_live: usize,
@@ -122,6 +134,10 @@ impl Heap {
             marks: Vec::new(),
             old: Vec::new(),
             remembered: Vec::new(),
+            gray: Vec::new(),
+            gray_queue: Vec::new(),
+            incremental_active: false,
+            sweep_cursor: 0,
             free: Vec::new(),
             live: 0,
             bytes_live: 0,
@@ -145,12 +161,14 @@ impl Heap {
             self.marks[id] = false;
             self.old[id] = false;
             self.remembered[id] = false;
+            self.gray[id] = false;
             id
         } else {
             self.slots.push(Some(obj));
             self.marks.push(false);
             self.old.push(false);
             self.remembered.push(false);
+            self.gray.push(false);
             self.slots.len() - 1
         };
         self.live += 1;
@@ -184,6 +202,137 @@ impl Heap {
         if self.remembered.get(id).is_some() && self.old.get(id).copied().unwrap_or(false) {
             self.remembered[id] = true;
         }
+        // 增量三色标记的增量更新写屏障：黑对象被修改时重新置灰，
+        // 保证其新写入的子引用不会被漏标。
+        if self.incremental_active
+            && self.marks.get(id).copied().unwrap_or(false)
+            && self.slots.get(id).map_or(false, |s| s.is_some())
+        {
+            self.marks[id] = false;
+            self.gray[id] = true;
+            self.gray_queue.push(id);
+        }
+    }
+
+    /// 开启一轮增量标记：把根集合置灰，不一次性遍历全堆。
+    pub fn begin_incremental(&mut self, roots: &Roots<'_>) {
+        self.incremental_active = true;
+        self.sweep_cursor = 0;
+        self.gray_queue.clear();
+        self.gray.resize(self.slots.len(), false);
+        for g in &mut self.gray {
+            *g = false;
+        }
+        for m in &mut self.marks {
+            *m = false;
+        }
+        fn shade(v: &Value, heap: &mut Heap) {
+            let mut ids = Vec::new();
+            collect_child_ids(v, &mut ids);
+            for id in ids {
+                heap.shade_gray(id);
+            }
+        }
+        for env in roots.envs {
+            env.for_each_value(&mut |v| shade(v, self));
+        }
+        for v in roots.values {
+            shade(v, self);
+        }
+    }
+
+    fn shade_gray(&mut self, id: ObjId) {
+        if self.slots.get(id).map_or(false, |s| s.is_some())
+            && !self.marks.get(id).copied().unwrap_or(true)
+            && !self.gray.get(id).copied().unwrap_or(true)
+        {
+            self.gray[id] = true;
+            self.gray_queue.push(id);
+        }
+    }
+
+    /// 有界标记步：最多处理 `budget` 个灰对象，且不超过 `deadline` 时间预算。
+    pub fn incremental_mark_step(&mut self, budget: usize, deadline: Duration) -> usize {
+        let start = Instant::now();
+        let mut steps = 0usize;
+        while steps < budget && !self.gray_queue.is_empty() {
+            if start.elapsed() >= deadline {
+                break;
+            }
+            let id = self.gray_queue.pop().unwrap();
+            if self.slots.get(id).map_or(false, |s| s.is_some()) && self.gray[id] {
+                let mut children = Vec::new();
+                if let Some(obj) = self.slots[id].as_ref() {
+                    for_each_child_id(obj, &mut children);
+                }
+                for c in children {
+                    self.shade_gray(c);
+                }
+                self.gray[id] = false;
+                self.marks[id] = true;
+            }
+            steps += 1;
+        }
+        steps
+    }
+
+    /// 有界清扫步：从 `sweep_cursor` 起最多处理 `budget` 个槽位。
+    /// 返回 `(扫描槽位数, 回收对象数)`。
+    pub fn incremental_sweep_step(&mut self, budget: usize, deadline: Duration) -> (usize, usize) {
+        let start = Instant::now();
+        let mut steps = 0usize;
+        let mut collected = 0usize;
+        while steps < budget && self.sweep_cursor < self.slots.len() {
+            if start.elapsed() >= deadline {
+                break;
+            }
+            let i = self.sweep_cursor;
+            self.sweep_cursor += 1;
+            if self.slots[i].is_none() {
+                continue;
+            }
+            if self.marks[i] {
+                self.marks[i] = false;
+                self.old[i] = false;
+                self.remembered[i] = false;
+            } else {
+                if let Some(obj) = self.slots[i].take() {
+                    let size = obj_size(&obj);
+                    self.bytes_live = self.bytes_live.saturating_sub(size);
+                    self.young_live = self.young_live.saturating_sub(1);
+                    self.young_bytes = self.young_bytes.saturating_sub(size);
+                }
+                self.marks[i] = false;
+                self.old[i] = false;
+                self.remembered[i] = false;
+                self.free.push(i);
+                collected += 1;
+            }
+            steps += 1;
+        }
+        (steps, collected)
+    }
+
+    pub fn gray_queue_is_empty(&self) -> bool {
+        self.gray_queue.is_empty()
+    }
+
+    pub fn slots_len(&self) -> usize {
+        self.slots.len()
+    }
+
+    pub fn incremental_finished(&self) -> bool {
+        !self.incremental_active
+    }
+
+    pub fn finish_incremental(&mut self) {
+        self.incremental_active = false;
+        self.gray_queue.clear();
+        self.sweep_cursor = 0;
+        for g in &mut self.gray {
+            *g = false;
+        }
+        self.bytes_since_gc = 0;
     }
 
     pub fn get_mut(&mut self, id: ObjId) -> &mut Obj {
@@ -374,6 +523,88 @@ impl GcPolicy for NoGc {
     }
 }
 
+/// 增量三色标记-清扫：在 safepoint 分片执行，单步暂停受 `step_budget` 与 `max_pause_us` 约束。
+/// 写屏障在黑对象被修改时重新置灰，维持三色不变式；所有对象均为非移动，句柄稳定。
+pub struct Incremental {
+    pub step_budget: usize,
+    pub max_pause_us: u64,
+    marking: bool,
+    pub last_pause_us: u64,
+    pub max_observed_pause_us: u64,
+    pub slices: u64,
+}
+
+impl Incremental {
+    pub fn new(step_budget: usize, max_pause_us: u64) -> Self {
+        Self {
+            step_budget: step_budget.max(1),
+            max_pause_us,
+            marking: false,
+            last_pause_us: 0,
+            max_observed_pause_us: 0,
+            slices: 0,
+        }
+    }
+}
+
+impl Default for Incremental {
+    fn default() -> Self {
+        Self::new(64, 200)
+    }
+}
+
+impl GcPolicy for Incremental {
+    fn name(&self) -> &'static str {
+        "incremental"
+    }
+
+    fn pause_stats(&self) -> (u64, u64, u64) {
+        (self.last_pause_us, self.max_observed_pause_us, self.slices)
+    }
+
+    fn due(&self, heap: &Heap) -> bool {
+        self.marking || heap.bytes_since_gc >= heap.threshold
+    }
+
+    fn collect(&mut self, heap: &mut Heap, roots: &Roots<'_>) -> CollectStats {
+        let start = Instant::now();
+        let deadline = Duration::from_micros(self.max_pause_us);
+        let mut collected = 0usize;
+        if !self.marking {
+            heap.begin_incremental(roots);
+            self.marking = true;
+            heap.bytes_since_gc = 0;
+        }
+        if !heap.gray_queue_is_empty() {
+            heap.incremental_mark_step(self.step_budget, deadline);
+        } else {
+            // 标记完成后进入有界清扫；循环直到本片预算耗尽或清扫结束。
+            while start.elapsed() < deadline {
+                let before = heap.sweep_cursor;
+                let (n, freed) = heap.incremental_sweep_step(self.step_budget, deadline);
+                collected += freed;
+                if n == 0 || heap.sweep_cursor == before || heap.incremental_finished() {
+                    break;
+                }
+            }
+            if heap.sweep_cursor >= heap.slots_len() {
+                heap.finish_incremental();
+                self.marking = false;
+            }
+        }
+        self.last_pause_us = start.elapsed().as_micros() as u64;
+        self.max_observed_pause_us = self.max_observed_pause_us.max(self.last_pause_us);
+        self.slices += 1;
+        CollectStats {
+            collected,
+            live: heap.live,
+            bytes_live: heap.bytes_live,
+            promoted: 0,
+            kind: CollectKind::Major,
+        }
+    }
+}
+
 fn mark_id(id: ObjId, marks: &mut [bool], work: &mut Vec<ObjId>) {
     if let Some(m) = marks.get_mut(id) {
         if !*m {
@@ -552,6 +783,36 @@ fn each_child(obj: &Obj, f: &mut dyn FnMut(&Value)) {
     }
 }
 
+/// 收集单个堆对象直接引用的全部子对象 id。
+fn for_each_child_id(obj: &Obj, out: &mut Vec<ObjId>) {
+    match obj {
+        Obj::Array(items) => {
+            for v in items {
+                collect_child_ids(v, out);
+            }
+        }
+        Obj::Fields(fs) => {
+            for (_, v) in fs {
+                collect_child_ids(v, out);
+            }
+        }
+        Obj::Payload(p) => match p {
+            Payload::Unit => {}
+            Payload::Tuple(items) => {
+                for v in items {
+                    collect_child_ids(v, out);
+                }
+            }
+            Payload::Struct(fs) => {
+                for (_, v) in fs {
+                    collect_child_ids(v, out);
+                }
+            }
+        },
+        Obj::Closure(c) => c.env.for_each_value(&mut |v| collect_child_ids(v, out)),
+    }
+}
+
 /// 收集值直接引用的所有堆对象 id（含老对象；由 `TraceCtx::touch` 再按代过滤）。
 fn collect_child_ids(v: &Value, out: &mut Vec<ObjId>) {
     match v {
@@ -712,6 +973,35 @@ mod tests {
 
     fn array_of(n: usize, fill: i64) -> Obj {
         Obj::Array(vec![Value::Int(fill); n])
+    }
+
+    #[test]
+    fn incremental_write_barrier_regrays_mutated_black_object() {
+        let mut heap = Heap::new();
+        let root = heap.alloc(Obj::Array(vec![Value::Int(1)]));
+        let child = heap.alloc(array_of(4, 7));
+        let fresh = heap.alloc(array_of(4, 9));
+        let roots = Roots {
+            envs: &[],
+            values: &[Value::Array(root)],
+        };
+        heap.begin_incremental(&roots);
+        // 扫描根使其变黑；child/fresh 尚未被引用，保持白色。
+        while !heap.gray_queue_is_empty() {
+            heap.incremental_mark_step(16, Duration::from_millis(10));
+        }
+        assert!(heap.marks[root] && !heap.marks[child]);
+        // 黑对象被修改指向白色对象：写屏障应重新置灰根，避免漏标 child。
+        heap.array_items_mut(root)[0] = Value::Array(child);
+        assert_eq!(heap.gray_queue.len(), 1, "写屏障应重新置灰被修改的黑对象");
+        while !heap.gray_queue_is_empty() {
+            heap.incremental_mark_step(16, Duration::from_millis(10));
+        }
+        assert!(heap.marks[child], "写屏障保护的新引用应被标黑");
+        heap.incremental_sweep_step(64, Duration::from_millis(10));
+        heap.finish_incremental();
+        assert!(heap.is_live(root) && heap.is_live(child), "可达对象必须存活");
+        assert!(!heap.is_live(fresh), "不可达对象应被回收");
     }
 
     #[test]

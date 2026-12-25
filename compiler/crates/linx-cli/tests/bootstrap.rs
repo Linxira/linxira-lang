@@ -237,3 +237,81 @@ fn main() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn stage0_compiles_unit_enums() {
+    let dir = std::env::temp_dir().join(format!("linx_stage0_enum_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let prog = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../bootstrap/stage0/tiny_compiler.linx");
+    let src = dir.join("prog.linx");
+    std::fs::write(
+        &src,
+        r#"enum Color { Red, Green, Blue }
+
+fn code(c: Color) -> i64 {
+    if c == Color::Red {
+        return 1
+    }
+    if c == Color::Green {
+        return 2
+    }
+    return 3
+}
+
+fn main() {
+    let c = Color::Green
+    let n = code(c)
+    print n
+}
+"#,
+    )
+    .unwrap();
+    let c_path = dir.join("prog.c");
+    let out = Command::new(env!("CARGO_BIN_EXE_linx"))
+        .args([
+            "run",
+            prog.to_string_lossy().as_ref(),
+            "--",
+            src.to_string_lossy().as_ref(),
+        ])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    std::fs::write(&c_path, stdout.as_ref()).unwrap();
+    for needle in [
+        "typedef enum Color { Color_Red, Color_Green, Color_Blue } Color;",
+        "static int64_t code(Color c);",
+        "if ((c == Color_Red)) {",
+        "if ((c == Color_Green)) {",
+        "Color c = Color_Green;",
+        "int64_t n = code(c);",
+    ] {
+        assert!(stdout.contains(needle), "缺少 `{needle}`：\n{stdout}");
+    }
+    if let Ok(v) = Command::new("gcc").arg("--version").output() {
+        if v.status.success() {
+            let exe = dir.join(if cfg!(windows) { "prog.exe" } else { "prog" });
+            let cc = Command::new("gcc")
+                .args([
+                    "-std=c11",
+                    "-O0",
+                    c_path.to_string_lossy().as_ref(),
+                    "-o",
+                    exe.to_string_lossy().as_ref(),
+                ])
+                .output()
+                .unwrap();
+            assert!(
+                cc.status.success(),
+                "gcc 编译失败：{}",
+                String::from_utf8_lossy(&cc.stderr)
+            );
+            let run = Command::new(&exe).output().unwrap();
+            assert!(run.status.success());
+            assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "2");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

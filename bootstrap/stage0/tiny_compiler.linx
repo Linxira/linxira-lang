@@ -96,6 +96,62 @@ fn c_type_ident(t: string) -> string {
     return t
 }
 
+// 带 `::` 的路径标识符（如 `Color::Red`）。
+fn parse_path_ident(s: string, pos: i64) -> R {
+    let first = parse_ident(s, pos)
+    var result = first.code
+    var q = first.pos
+    while true {
+        let d = skip_ws(s, q)
+        if ch(s, d) != ":" || ch(s, d + 1) != ":" {
+            break
+        }
+        let next = parse_ident(s, d + 2)
+        if next.code == "" {
+            break
+        }
+        result = result + "::" + next.code
+        q = next.pos
+    }
+    return R { code: result, pos: q }
+}
+
+// `Color::Red` → `Color_Red`（C 枚举常量名）。
+fn enum_const_name(path: string) -> string {
+    var last = 0
+    var i = 0
+    while i + 1 < path.len() {
+        if ch(path, i) == ":" && ch(path, i + 1) == ":" {
+            last = i
+        }
+        i += 1
+    }
+    if last == 0 {
+        return path
+    }
+    return path.slice(0, last) + "_" + path.slice(last + 2, path.len())
+}
+
+// 从 `Color_Red` 形式的常量推断枚举类型名（需源码中存在 `enum Color `）。
+fn enum_type_of(s: string, code: string) -> string {
+    var last = -1
+    var i = 0
+    while i < code.len() {
+        if ch(code, i) == "_" {
+            last = i
+        }
+        i += 1
+    }
+    if last <= 0 {
+        return ""
+    }
+    let name = code.slice(0, last)
+    if s.find("enum " + name + " ").is_some() {
+        return name
+    }
+    return ""
+}
+
 //  postfix：字段访问 `.field`（不消费 `..` 范围运算符）。
 fn parse_postfix(s: string, code: string, pos: i64) -> R {
     var result = code
@@ -144,9 +200,16 @@ fn parse_primary(s: string, pos: i64, allow_struct: bool) -> R {
         return R { code: s.slice(p, q), pos: q }
     }
     if is_alpha(c) {
-        let id = parse_ident(s, p)
+        let id = parse_path_ident(s, p)
         var q = skip_ws(s, id.pos)
         var code = id.code
+        if id.code.contains("::") {
+            if ch(s, q) == "(" {
+                println("// error: stage0 暂不支持带载荷的枚举变体")
+                return R { code: "0", pos: q }
+            }
+            return parse_postfix(s, enum_const_name(id.code), q)
+        }
         if ch(s, q) == "(" {
             var args = ""
             var apos = q + 1
@@ -380,6 +443,45 @@ fn parse_struct_decl(s: string, pos: i64) -> R {
     }
 }
 
+// 顶层 `enum Name { A, B, ... }` → C 枚举（单元变体）。
+fn parse_enum_decl(s: string, pos: i64) -> R {
+    let p = eat_kw(s, pos, "enum")
+    let id = parse_ident(s, p)
+    var q = skip_ws(s, id.pos)
+    if ch(s, q) != "{{" {
+        return R { code: "", pos: q }
+    }
+    q += 1
+    var vars = ""
+    var count = 0
+    while true {
+        q = skip_ws(s, q)
+        if ch(s, q) == "}}" {
+            q += 1
+            break
+        }
+        let v = parse_ident(s, q)
+        if v.code == "" {
+            break
+        }
+        if count > 0 {
+            vars = vars + ", "
+        }
+        vars = vars + id.code + "_" + v.code
+        count += 1
+        let sep = skip_ws(s, v.pos)
+        if ch(s, sep) == "," {
+            q = sep + 1
+        } else {
+            q = sep
+        }
+    }
+    return R {
+        code: "typedef enum " + id.code + " {{ " + vars + " }} " + id.code + ";",
+        pos: q,
+    }
+}
+
 fn parse_block(s: string, pos: i64, indent: i64) -> R {
     let p = skip_ws(s, pos)
     if ch(s, p) != "{{" {
@@ -512,6 +614,10 @@ fn infer_c_type(s: string, init: string) -> string {
     }
     if init.starts_with("\"") {
         return "const char*"
+    }
+    let et = enum_type_of(s, init)
+    if et != "" {
+        return et
     }
     let id = parse_ident(init, 0)
     if id.code != "" && ch(init, id.pos) == "(" {
@@ -753,7 +859,7 @@ fn main() {
     if input.starts_with("let ") || input.starts_with("var ") || input.starts_with("print ")
         || input.starts_with("println(") || input.starts_with("if ") || input.starts_with("while ")
         || input.starts_with("for ") || input.starts_with("loop") || input.starts_with("return")
-        || input.starts_with("fn ") || input.starts_with("struct ") || input.starts_with("break") || input.starts_with("continue")
+        || input.starts_with("fn ") || input.starts_with("struct ") || input.starts_with("enum ") || input.starts_with("break") || input.starts_with("continue")
     {
         program = true
     }
@@ -777,6 +883,16 @@ fn main() {
         if guard > 100000 {
             println("// error: parser guard limit")
             break
+        }
+        if eat_kw(input, q, "enum") >= 0 {
+            let en = parse_enum_decl(input, q)
+            if en.code.len() == 0 {
+                println("error: bad enum definition")
+                return
+            }
+            types = types + en.code + "\n\n"
+            q = en.pos
+            continue
         }
         if eat_kw(input, q, "struct") >= 0 {
             let st = parse_struct_decl(input, q)

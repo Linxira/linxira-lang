@@ -820,3 +820,83 @@ fn main() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn build_gc_mark_sweep_matches_off_semantics() {
+    let dir = std::env::temp_dir().join(format!("linx_build_gc_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("build_gc.linx");
+    std::fs::write(
+        &src,
+        r#"module build_gc
+
+fn main() {
+    var kept: Vec<i64> = Vec::new()
+    var i = 0
+    while i < 2000 {
+        var tmp: Vec<i64> = Vec::new()
+        var j = 0
+        while j < 16 {
+            tmp.push(i * 31 + j)
+            j += 1
+        }
+        if i % 20 == 0 {
+            kept.push(tmp[0] + tmp[15])
+        }
+        i += 1
+    }
+    let n = kept.len()
+    let first = kept[0]
+    let last = kept[n - 1]
+    println("n={n} first={first} last={last}")
+}
+"#,
+    )
+    .unwrap();
+    let gc_c = dir.join("gc.c");
+    let off_c = dir.join("off.c");
+    for (gc, path) in [("mark-sweep", &gc_c), ("off", &off_c)] {
+        let out = Command::new(bin())
+            .args([
+                "build",
+                "--emit=c",
+                &format!("--gc={gc}"),
+                "-o",
+                path.to_string_lossy().as_ref(),
+                src.to_string_lossy().as_ref(),
+            ])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    }
+    let gc_src = std::fs::read_to_string(&gc_c).unwrap();
+    assert!(gc_src.contains("linx_gc_collect"), "{gc_src}");
+    assert!(gc_src.contains("linx_gc_root(&kept)"), "{gc_src}");
+    assert!(gc_src.contains("linx_gc_realloc"), "{gc_src}");
+    let off_src = std::fs::read_to_string(&off_c).unwrap();
+    assert!(!off_src.contains("linx_gc_collect"), "{off_src}");
+
+    if let Ok(v) = Command::new("gcc").arg("--version").output() {
+        if v.status.success() {
+            let mut outputs = Vec::new();
+            for (i, (c, opt)) in [(&gc_c, "-O0"), (&gc_c, "-O2"), (&off_c, "-O0")]
+                .iter()
+                .enumerate()
+            {
+                let exe = dir.join(format!("prog{i}.exe"));
+                let cc = Command::new("gcc")
+                    .args(["-std=c11", opt, c.to_string_lossy().as_ref(), "-o", exe.to_string_lossy().as_ref()])
+                    .output()
+                    .unwrap();
+                assert!(cc.status.success(), "gcc 失败：{}", String::from_utf8_lossy(&cc.stderr));
+                let run = Command::new(&exe).output().unwrap();
+                assert!(run.status.success(), "运行失败：{}", String::from_utf8_lossy(&run.stderr));
+                outputs.push(String::from_utf8_lossy(&run.stdout).replace("\r\n", "\n").trim().to_string());
+            }
+            assert_eq!(outputs[0], "n=100 first=15 last=122775");
+            assert_eq!(outputs[0], outputs[1]);
+            assert_eq!(outputs[0], outputs[2]);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

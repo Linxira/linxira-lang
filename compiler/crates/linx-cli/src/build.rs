@@ -15,6 +15,7 @@ use linx_syntax::parse;
 
 pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
     let mut emit = "c".to_string();
+    let mut gc = "off".to_string();
     let mut out: Option<String> = None;
     let mut files: Vec<String> = Vec::new();
     let mut i = 0;
@@ -22,6 +23,8 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
         let a = &args[i];
         if let Some(v) = a.strip_prefix("--emit=") {
             emit = v.to_string();
+        } else if let Some(v) = a.strip_prefix("--gc=") {
+            gc = v.to_string();
         } else if a == "-o" {
             i += 1;
             match args.get(i) {
@@ -67,7 +70,10 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
         );
         return ExitCode::from(1);
     }
-    match generate_c(&module) {
+    if gc != "mark-sweep" && gc != "off" {
+        return usage(&format!("不支持的 --gc={gc}（C 后端支持 mark-sweep / off）"));
+    }
+    match generate_c(&module, &gc) {
         Ok(c) => {
             if let Some(path) = out {
                 if let Err(e) = fs::write(&path, c) {
@@ -88,7 +94,7 @@ pub(crate) fn cmd_build(args: &[String]) -> ExitCode {
 }
 
 fn usage(msg: &str) -> ExitCode {
-    eprintln!("error: {msg}\n\n用法: linx build [--emit=c] [-o <out.c>] <文件.lin|.linx>");
+    eprintln!("error: {msg}\n\n用法: linx build [--emit=c] [--gc=mark-sweep|off] [-o <out.c>] <文件.lin|.linx>");
     ExitCode::from(2)
 }
 
@@ -406,6 +412,7 @@ fn resolve_variant(g: &Gen, path: &str) -> Option<(String, usize, String, Varian
 type FnRet = Option<CType>;
 
 struct Gen {
+    gc_enabled: bool,
     /// 当前表达式上下文的期望类型（用于 Some/None/Ok/Err/Vec::new 的泛型实例化）。
     expected: Option<CType>,
     /// 当前函数返回类型（供 return 与 `?` 传播使用）。
@@ -451,7 +458,94 @@ fn render_params(params: &[(String, CType)]) -> String {
     }
 }
 
-pub(crate) fn generate_c(module: &Module) -> Result<String, String> {
+/// 生成 C 后端可选嵌入的保守式 mark-sweep GC（供 `LinxVec` 数据缓冲使用）。
+fn gc_runtime(gc: &str) -> &'static str {
+    if gc != "mark-sweep" {
+        return "";
+    }
+    r#"
+/* ---- Linxira 精确根表 GC 运行时（--gc=mark-sweep） ---- */
+#include <stdlib.h>
+#include <stdint.h>
+#include <string.h>
+typedef struct LinxGcBlock {
+    struct LinxGcBlock* next;
+    size_t size;
+    int mark;
+} LinxGcBlock;
+static LinxGcBlock* linx_gc_blocks = NULL;
+static size_t linx_gc_bytes = 0;
+static void** linx_gc_roots = NULL;
+static size_t linx_gc_root_count = 0;
+static size_t linx_gc_root_cap = 0;
+static void linx_gc_collect(void);
+/* 登记局部 Vec 变量的地址；两类 Vec 的首字段均为 data 指针。 */
+static void linx_gc_root(void* p) {
+    size_t i;
+    for (i = 0; i < linx_gc_root_count; i++) {
+        if (linx_gc_roots[i] == p) return;
+    }
+    if (linx_gc_root_count == linx_gc_root_cap) {
+        size_t cap = linx_gc_root_cap ? linx_gc_root_cap * 2 : 32;
+        linx_gc_roots = (void**)realloc(linx_gc_roots, cap * sizeof(void*));
+        linx_gc_root_cap = cap;
+    }
+    linx_gc_roots[linx_gc_root_count++] = p;
+}
+static void* linx_gc_alloc(size_t n) {
+    if (linx_gc_bytes > 64 * 1024) linx_gc_collect();
+    LinxGcBlock* b = (LinxGcBlock*)malloc(sizeof(LinxGcBlock) + (n ? n : 1));
+    if (!b) return NULL;
+    b->next = linx_gc_blocks;
+    b->size = n;
+    b->mark = 0;
+    linx_gc_blocks = b;
+    linx_gc_bytes += n;
+    return (void*)(b + 1);
+}
+static void* linx_gc_realloc(void* p, size_t n) {
+    if (!p) return linx_gc_alloc(n);
+    LinxGcBlock* b = ((LinxGcBlock*)p) - 1;
+    /* 先摘除旧块再分配，避免 linx_gc_alloc 触发的回收提前释放正在拷贝的旧块。 */
+    LinxGcBlock** link = &linx_gc_blocks;
+    while (*link && *link != b) link = &(*link)->next;
+    if (*link == b) {
+        *link = b->next;
+        linx_gc_bytes -= b->size;
+    }
+    void* q = linx_gc_alloc(n);
+    size_t old = b->size < n ? b->size : n;
+    if (q && old) memcpy(q, p, old);
+    free(b);
+    return q;
+}
+static void linx_gc_collect(void) {
+    size_t i;
+    LinxGcBlock **link, *b;
+    for (b = linx_gc_blocks; b; b = b->next) b->mark = 0;
+    for (i = 0; i < linx_gc_root_count; i++) {
+        void* data = *(void**)linx_gc_roots[i];
+        if (!data) continue;
+        for (b = linx_gc_blocks; b; b = b->next) {
+            if ((void*)(b + 1) == data) { b->mark = 1; break; }
+        }
+    }
+    link = &linx_gc_blocks;
+    while (*link) {
+        b = *link;
+        if (!b->mark) {
+            *link = b->next;
+            linx_gc_bytes -= b->size;
+            free(b);
+        } else {
+            link = &b->next;
+        }
+    }
+}
+"#
+}
+
+pub(crate) fn generate_c(module: &Module, gc: &str) -> Result<String, String> {
     let structs = collect_structs(module)?;
     let enums = collect_enums(module, &structs)?;
     let mut fns: Vec<&FnItem> = Vec::new();
@@ -469,6 +563,7 @@ pub(crate) fn generate_c(module: &Module) -> Result<String, String> {
     }
     let mut main_fn: Option<&FnItem> = None;
     let mut proto = String::new();
+    proto.push_str(gc_runtime(gc));
     proto.push_str("#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n\n");
     proto.push_str("static char* linx_concat(const char* a, const char* b) {\n");
     proto.push_str("    size_t la = strlen(a), lb = strlen(b);\n");
@@ -477,13 +572,18 @@ pub(crate) fn generate_c(module: &Module) -> Result<String, String> {
     proto.push_str("    memcpy(out + la, b, lb + 1);\n");
     proto.push_str("    return out;\n");
     proto.push_str("}\n\n");
+    proto.push_str(if gc == "mark-sweep" {
+        "#define GC_REALLOC(p, n) linx_gc_realloc((p), (n))\n"
+    } else {
+        "#define GC_REALLOC(p, n) realloc((p), (n))\n"
+    });
     proto.push_str("typedef struct LinxVec { int64_t* data; size_t len; size_t cap; } LinxVec;\n");
     proto.push_str("static LinxVec linx_vec_new(void) {\n    LinxVec v; v.data = NULL; v.len = 0; v.cap = 0; return v;\n}\n");
     proto.push_str("static void linx_vec_reserve(LinxVec* v, size_t need) {\n");
     proto.push_str("    if (need <= v->cap) return;\n");
     proto.push_str("    size_t cap = v->cap ? v->cap * 2 : 4;\n");
     proto.push_str("    while (cap < need) cap *= 2;\n");
-    proto.push_str("    v->data = (int64_t*)realloc(v->data, cap * sizeof(int64_t));\n");
+    proto.push_str("    v->data = (int64_t*)GC_REALLOC(v->data, cap * sizeof(int64_t));\n");
     proto.push_str("    v->cap = cap;\n}\n");
     proto.push_str("static void linx_vec_push(LinxVec* v, int64_t x) { linx_vec_reserve(v, v->len + 1); v->data[v->len++] = x; }\n");
     proto.push_str("static int64_t linx_vec_len(const LinxVec* v) { return (int64_t)v->len; }\n");
@@ -627,7 +727,7 @@ pub(crate) fn generate_c(module: &Module) -> Result<String, String> {
         if f.name == "main" {
             continue;
         }
-        body.push_str(&gen_fn(f, &sigs, &structs, &enums, &fn_params)?);
+        body.push_str(&gen_fn(f, &sigs, &structs, &enums, &fn_params, gc == "mark-sweep")?);
         body.push('\n');
     }
     let Some(main) = main_fn else {
@@ -638,6 +738,7 @@ pub(crate) fn generate_c(module: &Module) -> Result<String, String> {
     }
     body.push_str("int main(void) {\n");
     let mut g = Gen {
+        gc_enabled: gc == "mark-sweep",
         expected: None,
         ret: None,
         fn_params,
@@ -671,6 +772,7 @@ fn gen_fn(
     structs: &HashMap<String, StructInfo>,
     enums: &HashMap<String, EnumInfo>,
     fn_params: &HashMap<String, Vec<CType>>,
+    gc_enabled: bool,
 ) -> Result<String, String> {
     let ret = sigs.get(&f.name).cloned().unwrap_or(None);
     let params = param_list(f, structs, enums)?;
@@ -681,6 +783,7 @@ fn gen_fn(
         render_params(&params)
     );
     let mut g = Gen {
+        gc_enabled,
         expected: None,
         ret: ret.clone(),
         fn_params: fn_params.clone(),
@@ -692,6 +795,9 @@ fn gen_fn(
     };
     for (name, ty) in &params {
         g.locals.insert(name.clone(), ty.clone());
+        if g.gc_enabled && matches!(ty, CType::VecI64 | CType::VecStr) {
+            out.push_str(&format!("    linx_gc_root(&{name});\n"));
+        }
     }
     g.fn_params.insert(f.name.clone(), params.iter().map(|(_, t)| t.clone()).collect());
     gen_block(&mut g, &f.body, 1, &mut out, &ret)?;
@@ -911,8 +1017,11 @@ fn emit_binding(
                     ));
                 }
             }
-            g.locals.insert(name.to_string(), kind);
+            g.locals.insert(name.to_string(), kind.clone());
             out.push_str(&format!("{pad}{decl} {name} = {expr};\n"));
+            if g.gc_enabled && matches!(kind, CType::VecI64 | CType::VecStr) {
+                out.push_str(&format!("{pad}linx_gc_root(&{name});\n"));
+            }
         }
         None => {
             g.locals.insert(name.to_string(), kind.clone());
@@ -923,7 +1032,10 @@ fn emit_binding(
                     out.push_str(&format!("{pad}{decl} {name} = {{0}};\n"))
                 }
                 CType::VecI64 => {
-                    out.push_str(&format!("{pad}LinxVec {name} = linx_vec_new();\n"))
+                    out.push_str(&format!("{pad}LinxVec {name} = linx_vec_new();\n"));
+                    if g.gc_enabled {
+                        out.push_str(&format!("{pad}linx_gc_root(&{name});\n"));
+                    }
                 }
                 CType::ArrayI64(n) => {
                     out.push_str(&format!("{pad}int64_t {name}[{n}] = {{0}};\n"))
@@ -935,7 +1047,10 @@ fn emit_binding(
                     out.push_str(&format!("{pad}LinxOptionStr {name} = linx_none_str();\n"))
                 }
                 CType::VecStr => {
-                    out.push_str(&format!("{pad}LinxVecStr {name} = linx_vec_new_str();\n"))
+                    out.push_str(&format!("{pad}LinxVecStr {name} = linx_vec_new_str();\n"));
+                    if g.gc_enabled {
+                        out.push_str(&format!("{pad}linx_gc_root(&{name});\n"));
+                    }
                 }
                 CType::ResultI64Str => {
                     out.push_str(&format!("{pad}LinxResultI64Str {name} = linx_err_i64_str(\"\");\n"))
@@ -1215,6 +1330,9 @@ fn bind_pat(
                 "{pad}{} {name} = {value_expr};",
                 c_type(ty)
             ));
+            if g.gc_enabled && matches!(ty, CType::VecI64 | CType::VecStr) {
+                bindings.push(format!("{pad}linx_gc_root(&{name});"));
+            }
             Ok(())
         }
         Pattern::Lit(e) => {
@@ -2244,6 +2362,7 @@ fn gen_expr(g: &mut Gen, e: &Expr) -> Result<String, String> {
         Expr::Block(b) => {
             let mut tmp = String::new();
             let mut local_g = Gen {
+                gc_enabled: g.gc_enabled,
                 expected: g.expected.clone(),
                 ret: g.ret.clone(),
                 fn_params: g.fn_params.clone(),

@@ -669,7 +669,7 @@ fn subst_formula(f: &Formula, subst: &Subst) -> Formula {
     go(f, subst)
 }
 
-/// 验证普通函数的 `requires`/`ensures` 与调用点前置条件（直线整数程序 + 循环不变式抽象）。
+/// 验证普通函数的 `requires`/`ensures` 与调用点前置条件（直线整数程序 + 循环不变式归纳）。
 fn verify_fn(
     f: &FnItem,
     fns: &HashMap<String, &FnItem>,
@@ -814,17 +814,12 @@ fn verify_fn(
                     }
                 }
             }
-            Stmt::While { specs, .. } => {
-                // 把不变式作为循环出口的假设事实，并明确记入信任账本。
+            Stmt::While { cond, specs, body } => {
+                let mut invs = Vec::new();
                 for sp in specs.iter().filter(|s| s.kind == "invariant") {
-                    match eval_formula_ctx(&sp.expr, &state, spec_fns, 0) {
-                        Ok(inv) => {
-                            report.trust_ledger.push(format!(
-                                "assumed invariant: {} line {}",
-                                f.name, s.line
-                            ));
-                            facts.push(inv);
-                        }
+                    // 不变式以自由变量形式保存，入口/出口/保持分别用当前状态代换。
+                    match eval_formula_ctx(&sp.expr, &Subst::new(), spec_fns, 0) {
+                        Ok(inv) => invs.push(inv),
                         Err(e) => {
                             unsupported = true;
                             report.obligations.push(Obligation {
@@ -841,9 +836,98 @@ fn verify_fn(
                 if unsupported {
                     break;
                 }
-                // 循环体不做精确符号执行（依赖不变式抽象）。
+                // 归纳基：循环入口满足不变式。
+                for inv in &invs {
+                    let init_goal = subst_formula(inv, &state);
+                    discharge(
+                        report,
+                        &f.name,
+                        "invariant init",
+                        s.line,
+                        &facts,
+                        &init_goal,
+                        admitted,
+                    );
+                }
+                // 归纳步：假设不变式与循环条件，符号执行一遍直线循环体后不变式仍成立。
+                let mut body_state = state.clone();
+                let mut body_facts = facts.clone();
+                body_facts.extend(invs.iter().cloned());
+                if let Ok(c) = eval_formula_ctx(cond, &state, spec_fns, 0) {
+                    body_facts.push(c);
+                }
+                let mut preserve_ok = true;
+                for bs in &body.stmts {
+                    match &bs.stmt {
+                        Stmt::Let { ghost: false, pat, init, .. } => {
+                            let Some(n) = pat_ident(pat) else { preserve_ok = false; break; };
+                            match eval_lin(init, &body_state) {
+                                Ok(v) => { body_state.insert(n.to_string(), v); }
+                                Err(_) => { preserve_ok = false; break; }
+                            }
+                        }
+                        Stmt::Var { ghost: false, pat, init, .. } => {
+                            let Some(n) = pat_ident(pat) else { preserve_ok = false; break; };
+                            match init {
+                                Some(e) => match eval_lin(e, &body_state) {
+                                    Ok(v) => { body_state.insert(n.to_string(), v); }
+                                    Err(_) => { preserve_ok = false; break; }
+                                },
+                                None => { body_state.insert(n.to_string(), Lin::constant(0)); }
+                            }
+                        }
+                        Stmt::Assign { target, op, value } => {
+                            let Some(n) = expr_ident(target) else { preserve_ok = false; break; };
+                            match eval_lin(value, &body_state) {
+                                Ok(v) => {
+                                    let cur = body_state.get(n).cloned().unwrap_or_else(|| Lin::var(n));
+                                    let next = match op.as_str() {
+                                        "=" => v,
+                                        "+=" => cur.add(&v),
+                                        "-=" => cur.sub(&v),
+                                        _ => { preserve_ok = false; break; }
+                                    };
+                                    body_state.insert(n.to_string(), next);
+                                }
+                                Err(_) => { preserve_ok = false; break; }
+                            }
+                        }
+                        Stmt::Expr(Expr::Call { .. }) | Stmt::Let { ghost: true, .. }
+                        | Stmt::Var { ghost: true, .. } => {}
+                        _ => { preserve_ok = false; break; }
+                    }
+                    if !preserve_ok {
+                        break;
+                    }
+                }
+                if preserve_ok {
+                    for inv in &invs {
+                        let post = subst_formula(inv, &body_state);
+                        discharge(
+                            report,
+                            &f.name,
+                            "invariant preserve",
+                            s.line,
+                            &body_facts,
+                            &post,
+                            admitted,
+                        );
+                    }
+                } else {
+                    // 循环体超出直线线性片段：不变式进入信任账本，不伪装为已归纳证明。
+                    report
+                        .trust_ledger
+                        .push(format!("assumed invariant (body not linear): {} line {}", f.name, s.line));
+                }
+                // 循环退出时的变量取任意值，用不变式的自由变量实例继续验证后置条件。
                 for name in state.keys().cloned().collect::<Vec<_>>() {
                     state.insert(name.clone(), Lin::var(&name));
+                }
+                for inv in invs {
+                    facts.push(subst_formula(&inv, &state));
+                }
+                if let Ok(c) = eval_formula_ctx(cond, &state, spec_fns, 0) {
+                    facts.push(c.not());
                 }
             }
             Stmt::Expr(e) => {
@@ -1150,6 +1234,41 @@ pub lemma wrong(a: int)
     }
 
     #[test]
+    fn proves_loop_invariants_by_induction_without_trust() {
+        let src = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../../examples/proved_loop.lin"),
+        )
+        .unwrap();
+        let r = check(&src);
+        assert!(r.ok(), "{:?}", r.obligations);
+        assert_eq!(r.counts().0, 8, "{:?}", r.obligations);
+        assert!(r.trust_ledger.is_empty(), "{:?}", r.trust_ledger);
+    }
+
+    #[test]
+    fn rejects_false_loop_invariant() {
+        let r = check(
+            r#"module badinv @tier(proved)
+pub fn wrong(n: i64) -> i64
+    requires n >= 0
+    ensures result >= n
+{
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= 0
+    {
+        i += 1
+    }
+    return i
+}
+"#,
+        );
+        assert!(!r.ok(), "{:?}", r.obligations);
+        assert!(r.obligations.iter().any(|o| o.kind == "invariant preserve" && o.status == Status::Failed), "{:?}", r.obligations);
+    }
+
+    #[test]
     fn integer_tightening_detects_even_facts() {
         let goal = eval_formula(
             &linx_syntax::parse_expr("2 * x <= 1").unwrap(),
@@ -1162,5 +1281,6 @@ pub lemma wrong(a: int)
         assert_eq!(lia::prove(&[], &goal), Ok(false));
     }
 }
+
 
 

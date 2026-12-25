@@ -1,0 +1,32 @@
+// .lin（无 GC）+ @tier(proved)：循环不变式归纳证明（无需 admit / 假设账本）
+module proved_loop @tier(proved)
+
+pub fn inc_to(n: i64) -> i64
+    requires n >= 0
+    ensures result >= n
+{
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n
+        decreases n - i
+    {
+        i += 1
+    }
+    return i
+}
+
+pub fn sum_lower(n: i64) -> i64
+    requires n >= 0
+    ensures result >= n
+{
+    var i = 0
+    var acc = 0
+    while i < n
+        invariant 0 <= i && i <= n
+        invariant acc >= i
+    {
+        acc += 1
+        i += 1
+    }
+    return acc
+}

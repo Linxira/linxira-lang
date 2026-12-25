@@ -126,3 +126,17 @@ fn verify_proves_quantifiers_spec_fns_and_sequence_congruence() {
     assert!(stdout.contains("proved=5 admitted=0 failed=0 unsupported=0"), "{stdout}");
     assert!(!stdout.contains("trust:"), "{stdout}");
 }
+
+#[test]
+fn verify_proves_loop_induction_without_trust_ledger() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../examples/proved_loop.lin");
+    let out = Command::new(bin())
+        .args(["verify", src.to_string_lossy().as_ref()])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("proved=8 admitted=0 failed=0 unsupported=0"), "{stdout}");
+    assert!(!stdout.contains("trust:"), "{stdout}");
+}

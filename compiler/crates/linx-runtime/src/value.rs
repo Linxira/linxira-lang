@@ -4,8 +4,6 @@
 //! [`crate::heap::Heap`] 中，由 `ObjId` 引用；GC 为可插拔策略（缺省非移动 mark-sweep）。
 //! 标量（整数/浮点/布尔/字符/字符串/元组/范围）为内联值，不占堆。
 
-use std::collections::VecDeque;
-
 use linx_syntax::ast::{Expr, Type};
 
 use crate::env::Env;
@@ -37,7 +35,8 @@ pub enum Value {
         variant: String,
         payload: ObjId,
     },
-    Chan(ObjId),
+    /// 全局共享通道句柄（`chan_registry` 中的 id）。
+    Chan(u64),
     Closure(ObjId),
 }
 
@@ -46,13 +45,6 @@ pub enum Payload {
     Unit,
     Tuple(Vec<Value>),
     Struct(Vec<(String, Value)>),
-}
-
-/// `Chan` 的运行时状态（存放在堆上，由 `Value::Chan(ObjId)` 共享引用）。
-pub struct ChanState {
-    pub cap: usize,
-    pub queue: VecDeque<Value>,
-    pub closed: bool,
 }
 
 #[derive(Clone)]

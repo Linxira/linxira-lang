@@ -8,10 +8,12 @@
 //!   - `generational`（非移动分代 mark-sweep：新生代晋升 + 次/主回收）
 //!   - `off`（关闭回收，对照用）
 
+pub mod chan;
 pub mod env;
 pub mod heap;
 pub mod value;
 
+pub use chan::{chan_registry, is_portable, ChanState, SharedChan};
 pub use heap::{
     CollectKind, CollectStats, GcPolicy, Generational, Heap, MarkSweep, NoGc, Obj, ObjId, Roots,
 };

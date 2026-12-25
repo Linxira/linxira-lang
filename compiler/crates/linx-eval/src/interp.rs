@@ -12,20 +12,26 @@
 //!   回收阈值（stop-the-world）；暂停时间约束、并发标记与真调度器尚未实现。
 //!
 //! 原型边界：
-//! - `spawn` 同步执行，`Chan` 为有界队列（`Chan::new(cap)`；单线程原型满时 send 报错而非挂起）；
+//! - `spawn` 在独立任务线程执行，`scope` 退出前汇合所有子任务（结构化并发）；
+//!   `Chan` 为线程安全共享队列（`Chan::new(cap)`；有并发任务时满 send / 空 recv 挂起并唤醒）；
 //! - `unsafe` 契约、规格子句、`proved` 层在运行时忽略。
 
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
 
 use linx_syntax::ast::*;
 use linx_syntax::{parse, parse_expr};
 
 use crate::debug::*;
 use crate::env::Env;
+use linx_runtime::chan::chan_registry;
+use linx_runtime::SharedChan;
 use crate::heap::{
-    empty_chan, CollectKind, GcPolicy, Generational, Heap, MarkSweep, NoGc, Obj, ObjId, Roots,
+    CollectKind, GcPolicy, Generational, Heap, MarkSweep, NoGc, Obj, ObjId, Roots,
 };
 use crate::value::*;
 
@@ -36,6 +42,12 @@ pub enum Signal {
     Continue,
     /// 调试会话中用户执行 `quit`：中止目标程序（不算错误）。
     DebugQuit,
+}
+
+impl From<String> for Signal {
+    fn from(s: String) -> Self {
+        Signal::Error(s)
+    }
 }
 
 type EvalResult<T> = Result<T, Signal>;
@@ -131,6 +143,58 @@ pub struct Interp {
     repl_env: Option<Env>,
     /// 传给脚本的额外命令行参数（`linx run file -- args...`），供 `args()` 内建读取。
     script_args: Vec<String>,
+    // ---- 结构化并发调度 ----
+    /// GC 策略名（供 spawn 的子任务构造同策略解释器）。
+    gc_kind: String,
+    /// 当前活跃任务数（含主任务之外的 spawn 任务）；决定 send/recv 是否可挂起。
+    active_tasks: Arc<AtomicUsize>,
+    /// 结构化并发作用域栈：每层 scope 收集本层 spawn 的任务句柄，退出时 join。
+    task_handles: Vec<Vec<JoinHandle<Result<String, String>>>>,
+    /// 嵌套任务深度（防止无限递归 spawn）。
+    spawn_depth: usize,
+}
+
+/// spawn 子任务所需的只读快照（仅含 Send 字段，在子线程内恢复为 Interp）。
+struct ChildSpec {
+    fns: HashMap<(String, String), FnItem>,
+    methods: HashMap<(String, String), MethodEntry>,
+    consts: HashMap<(String, String), ConstItem>,
+    structs: HashMap<String, Vec<String>>,
+    enums: HashMap<String, HashMap<String, VariantFields>>,
+    module_paths: HashMap<PathBuf, String>,
+    module_files: HashMap<String, String>,
+    sources: HashMap<String, Vec<String>>,
+    script_args: Vec<String>,
+    gc_kind: String,
+    active_tasks: Arc<AtomicUsize>,
+}
+
+impl ChildSpec {
+    fn into_interp(self) -> Result<Interp, String> {
+        let mut child = Interp::with_gc(&self.gc_kind)?;
+        child.fns = self.fns;
+        child.methods = self.methods;
+        child.consts = self.consts;
+        child.structs = self.structs;
+        child.enums = self.enums;
+        child.module_paths = self.module_paths;
+        child.module_files = self.module_files;
+        child.sources = self.sources;
+        child.script_args = self.script_args;
+        child.active_tasks = self.active_tasks;
+        child.spawn_depth = 1;
+        child.task_handles = vec![Vec::new()];
+        Ok(child)
+    }
+}
+
+/// 任务退出时递减活跃任务计数。
+struct ActiveTaskGuard(Arc<AtomicUsize>);
+
+impl Drop for ActiveTaskGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl Default for Interp {
@@ -187,6 +251,10 @@ impl Interp {
             debug_quit: false,
             repl_env: None,
             script_args: Vec::new(),
+            gc_kind: gc.to_string(),
+            active_tasks: Arc::new(AtomicUsize::new(0)),
+            task_handles: vec![Vec::new()],
+            spawn_depth: 0,
         })
     }
 
@@ -335,8 +403,71 @@ impl Interp {
     }
 
     fn mk_chan(&mut self, cap: usize) -> Value {
-        let id = self.alloc_obj(Obj::Chan(empty_chan(cap)), &[]);
-        Value::Chan(id)
+        Value::Chan(chan_registry().create(cap))
+    }
+
+    fn lookup_chan(id: u64) -> Result<Arc<SharedChan>, String> {
+        chan_registry()
+            .get(id)
+            .ok_or_else(|| format!("无效的 chan 句柄 {id}"))
+    }
+
+    /// 有并发任务时 send/recv 挂起等待；纯同步程序保持即时报错/返回 None。
+    fn chan_may_block(&self) -> bool {
+        self.active_tasks.load(Ordering::SeqCst) > 0
+    }
+
+    /// 把捕获环境中所有 `Chan` 标记为跨任务共享（限制只传递可移植值）。
+    fn mark_shared_chans(&self, env: &Env) {
+        env.for_each_value(&mut |v| {
+            if let Value::Chan(id) = v {
+                if let Some(ch) = chan_registry().get(*id) {
+                    ch.mark_shared();
+                }
+            }
+        });
+    }
+
+    /// 构造子任务所需的只读代码表快照（堆/GC 与调试器状态不跨线程共享）。
+    fn child_spec(&self) -> ChildSpec {
+        ChildSpec {
+            fns: self.fns.clone(),
+            methods: self.methods.clone(),
+            consts: self.consts.clone(),
+            structs: self.structs.clone(),
+            enums: self.enums.clone(),
+            module_paths: self.module_paths.clone(),
+            module_files: self.module_files.clone(),
+            sources: self.sources.clone(),
+            script_args: self.script_args.clone(),
+            gc_kind: self.gc_kind.clone(),
+            active_tasks: Arc::clone(&self.active_tasks),
+        }
+    }
+
+    /// 汇合并清理最内层 `scope` 的任务，收集子任务输出与首个错误。
+    fn join_scope_tasks(&mut self) -> Option<String> {
+        let handles = self
+            .task_handles
+            .pop()
+            .unwrap_or_default();
+        let mut first_err: Option<String> = None;
+        for h in handles {
+            match h.join() {
+                Ok(Ok(out)) => self.stdout.push_str(&out),
+                Ok(Err(e)) => {
+                    if first_err.is_none() {
+                        first_err = Some(e);
+                    }
+                }
+                Err(_) => {
+                    if first_err.is_none() {
+                        first_err = Some("spawn 任务线程异常终止".to_string());
+                    }
+                }
+            }
+        }
+        first_err
     }
 
     fn mk_closure(&mut self, params: Vec<(String, Option<Type>)>, body: Expr, env: Env) -> Value {
@@ -456,8 +587,13 @@ impl Interp {
             .get(&(module.to_string(), "main".to_string()))
             .cloned()
             .ok_or_else(|| format!("模块 `{module}` 中没有 `fn main()`"))?;
-        match self.call_function(module, &f, &[]) {
-            Ok(_) => Ok(()),
+        let res = self.call_function(module, &f, &[]);
+        let join_err = self.join_scope_tasks();
+        match res {
+            Ok(_) => match join_err {
+                Some(e) => Err(e),
+                None => Ok(()),
+            },
             Err(Signal::Error(e)) => Err(e),
             Err(Signal::Return(_)) => Ok(()),
             Err(Signal::DebugQuit) => Ok(()),
@@ -762,6 +898,33 @@ impl Interp {
             Stmt::ForIn { pat, iter, body } => {
                 let base = self.temps.len();
                 let iterable = self.eval_expr(iter, env)?;
+                if let Value::Chan(cid) = iterable {
+                    let ch = Self::lookup_chan(cid)?;
+                    let may_block = self.chan_may_block();
+                    let mut result: EvalResult<()> = Ok(());
+                    loop {
+                        self.safepoint();
+                        let Some(item) = ch.recv(may_block) else {
+                            break;
+                        };
+                        let loop_env = env.child();
+                        if let Err(e) = self.bind_pattern_into(&loop_env, pat, item, true) {
+                            result = Err(e);
+                            break;
+                        }
+                        match self.eval_block(body, &loop_env) {
+                            Ok(_) => {}
+                            Err(Signal::Break) => break,
+                            Err(Signal::Continue) => continue,
+                            Err(other) => {
+                                result = Err(other);
+                                break;
+                            }
+                        }
+                    }
+                    self.temps.truncate(base);
+                    return result;
+                }
                 let items = self.iter_values(iterable)?;
                 // 整个迭代序列在循环期间都必须保活（循环体可能触发 GC）。
                 self.temps.extend(items.iter().cloned());
@@ -869,9 +1032,9 @@ impl Interp {
                 Ok(out)
             }
             Value::Chan(id) => {
-                let st = self.heap.chan_mut(id);
+                let ch = Self::lookup_chan(id)?;
                 let mut out = Vec::new();
-                while let Some(item) = st.queue.pop_front() {
+                while let Some(item) = ch.recv(false) {
                     out.push(item);
                 }
                 Ok(out)
@@ -1135,10 +1298,43 @@ impl Interp {
             }
             Expr::StructLit { path, fields } => self.eval_struct_lit(path, fields, env),
             Expr::Unsafe { body, .. } => self.eval_block(body, env),
-            Expr::Scope(block) => self.eval_block(block, env),
+            Expr::Scope(block) => {
+                self.task_handles.push(Vec::new());
+                let result = self.eval_block(block, env);
+                let join_err = self.join_scope_tasks();
+                match result {
+                    Ok(v) => match join_err {
+                        Some(e) => err(e),
+                        None => Ok(v),
+                    },
+                    Err(e) => Err(e),
+                }
+            }
             Expr::Spawn(inner) => {
-                // 原型：同步执行被 spawn 的表达式（尚未实现调度器）。
-                self.eval_expr(inner, env)?;
+                if self.spawn_depth >= 8 {
+                    return err("spawn 嵌套深度超过上限 8".to_string());
+                }
+                let captured = env.clone();
+                self.mark_shared_chans(&captured);
+                let spec = self.child_spec();
+                let inner = (**inner).clone();
+                self.active_tasks.fetch_add(1, Ordering::SeqCst);
+                let active = Arc::clone(&self.active_tasks);
+                let handle = thread::spawn(move || {
+                    let _guard = ActiveTaskGuard(active);
+                    let mut child = spec.into_interp()?;
+                    match child.eval_expr(&inner, &captured) {
+                        Ok(_) => Ok(child.stdout),
+                        Err(Signal::Error(e)) => Err(e),
+                        // 控制流信号不跨任务传播。
+                        Err(_) => Ok(child.stdout),
+                    }
+                });
+                if let Some(frame) = self.task_handles.last_mut() {
+                    frame.push(handle);
+                } else {
+                    let _ = handle.join();
+                }
                 Ok(Value::Unit)
             }
             Expr::Quant { kind, .. } => err(format!("`{kind}` 是规格表达式，不能直接求值")),
@@ -1966,50 +2162,30 @@ impl Interp {
             }
             Value::Chan(cid) => {
                 let cid = *cid;
+                let ch = Self::lookup_chan(cid)?;
+                let may_block = self.chan_may_block();
                 match name {
                     "send" => {
                         let v = args
                             .first()
                             .cloned()
                             .ok_or_else(|| Signal::Error("send 缺少参数".to_string()))?;
-                        let st = self.heap.chan_mut(cid);
-                        if st.closed {
-                            return err("向已关闭的 chan 发送");
-                        }
-                        // 有界缓冲：容量 0 视为无界（与旧原型兼容）；满时同步单线程原型报错，
-                        // 正式调度器应挂起发送方直到有接收腾出空间（GC safepoint）。
-                        if st.cap > 0 && st.queue.len() >= st.cap {
-                            let cap = st.cap;
-                            return err(format!(
-                                "向已满的 chan 发送（容量 {cap}；同步单线程原型不挂起，请先 recv 或增大容量）"
-                            ));
-                        }
-                        st.queue.push_back(v);
+                        ch.send(v, may_block).map_err(Signal::Error)?;
                         return Ok(Value::Unit);
                     }
                     "close" => {
-                        self.heap.chan_mut(cid).closed = true;
+                        ch.close();
                         return Ok(Value::Unit);
                     }
                     "recv" => {
-                        let popped = self.heap.chan_mut(cid).queue.pop_front();
-                        return Ok(match popped {
+                        return Ok(match ch.recv(may_block) {
                             Some(v) => self.mk_some(v),
                             None => self.mk_none(),
                         });
                     }
-                    "len" => {
-                        let n = self.heap.chan_mut(cid).queue.len();
-                        return Ok(Value::Int(n as i64));
-                    }
-                    "capacity" => {
-                        let n = self.heap.chan_mut(cid).cap;
-                        return Ok(Value::Int(n as i64));
-                    }
-                    "is_empty" => {
-                        let b = self.heap.chan_mut(cid).queue.is_empty();
-                        return Ok(Value::Bool(b));
-                    }
+                    "len" => return Ok(Value::Int(ch.len() as i64)),
+                    "capacity" => return Ok(Value::Int(ch.capacity() as i64)),
+                    "is_empty" => return Ok(Value::Bool(ch.is_empty())),
                     _ => {}
                 }
             }

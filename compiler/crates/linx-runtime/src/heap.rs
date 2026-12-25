@@ -11,10 +11,9 @@
 //! - 根集合由解释器提供：[`Roots`] 列出活跃环境栈与求值临时值。
 //!   （M1 原型尚未实现 `.lin` 的显式借用/区域，根集合仅这些。）
 
-use std::collections::VecDeque;
 
 use crate::env::Env;
-use crate::value::{ChanState, ClosureObj, Payload, Value};
+use crate::value::{ClosureObj, Payload, Value};
 
 pub type ObjId = usize;
 
@@ -23,7 +22,6 @@ pub enum Obj {
     Array(Vec<Value>),
     Fields(Vec<(String, Value)>),
     Payload(Payload),
-    Chan(ChanState),
     Closure(ClosureObj),
 }
 
@@ -247,14 +245,6 @@ impl Heap {
         }
     }
 
-    pub fn chan_mut(&mut self, id: ObjId) -> &mut ChanState {
-        let kind = obj_kind(self.get(id));
-        match self.get_mut(id) {
-            Obj::Chan(st) => st,
-            _ => panic!("GC: 对象 {id} 不是 Chan（实际 {kind}）"),
-        }
-    }
-
     pub fn closure(&self, id: ObjId) -> &ClosureObj {
         match self.get(id) {
             Obj::Closure(c) => c,
@@ -268,7 +258,6 @@ fn obj_kind(obj: &Obj) -> &'static str {
         Obj::Array(_) => "Array",
         Obj::Fields(_) => "Fields",
         Obj::Payload(_) => "Payload",
-        Obj::Chan(_) => "Chan",
         Obj::Closure(_) => "Closure",
     }
 }
@@ -287,7 +276,6 @@ fn obj_size(obj: &Obj) -> usize {
         Obj::Array(items) => items.capacity() * std::mem::size_of::<Value>(),
         Obj::Fields(fs) => fs.capacity() * (std::mem::size_of::<Value>() + 24),
         Obj::Payload(p) => payload_size(p),
-        Obj::Chan(st) => st.queue.capacity() * std::mem::size_of::<Value>() + 32,
         Obj::Closure(_) => 64,
     }
 }
@@ -397,7 +385,7 @@ fn mark_id(id: ObjId, marks: &mut [bool], work: &mut Vec<ObjId>) {
 
 fn mark_value(v: &Value, marks: &mut [bool], work: &mut Vec<ObjId>) {
     match v {
-        Value::Array(id) | Value::Vec(id) | Value::Chan(id) | Value::Closure(id) => {
+        Value::Array(id) | Value::Vec(id) | Value::Closure(id) => {
             mark_id(*id, marks, work)
         }
         Value::Struct { fields, .. } => mark_id(*fields, marks, work),
@@ -464,11 +452,6 @@ fn mark_and_sweep(
                 }
             }
             Obj::Payload(p) => mark_payload(p, marks, &mut work),
-            Obj::Chan(st) => {
-                for v in &st.queue {
-                    mark_value(v, marks, &mut work);
-                }
-            }
             Obj::Closure(c) => {
                 c.env
                     .for_each_value(&mut |v| mark_value(v, marks, &mut work));
@@ -565,11 +548,6 @@ fn each_child(obj: &Obj, f: &mut dyn FnMut(&Value)) {
                 }
             }
         },
-        Obj::Chan(st) => {
-            for v in &st.queue {
-                f(v);
-            }
-        }
         Obj::Closure(c) => c.env.for_each_value(&mut |v| f(v)),
     }
 }
@@ -579,7 +557,6 @@ fn collect_child_ids(v: &Value, out: &mut Vec<ObjId>) {
     match v {
         Value::Array(id)
         | Value::Vec(id)
-        | Value::Chan(id)
         | Value::Closure(id)
         | Value::Struct { fields: id, .. }
         | Value::Enum { payload: id, .. } => out.push(*id),
@@ -606,7 +583,6 @@ impl<'a> TraceCtx<'a> {
         match v {
             Value::Array(id)
             | Value::Vec(id)
-            | Value::Chan(id)
             | Value::Closure(id)
             | Value::Struct { fields: id, .. }
             | Value::Enum { payload: id, .. } => self.touch(*id),
@@ -728,15 +704,6 @@ pub fn heap_summary(heap: &Heap) -> String {
         "live={} bytes={} allocs={} threshold={}",
         heap.live, heap.bytes_live, heap.total_allocs, heap.threshold
     )
-}
-
-/// 供 `Chan` 状态构造使用（保持与旧值布局一致）。
-pub fn empty_chan(cap: usize) -> ChanState {
-    ChanState {
-        cap,
-        queue: VecDeque::new(),
-        closed: false,
-    }
 }
 
 #[cfg(test)]

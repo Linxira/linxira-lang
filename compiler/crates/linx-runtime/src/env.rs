@@ -1,11 +1,11 @@
 //! 运行时环境：作用域链 + 绑定可变性。
 //!
-//! 作用域用 `Rc<RefCell<HashMap>>` 组成不可变栈（`child()` 返回新栈），
-//! 这样闭包捕获环境时只是克隆一份作用域句柄，块退出后仍能安全持有。
+//! 作用域用 `Arc<Mutex<HashMap>>` 组成不可变栈（`child()` 返回新栈），
+//! 这样闭包捕获环境或 `spawn` 子任务跨线程持有环境时只是克隆一份作用域句柄，
+//! 块退出后仍能安全持有，且 `Env`/`Value` 均为 `Send + Sync`。
 
-use std::cell::RefCell;
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use crate::value::Value;
 
@@ -17,7 +17,7 @@ pub struct Binding {
 
 #[derive(Clone)]
 pub struct Env {
-    scopes: Vec<Rc<RefCell<HashMap<String, Binding>>>>,
+    scopes: Vec<Arc<Mutex<HashMap<String, Binding>>>>,
     /// 当前代码所属模块，用于解析非限定函数名与常量。
     pub module: String,
 }
@@ -25,14 +25,14 @@ pub struct Env {
 impl Env {
     pub fn new(module: &str) -> Self {
         Self {
-            scopes: vec![Rc::new(RefCell::new(HashMap::new()))],
+            scopes: vec![Arc::new(Mutex::new(HashMap::new()))],
             module: module.to_string(),
         }
     }
 
     pub fn child(&self) -> Self {
         let mut scopes = self.scopes.clone();
-        scopes.push(Rc::new(RefCell::new(HashMap::new())));
+        scopes.push(Arc::new(Mutex::new(HashMap::new())));
         Self {
             scopes,
             module: self.module.clone(),
@@ -42,7 +42,8 @@ impl Env {
     pub fn define(&self, name: &str, value: Value, mutable: bool) {
         if let Some(scope) = self.scopes.last() {
             scope
-                .borrow_mut()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
                 .insert(name.to_string(), Binding { value, mutable });
         }
     }
@@ -50,7 +51,8 @@ impl Env {
     /// 遍历当前环境链中所有绑定值（供 GC 标记根集合使用）。
     pub fn for_each_value(&self, f: &mut dyn FnMut(&Value)) {
         for scope in &self.scopes {
-            for b in scope.borrow().values() {
+            let map = scope.lock().unwrap_or_else(|e| e.into_inner());
+            for b in map.values() {
                 f(&b.value);
             }
         }
@@ -60,7 +62,8 @@ impl Env {
     pub fn visible_bindings(&self) -> Vec<(String, Value, bool)> {
         let mut map: HashMap<String, (Value, bool)> = HashMap::new();
         for scope in &self.scopes {
-            for (k, b) in scope.borrow().iter() {
+            let map2 = scope.lock().unwrap_or_else(|e| e.into_inner());
+            for (k, b) in map2.iter() {
                 map.insert(k.clone(), (b.value.clone(), b.mutable));
             }
         }
@@ -72,7 +75,8 @@ impl Env {
 
     pub fn get(&self, name: &str) -> Option<Value> {
         for scope in self.scopes.iter().rev() {
-            if let Some(b) = scope.borrow().get(name) {
+            let map = scope.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(b) = map.get(name) {
                 return Some(b.value.clone());
             }
         }
@@ -81,7 +85,7 @@ impl Env {
 
     pub fn assign(&self, name: &str, value: Value) -> Result<(), String> {
         for scope in self.scopes.iter().rev() {
-            let mut map = scope.borrow_mut();
+            let mut map = scope.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(b) = map.get_mut(name) {
                 if !b.mutable {
                     return Err(format!("变量 `{name}` 不可变（由 let 绑定）"));

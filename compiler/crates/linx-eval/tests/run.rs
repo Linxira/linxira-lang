@@ -222,3 +222,147 @@ fn main() {{
     assert_eq!(out.stdout, "wrote\nread=hello io\nmissing-err\n");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn spawn_runs_concurrently_with_bounded_chan_backpressure() {
+    let dir = std::env::temp_dir().join(format!("linx_spawn_bp_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("spawn_bp.linx");
+    std::fs::write(
+        &path,
+        r#"module spawn_bp
+
+fn producer(n: i64, ch: Chan<i64>) {
+    for i in 0..n {
+        ch.send(i * i)
+    }
+    ch.close()
+}
+
+fn main() {
+    // 容量 1：send 满时挂起，主任务 for v in ch 腾出空间后唤醒
+    let ch: Chan<i64> = Chan::new(1)
+    scope {
+        spawn producer(100, ch)
+        var total: i64 = 0
+        for v in ch {
+            total += v
+        }
+        println("sum of squares = {total}")
+    }
+}
+"#,
+    )
+    .unwrap();
+    let out = Interp::run_file_with(&path, "mark-sweep").expect("并发背压应成功");
+    assert_eq!(out.stdout, "sum of squares = 328350\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn spawn_scope_joins_children_and_merges_output() {
+    let dir = std::env::temp_dir().join(format!("linx_spawn_join_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("spawn_join.linx");
+    std::fs::write(
+        &path,
+        r#"module spawn_join
+
+fn worker(id: i64, ch: Chan<i64>) {
+    for k in 0..20 {
+        ch.send(id * 100 + k)
+    }
+    println("worker {id} done")
+}
+
+fn main() {
+    let ch: Chan<i64> = Chan::new(2)
+    scope {
+        spawn worker(1, ch)
+        spawn worker(2, ch)
+        spawn worker(3, ch)
+        var count = 0
+        var sum = 0
+        while count < 60 {
+            let opt = ch.recv()
+            match opt {
+                Some(v) => {
+                    count += 1
+                    sum += v
+                }
+                None => {}
+            }
+        }
+        println("count={count} sum={sum}")
+    }
+}
+"#,
+    )
+    .unwrap();
+    let out = Interp::run_file_with(&path, "generational").expect("多任务汇合应成功");
+    let mut lines: Vec<&str> = out.stdout.lines().collect();
+    lines.sort();
+    assert_eq!(lines.len(), 4, "{}", out.stdout);
+    assert_eq!(lines[0], "count=60 sum=12570", "{}", out.stdout);
+    assert_eq!(lines[1], "worker 1 done");
+    assert_eq!(lines[2], "worker 2 done");
+    assert_eq!(lines[3], "worker 3 done");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn spawn_error_propagates_on_scope_exit() {
+    let dir = std::env::temp_dir().join(format!("linx_spawn_err_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("spawn_err.linx");
+    std::fs::write(
+        &path,
+        r#"module spawn_err
+
+fn bad() {
+    missing_fn()
+}
+
+fn main() {
+    scope {
+        spawn bad()
+    }
+    println("unreachable")
+}
+"#,
+    )
+    .unwrap();
+    let err = Interp::run_file_with(&path, "mark-sweep")
+        .err()
+        .expect("子任务错误应在 scope 退出时传播");
+    assert!(err.contains("未定义的函数"), "应报子任务错误：{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn shared_chan_rejects_non_portable_heap_values() {
+    let dir = std::env::temp_dir().join(format!("linx_chan_port_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("chan_port.linx");
+    std::fs::write(
+        &path,
+        r#"module chan_port
+
+fn main() {
+    let ch: Chan<Vec<i64>> = Chan::new(1)
+    scope {
+        spawn {
+            let v: Vec<i64> = Vec::new()
+            ch.send(v)
+        }
+    }
+}
+"#,
+    )
+    .unwrap();
+    let err = Interp::run_file_with(&path, "mark-sweep")
+        .err()
+        .expect("跨任务发送堆对象应报错");
+    assert!(err.contains("跨任务 Chan"), "错误信息应说明限制：{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

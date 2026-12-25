@@ -51,7 +51,7 @@ B 子集随语言演进无限膨胀导致自举延期；同时用同一份清单
 
 | 阶段 | 内容 | 验收 |
 |---|---|---|
-| Stage 0 | Rust 宿主编译器（语法/规则/类型/借用/解释器/调试/LSP/REPL/DAP） | 全部示例 `linx check` 通过；测试全绿；`linx run` 可运行双档基本形式 |
+| Stage 0 | Rust 宿主编译器（语法/规则/类型/借用/解释器/调试/LSP/REPL/DAP/verify/C 后端/结构化并发） | 全部示例 `linx check` 通过；测试全绿（141）；`linx run` 可运行双档基本形式；`linx verify` 零信任条目证明；`linx build --emit=c` gcc 实测；由 `tests/pre_bootstrap.rs` 自动化断言 |
 | Stage 1 | 用 B 子集重写 parser/resolver/typechecker（后续接代码生成） | 与 Stage 0 差分测试：同输入 → 同诊断码/位置/退出码；能检查 `examples/mixed/app.linx` |
 | Stage 2 | Stage 1 编译自身源码 → 固定点（stage2 ≡ stage3） | `linx self-check` 对比规范化输出哈希 |
 

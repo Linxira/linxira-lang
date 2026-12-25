@@ -1191,6 +1191,106 @@ fn compile_expr_mode(input: string) -> bool {
     return true
 }
 
+// 静态检查：函数实参个数与声明形参个数一致；`let/var` 类型标注与字面量一致。
+fn count_args(s: string, p: i64) -> i64 {
+    var depth = 1
+    var q = p
+    var commas = 0
+    var nonws = false
+    while q < s.len() && depth > 0 {
+        let c = ch(s, q)
+        if c == "(" || c == "{{" || c == "[" {
+            depth += 1
+        } else if c == ")" || c == "}" || c == "]" {
+            depth -= 1
+        } else if depth == 1 {
+            if c == "," {
+                commas += 1
+            } else if c != " " && c != "\n" && c != "\t" {
+                nonws = true
+            }
+        }
+        q += 1
+    }
+    if !nonws {
+        return 0
+    }
+    return commas + 1
+}
+
+fn fn_arity(s: string, name: string) -> i64 {
+    let needle = "fn " + name + "("
+    let at = s.find(needle)
+    if at.is_none() {
+        return -1
+    }
+    return count_args(s, at.unwrap() + needle.len())
+}
+
+fn stage0_check(s: string) -> bool {
+    var ok = true
+    // 收集所有函数名并检查调用元数。
+    var p = 0
+    while p < s.len() {
+        let f = s.slice(p, s.len()).find("fn ")
+        if f.is_none() {
+            break
+        }
+        let abs = p + f.unwrap()
+        let id = parse_ident(s, abs + 3)
+        let arity = fn_arity(s, id.code)
+        if arity >= 0 && id.code != "main" {
+            var q = 0
+            while q < s.len() {
+                let needle = id.code + "("
+                let hit = s.slice(q, s.len()).find(needle)
+                if hit.is_none() {
+                    break
+                }
+                let call = q + hit.unwrap()
+                let is_decl = call >= 3 && s.slice(call - 3, call) == "fn "
+                if !is_decl {
+                    let got = count_args(s, call + needle.len())
+                    if got != arity {
+                        println("// error: call " + id.code + " expects " + i64_str(arity) + " args, got " + i64_str(got))
+                        ok = false
+                    }
+                }
+                q = call + needle.len()
+            }
+        }
+        p = abs + 3
+    }
+    // 简单标注一致性：`let x: i64 = "str"` 或 `let x: string = 123`。
+    var lines = 0
+    while lines < s.len() {
+        let nl = s.slice(lines, s.len()).find("\n")
+        let end = if nl.is_none() { s.len() } else { lines + nl.unwrap() }
+        let line = s.slice(lines, end).trim()
+        let colon = line.find(": ")
+        if colon.is_some() {
+            let eq = line.find(" = ")
+            if eq.is_some() && eq.unwrap() > colon.unwrap() {
+                let ty = line.slice(colon.unwrap() + 2, eq.unwrap()).trim()
+                let init = line.slice(eq.unwrap() + 3, line.len()).trim()
+                if ty == "i64" && init.starts_with("\"") {
+                    println("// error: type mismatch: i64 binding from string literal")
+                    ok = false
+                }
+                if ty == "string" && is_digit(ch(init, 0)) {
+                    println("// error: type mismatch: string binding from integer literal")
+                    ok = false
+                }
+            }
+        }
+        if nl.is_none() {
+            break
+        }
+        lines = end + 1
+    }
+    return ok
+}
+
 fn main() {
     // 默认内嵌程序；若命令行给了文件（`linx run tiny_compiler.linx -- prog.linx`）则读取该文件。
     var src = "let a = 2\nlet b = 3\nprint a + b * 2"
@@ -1205,6 +1305,9 @@ fn main() {
         }
     }
     let input = src.trim()
+    if !stage0_check(input) {
+        return
+    }
     var program = input.find("\n").is_some()
     if input.starts_with("let ") || input.starts_with("var ") || input.starts_with("print ")
         || input.starts_with("println(") || input.starts_with("if ") || input.starts_with("while ")

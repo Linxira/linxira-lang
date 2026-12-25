@@ -395,3 +395,40 @@ fn main() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn stage0_reports_arity_and_annotation_mismatches() {
+    let dir = std::env::temp_dir().join(format!("linx_stage0_chk_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let prog = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../bootstrap/stage0/tiny_compiler.linx");
+    let src = dir.join("prog.linx");
+    std::fs::write(
+        &src,
+        r#"fn f(x: i64) -> i64 {
+    return x
+}
+fn main() {
+    let n: i64 = "oops"
+    let m = f(1, 2)
+    print m
+}
+"#,
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_linx"))
+        .args([
+            "run",
+            prog.to_string_lossy().as_ref(),
+            "--",
+            src.to_string_lossy().as_ref(),
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("// error: call f expects 1 args, got 2"), "{stdout}");
+    assert!(stdout.contains("// error: type mismatch: i64 binding from string literal"), "{stdout}");
+    assert!(!stdout.contains("#include"), "检查失败时不应输出 C：{stdout}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

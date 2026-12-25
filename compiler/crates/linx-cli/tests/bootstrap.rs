@@ -152,3 +152,88 @@ fn main() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn stage0_compiles_structs_fields_and_literals() {
+    let dir = std::env::temp_dir().join(format!("linx_stage0_struct_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let prog = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../bootstrap/stage0/tiny_compiler.linx");
+    let src = dir.join("prog.linx");
+    std::fs::write(
+        &src,
+        r#"struct Point {
+    x: i64,
+    y: i64
+}
+
+fn sum(p: Point) -> i64 {
+    return p.x + p.y
+}
+
+fn main() {
+    let a = Point { x: 2, y: 3 }
+    let x = 4
+    let y = 5
+    let b = Point { x, y }
+    var flag = 1
+    var extra = 0
+    if flag > 0 {
+        extra = 10
+    }
+    let s = sum(a) + b.x * b.y + extra
+    print s
+}
+"#,
+    )
+    .unwrap();
+    let c_path = dir.join("prog.c");
+    let out = Command::new(env!("CARGO_BIN_EXE_linx"))
+        .args([
+            "run",
+            prog.to_string_lossy().as_ref(),
+            "--",
+            src.to_string_lossy().as_ref(),
+        ])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    std::fs::write(&c_path, stdout.as_ref()).unwrap();
+    for needle in [
+        "typedef struct Point {",
+        "int64_t x;",
+        "} Point;",
+        "static int64_t sum(Point p);",
+        "Point a = (Point){ .x = 2, .y = 3 };",
+        "Point b = (Point){ .x = x, .y = y };",
+        "if ((flag > 0)) {",
+        "return (p.x + p.y);",
+    ] {
+        assert!(stdout.contains(needle), "缺少 `{needle}`：\n{stdout}");
+    }
+    if let Ok(v) = Command::new("gcc").arg("--version").output() {
+        if v.status.success() {
+            let exe = dir.join(if cfg!(windows) { "prog.exe" } else { "prog" });
+            let cc = Command::new("gcc")
+                .args([
+                    "-std=c11",
+                    "-O0",
+                    c_path.to_string_lossy().as_ref(),
+                    "-o",
+                    exe.to_string_lossy().as_ref(),
+                ])
+                .output()
+                .unwrap();
+            assert!(
+                cc.status.success(),
+                "gcc 编译失败：{}",
+                String::from_utf8_lossy(&cc.stderr)
+            );
+            let run = Command::new(&exe).output().unwrap();
+            assert!(run.status.success());
+            assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "35");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

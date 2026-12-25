@@ -85,16 +85,47 @@ fn parse_ident(s: string, pos: i64) -> R {
     return R { code: s.slice(p, q), pos: q }
 }
 
-fn parse_primary(s: string, pos: i64) -> R {
+// 把类型注解映射为 C 类型（i64 / string / 自定义 struct 名）。
+fn c_type_ident(t: string) -> string {
+    if t == "string" || t == "String" {
+        return "const char*"
+    }
+    if t == "i64" || t == "i32" || t == "int" || t == "isize" {
+        return "int64_t"
+    }
+    return t
+}
+
+//  postfix：字段访问 `.field`（不消费 `..` 范围运算符）。
+fn parse_postfix(s: string, code: string, pos: i64) -> R {
+    var result = code
+    var q = pos
+    while true {
+        let d = skip_ws(s, q)
+        if ch(s, d) != "." || ch(s, d + 1) == "." {
+            break
+        }
+        let fld = parse_ident(s, d + 1)
+        if fld.code == "" {
+            break
+        }
+        result = result + "." + fld.code
+        q = fld.pos
+    }
+    return R { code: result, pos: q }
+}
+
+// allow_struct 为 false 时用于条件表达式，避免把 `if flag { ... }` 的块误当结构体字面量。
+fn parse_primary(s: string, pos: i64, allow_struct: bool) -> R {
     let p = skip_ws(s, pos)
     let c = ch(s, p)
     if c == "(" {
-        let inner = parse_expr(s, p + 1)
+        let inner = parse_expr(s, p + 1, true)
         var q = skip_ws(s, inner.pos)
         if ch(s, q) == ")" {
             q += 1
         }
-        return R { code: "(" + inner.code + ")", pos: q }
+        return parse_postfix(s, "(" + inner.code + ")", q)
     }
     if c == "\"" {
         var q = p + 1
@@ -114,17 +145,18 @@ fn parse_primary(s: string, pos: i64) -> R {
     }
     if is_alpha(c) {
         let id = parse_ident(s, p)
-        let q = skip_ws(s, id.pos)
+        var q = skip_ws(s, id.pos)
+        var code = id.code
         if ch(s, q) == "(" {
             var args = ""
             var apos = q + 1
             apos = skip_ws(s, apos)
             if ch(s, apos) == ")" {
-                return R { code: id.code + "()", pos: apos + 1 }
+                return parse_postfix(s, id.code + "()", apos + 1)
             }
             var count = 0
             while true {
-                let a = parse_expr(s, apos)
+                let a = parse_expr(s, apos, true)
                 if count > 0 {
                     args = args + ", "
                 }
@@ -142,9 +174,51 @@ fn parse_primary(s: string, pos: i64) -> R {
                 apos = sep
                 break
             }
-            return R { code: id.code + "(" + args + ")", pos: apos }
+            code = id.code + "(" + args + ")"
+            return parse_postfix(s, code, apos)
         }
-        return R { code: id.code, pos: id.pos }
+        if allow_struct && ch(s, q) == "{{" {
+            var fq = q + 1
+            var parts = ""
+            var count = 0
+            while true {
+                fq = skip_ws(s, fq)
+                if ch(s, fq) == "}" {
+                    fq += 1
+                    break
+                }
+                let fname = parse_ident(s, fq)
+                if fname.code == "" {
+                    break
+                }
+                var after = skip_ws(s, fname.pos)
+                var val = fname.code
+                if ch(s, after) == ":" {
+                    let v = parse_expr(s, after + 1, true)
+                    val = v.code
+                    after = v.pos
+                }
+                if count > 0 {
+                    parts = parts + ", "
+                }
+                parts = parts + "." + fname.code + " = " + val
+                count += 1
+                let sep = skip_ws(s, after)
+                if ch(s, sep) == "," {
+                    fq = sep + 1
+                    continue
+                }
+                if ch(s, sep) == "}" {
+                    fq = sep + 1
+                    break
+                }
+                fq = sep
+                break
+            }
+            code = "(" + id.code + "){{ " + parts + " }}"
+            return parse_postfix(s, code, fq)
+        }
+        return parse_postfix(s, code, q)
     }
     if is_digit(c) {
         var q = p
@@ -156,46 +230,46 @@ fn parse_primary(s: string, pos: i64) -> R {
     return R { code: "0", pos: p }
 }
 
-fn parse_unary(s: string, pos: i64) -> R {
+fn parse_unary(s: string, pos: i64, allow_struct: bool) -> R {
     let p = skip_ws(s, pos)
     let c = ch(s, p)
     if c == "-" || c == "!" || c == "+" {
-        let inner = parse_unary(s, p + 1)
+        let inner = parse_unary(s, p + 1, allow_struct)
         return R { code: "(" + c + inner.code + ")", pos: inner.pos }
     }
-    return parse_primary(s, p)
+    return parse_primary(s, p, allow_struct)
 }
 
-fn parse_mul(s: string, pos: i64) -> R {
-    var r = parse_unary(s, pos)
+fn parse_mul(s: string, pos: i64, allow_struct: bool) -> R {
+    var r = parse_unary(s, pos, allow_struct)
     while true {
         let p = skip_ws(s, r.pos)
         let c = ch(s, p)
         if c != "*" && c != "/" && c != "%" {
             break
         }
-        let rhs = parse_unary(s, p + 1)
+        let rhs = parse_unary(s, p + 1, allow_struct)
         r = R { code: "(" + r.code + " " + c + " " + rhs.code + ")", pos: rhs.pos }
     }
     return r
 }
 
-fn parse_add(s: string, pos: i64) -> R {
-    var r = parse_mul(s, pos)
+fn parse_add(s: string, pos: i64, allow_struct: bool) -> R {
+    var r = parse_mul(s, pos, allow_struct)
     while true {
         let p = skip_ws(s, r.pos)
         let c = ch(s, p)
         if c != "+" && c != "-" {
             break
         }
-        let rhs = parse_mul(s, p + 1)
+        let rhs = parse_mul(s, p + 1, allow_struct)
         r = R { code: "(" + r.code + " " + c + " " + rhs.code + ")", pos: rhs.pos }
     }
     return r
 }
 
-fn parse_rel(s: string, pos: i64) -> R {
-    var r = parse_add(s, pos)
+fn parse_rel(s: string, pos: i64, allow_struct: bool) -> R {
+    var r = parse_add(s, pos, allow_struct)
     while true {
         let p = skip_ws(s, r.pos)
         let c = ch(s, p)
@@ -211,25 +285,24 @@ fn parse_rel(s: string, pos: i64) -> R {
         if step == 0 {
             break
         }
-        // 避免把 `a..b` 中的第一个点误当运算符（这里只认 < >，不会冲突）。
-        let rhs = parse_add(s, p + step)
+        let rhs = parse_add(s, p + step, allow_struct)
         r = R { code: "(" + r.code + " " + op + " " + rhs.code + ")", pos: rhs.pos }
     }
     return r
 }
 
-fn parse_eq(s: string, pos: i64) -> R {
-    var r = parse_rel(s, pos)
+fn parse_eq(s: string, pos: i64, allow_struct: bool) -> R {
+    var r = parse_rel(s, pos, allow_struct)
     while true {
         let p = skip_ws(s, r.pos)
         let c = ch(s, p)
         if c == "=" && ch(s, p + 1) == "=" {
-            let rhs = parse_rel(s, p + 2)
+            let rhs = parse_rel(s, p + 2, allow_struct)
             r = R { code: "(" + r.code + " == " + rhs.code + ")", pos: rhs.pos }
             continue
         }
         if c == "!" && ch(s, p + 1) == "=" {
-            let rhs = parse_rel(s, p + 2)
+            let rhs = parse_rel(s, p + 2, allow_struct)
             r = R { code: "(" + r.code + " != " + rhs.code + ")", pos: rhs.pos }
             continue
         }
@@ -238,12 +311,12 @@ fn parse_eq(s: string, pos: i64) -> R {
     return r
 }
 
-fn parse_and(s: string, pos: i64) -> R {
-    var r = parse_eq(s, pos)
+fn parse_and(s: string, pos: i64, allow_struct: bool) -> R {
+    var r = parse_eq(s, pos, allow_struct)
     while true {
         let p = skip_ws(s, r.pos)
         if ch(s, p) == "&" && ch(s, p + 1) == "&" {
-            let rhs = parse_eq(s, p + 2)
+            let rhs = parse_eq(s, p + 2, allow_struct)
             r = R { code: "(" + r.code + " && " + rhs.code + ")", pos: rhs.pos }
             continue
         }
@@ -252,18 +325,59 @@ fn parse_and(s: string, pos: i64) -> R {
     return r
 }
 
-fn parse_expr(s: string, pos: i64) -> R {
-    var r = parse_and(s, pos)
+fn parse_expr(s: string, pos: i64, allow_struct: bool) -> R {
+    var r = parse_and(s, pos, allow_struct)
     while true {
         let p = skip_ws(s, r.pos)
         if ch(s, p) == "|" && ch(s, p + 1) == "|" {
-            let rhs = parse_and(s, p + 2)
+            let rhs = parse_and(s, p + 2, allow_struct)
             r = R { code: "(" + r.code + " || " + rhs.code + ")", pos: rhs.pos }
             continue
         }
         break
     }
     return r
+}
+
+// 顶层 `struct Name { field: Type, ... }` → C typedef。
+fn parse_struct_decl(s: string, pos: i64) -> R {
+    let p = eat_kw(s, pos, "struct")
+    let id = parse_ident(s, p)
+    var q = skip_ws(s, id.pos)
+    if ch(s, q) != "{{" {
+        return R { code: "", pos: q }
+    }
+    q += 1
+    var fields = ""
+    while true {
+        q = skip_ws(s, q)
+        if ch(s, q) == "}" {
+            q += 1
+            break
+        }
+        let fname = parse_ident(s, q)
+        if fname.code == "" {
+            break
+        }
+        var after = skip_ws(s, fname.pos)
+        var fty = "int64_t"
+        if ch(s, after) == ":" {
+            let t = parse_ident(s, after + 1)
+            fty = c_type_ident(t.code)
+            after = skip_ws(s, t.pos)
+        }
+        fields = fields + "    " + fty + " " + fname.code + ";\n"
+        let sep = skip_ws(s, after)
+        if ch(s, sep) == "," {
+            q = sep + 1
+        } else {
+            q = sep
+        }
+    }
+    return R {
+        code: "typedef struct " + id.code + " {{\n" + fields + "}} " + id.code + ";",
+        pos: q,
+    }
 }
 
 fn parse_block(s: string, pos: i64, indent: i64) -> R {
@@ -296,7 +410,7 @@ fn parse_block(s: string, pos: i64, indent: i64) -> R {
 
 fn parse_if(s: string, pos: i64, indent: i64) -> R {
     let p = eat_kw(s, pos, "if")
-    let cond = parse_expr(s, p)
+    let cond = parse_expr(s, p, false)
     let q = skip_ws(s, cond.pos)
     let then_b = parse_block(s, q, indent)
     var code = pad(indent) + "if (" + cond.code + ") " + then_b.code
@@ -319,7 +433,7 @@ fn parse_if(s: string, pos: i64, indent: i64) -> R {
 
 fn parse_while(s: string, pos: i64, indent: i64) -> R {
     let p = eat_kw(s, pos, "while")
-    let cond = parse_expr(s, p)
+    let cond = parse_expr(s, p, false)
     let q = skip_ws(s, cond.pos)
     let blk = parse_block(s, q, indent)
     return R { code: pad(indent) + "while (" + cond.code + ") " + blk.code, pos: blk.pos }
@@ -335,7 +449,7 @@ fn parse_for(s: string, pos: i64, indent: i64) -> R {
     let p = eat_kw(s, pos, "for")
     let id = parse_ident(s, p)
     let pin = eat_kw(s, id.pos, "in")
-    let start = parse_expr(s, pin)
+    let start = parse_expr(s, pin, false)
     var q = skip_ws(s, start.pos)
     var cmp = "<"
     if ch(s, q) == "." && ch(s, q + 1) == "." {
@@ -345,12 +459,68 @@ fn parse_for(s: string, pos: i64, indent: i64) -> R {
             q += 1
         }
     }
-    let end = parse_expr(s, q)
+    let end = parse_expr(s, q, false)
     let bq = skip_ws(s, end.pos)
     let blk = parse_block(s, bq, indent)
     let head = pad(indent) + "for (int64_t " + id.code + " = " + start.code + "; "
         + id.code + " " + cmp + " " + end.code + "; " + id.code + "++) "
     return R { code: head + blk.code, pos: blk.pos }
+}
+
+
+// 在源码中查找 `fn NAME(...) -> Type` 的返回类型（用于推断函数调用绑定的 C 类型）。
+fn fn_ret_type(s: string, name: string) -> string {
+    let needle = "fn " + name + "("
+    var p = 0
+    while p <= s.len() {
+        let idx = s.slice(p, s.len()).find(needle)
+        if idx.is_none() {
+            return ""
+        }
+        let abs = p + idx.unwrap()
+        var q = abs + needle.len()
+        var depth = 1
+        while q < s.len() && depth > 0 {
+            let cc = ch(s, q)
+            if cc == "(" {
+                depth += 1
+            } else if cc == ")" {
+                depth -= 1
+            }
+            q += 1
+        }
+        let arrow = skip_ws(s, q)
+        if s.slice(arrow, arrow + 2) == "->" {
+            let t = parse_ident(s, arrow + 2)
+            return c_type_ident(t.code)
+        }
+        return ""
+    }
+    return ""
+}
+
+// 根据初始化表达式推断 C 类型：结构体字面量 / 函数调用返回 / 字符串字面量 / 默认 int64_t。
+fn infer_c_type(s: string, init: string) -> string {
+    if init.starts_with("(") {
+        let brace = init.find("){{")
+        if brace.is_some() {
+            let name = init.slice(1, brace.unwrap())
+            if name.len() > 0 && is_alpha(ch(name, 0)) {
+                return name
+            }
+        }
+    }
+    if init.starts_with("\"") {
+        return "const char*"
+    }
+    let id = parse_ident(init, 0)
+    if id.code != "" && ch(init, id.pos) == "(" {
+        let rt = fn_ret_type(s, id.code)
+        if rt != "" {
+            return rt
+        }
+    }
+    return "int64_t"
 }
 
 fn parse_binding(s: string, pos: i64, indent: i64, is_let: bool) -> R {
@@ -362,24 +532,24 @@ fn parse_binding(s: string, pos: i64, indent: i64, is_let: bool) -> R {
     }
     let id = parse_ident(s, p)
     var q = skip_ws(s, id.pos)
-    var ty = "int64_t"
+    var ty = ""
     if ch(s, q) == ":" {
         let t = parse_ident(s, q + 1)
-        if t.code == "string" || t.code == "String" {
-            ty = "const char*"
-        }
+        ty = c_type_ident(t.code)
         q = skip_ws(s, t.pos)
     }
     var init = "0"
     if ch(s, q) == "=" && ch(s, q + 1) != "=" {
-        let e = parse_expr(s, q + 1)
+        let e = parse_expr(s, q + 1, true)
         init = e.code
         q = e.pos
-        if ty == "int64_t" && init.starts_with("\"") {
-            ty = "const char*"
+        if ty == "" {
+            ty = infer_c_type(s, init)
         }
     } else if ty == "const char*" {
         init = "\"\""
+    } else if ty == "" {
+        ty = "int64_t"
     }
     let line = pad(indent) + ty + " " + id.code + " = " + init + ";"
     return R { code: line, pos: q }
@@ -391,13 +561,13 @@ fn parse_return(s: string, pos: i64, indent: i64) -> R {
     if q >= s.len() || ch(s, q) == "}" {
         return R { code: pad(indent) + "return;", pos: q }
     }
-    let e = parse_expr(s, q)
+    let e = parse_expr(s, q, true)
     return R { code: pad(indent) + "return " + e.code + ";", pos: e.pos }
 }
 
 fn parse_print(s: string, pos: i64, indent: i64) -> R {
     let p = eat_kw(s, pos, "print")
-    let e = parse_expr(s, p)
+    let e = parse_expr(s, p, true)
     var line = ""
     if e.code.starts_with("\"") {
         line = pad(indent) + "printf(\"%s\\n\", " + e.code + ");"
@@ -449,7 +619,7 @@ fn parse_stmt(s: string, pos: i64, indent: i64) -> R {
     if kwp >= 0 {
         let q = skip_ws(s, kwp)
         if ch(s, q) == "(" {
-            let e = parse_expr(s, q + 1)
+            let e = parse_expr(s, q + 1, true)
             let r = skip_ws(s, e.pos)
             var endp = r
             if ch(s, r) == ")" {
@@ -473,12 +643,12 @@ fn parse_stmt(s: string, pos: i64, indent: i64) -> R {
         rhs_at = q + 2
     }
     if op != "" {
-        let val = parse_expr(s, rhs_at)
+        let val = parse_expr(s, rhs_at, true)
         let line = pad(indent) + id.code + " " + op + " " + val.code + ";"
         return R { code: line, pos: val.pos }
     }
     // 表达式语句（如函数调用）
-    let e = parse_expr(s, p)
+    let e = parse_expr(s, p, true)
     if e.pos <= p {
         return R { code: pad(indent) + "// unsupported", pos: p + 1 }
     }
@@ -504,9 +674,7 @@ fn parse_fn(s: string, pos: i64) -> F {
             var after = c
             if ch(s, c) == ":" {
                 let t = parse_ident(s, c + 1)
-                if t.code == "string" || t.code == "String" {
-                    pty = "const char*"
-                }
+                pty = c_type_ident(t.code)
                 after = skip_ws(s, t.pos)
             }
             if count > 0 {
@@ -534,11 +702,7 @@ fn parse_fn(s: string, pos: i64) -> F {
     if ch(s, arrow) == "-" && ch(s, arrow + 1) == ">" {
         let rt = parse_ident(s, arrow + 2)
         if rt.code != "" && rt.code != "void" {
-            if rt.code == "string" || rt.code == "String" {
-                ret = "const char*"
-            } else {
-                ret = "int64_t"
-            }
+            ret = c_type_ident(rt.code)
         }
         q = rt.pos
     }
@@ -557,7 +721,7 @@ fn parse_fn(s: string, pos: i64) -> F {
 }
 
 fn compile_expr_mode(input: string) -> bool {
-    let r = parse_expr(input, 0)
+    let r = parse_expr(input, 0, true)
     if skip_ws(input, r.pos) != input.len() {
         println("error: trailing input")
         return false
@@ -589,7 +753,7 @@ fn main() {
     if input.starts_with("let ") || input.starts_with("var ") || input.starts_with("print ")
         || input.starts_with("println(") || input.starts_with("if ") || input.starts_with("while ")
         || input.starts_with("for ") || input.starts_with("loop") || input.starts_with("return")
-        || input.starts_with("fn ") || input.starts_with("break") || input.starts_with("continue")
+        || input.starts_with("fn ") || input.starts_with("struct ") || input.starts_with("break") || input.starts_with("continue")
     {
         program = true
     }
@@ -597,6 +761,7 @@ fn main() {
         compile_expr_mode(input)
         return
     }
+    var types = ""
     var protos = ""
     var defs = ""
     var main_body = ""
@@ -612,6 +777,16 @@ fn main() {
         if guard > 100000 {
             println("// error: parser guard limit")
             break
+        }
+        if eat_kw(input, q, "struct") >= 0 {
+            let st = parse_struct_decl(input, q)
+            if st.code.len() == 0 {
+                println("error: bad struct definition")
+                return
+            }
+            types = types + st.code + "\n\n"
+            q = st.pos
+            continue
         }
         if eat_kw(input, q, "fn") >= 0 {
             let f = parse_fn(input, q)
@@ -639,6 +814,9 @@ fn main() {
     println("#include <stdio.h>")
     println("#include <stdint.h>")
     println("")
+    if types.len() > 0 {
+        print(types)
+    }
     if protos.len() > 0 {
         print(protos)
         println("")

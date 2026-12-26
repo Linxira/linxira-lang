@@ -71,6 +71,9 @@ def main():
     cases = sorted((BENCH / "cases").glob("*.linx"))
     checks.append(check(f"linx check 基准源码 ({len(cases)} 个)",
                         [linx, "check"] + [str(p) for p in cases]))
+    diff_test = ROOT / "bootstrap" / "stage1" / "diff_test.py"
+    if diff_test.exists():
+        checks.append(check("Stage 1 与 Stage 0 差分测试", [sys.executable, str(diff_test)]))
 
     payload = {
         "meta": meta,

@@ -16,3 +16,15 @@
 - 输入：缺省内嵌样例；也可传文件：`cd compiler && cargo run -- run ../bootstrap/stage0/tiny_compiler.linx -- expr.txt`（用 `args()` 取参数、`read_file` 读源码、`trim()` 去除首尾空白）。
 - 局限：尚未覆盖闭包/泛型、完整字符串插值与转义类型、借用与完整类型检查（当前仅元数/标注最小静态检查），也不读取跨模块 import；结构体变量的跨变量拷贝（如 `let q = p`）与链式方法调用未做类型跟踪；距离 B 子集全量仍远，且按约定不做编译器自建。
 - 运行：`cd compiler && cargo run -- run ../bootstrap/stage0/tiny_compiler.linx`；测试见 `compiler/crates/linx-cli/tests/bootstrap.rs`。
+
+## stage1：第一次自举尝试（第一批前端子集）
+
+- 文件：`stage1/front.linx`（`.linx` · `base` 子集，可被 `linx check` / `linx run` 直接运行）；差分测试：`stage1/diff_test.py`。
+- 定位：按 RFC 0004 §4 Stage 1 启动的第一次自举编译器尝试，**不做编译器自建**；当前第一批实现模块头/import 规则层与跨模块 `pub fn` 签名登记，后续批次再扩展类型与借用检查。
+- 覆盖：
+  - 模块头 `module <name>` 与 `@tier` / `@safe` / 条目属性位置区分；
+  - 13 个规则层错误码，按 Stage 0 同序、同行号输出（模块头类 `line=0`，import 类为 import 行）：`E-EXT-UNKNOWN`、`E-MODULE-NAME`、`E-TIER-UNKNOWN`、`E-DISC-SET-BY-EXT`、`E-DISCIPLINE-UNKNOWN`、`E-SAFE-ONLY-LIN`、`E-ATTR-PLACE`、`E-ATTR-UNKNOWN`、`E-TIER-BASE-NOGC`、`E-IMPORT-NO-EXT`、`E-UPWARD-IMPORT`、`E-IMPORT-PATH`、`E-IMPORT-READ`；
+  - 递归解析直接依赖并登记 `pub fn` 签名（最小 resolver 种子）。
+- 差分测试：`python bootstrap/stage1/diff_test.py` 对 40 个示例 + 12 个故意违规样例，比对 `linx check --format=json` 与 `front.linx` 输出中的错误码与行号（52/52 通过）；已纳入 `bench/stage_check.py` 的阶段检测归档。
+- 运行：`linx run bootstrap/stage1/front.linx -- examples/mixed/app.linx`（输出 `<line> <CODE> <message>`，无诊断即空输出）。
+- 明确边界：尚未覆盖完整类型检查、借用/生命周期、泛型/闭包、`proved` 契约与代码生成；这些属于 Stage 1 后续批次，不在本批范围。

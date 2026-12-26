@@ -1,0 +1,401 @@
+// Stage 1 第一批：用 Linxira B 子集写的编译器前端子集。
+// 范围：模块头解析、import 规则层、跨模块 pub fn 签名登记与最小 resolver。
+// 按 RFC 0004 §4 Stage 1 与 Stage 0 (linx check) 做差分测试：
+// 对覆盖范围内的错误码与行号，输出 "<line> <CODE> <message>"。
+// 本文件不是编译器自建（不编译自身），仅作第一次自举尝试的前端种子。
+module front
+
+struct Imp {
+    path: string,
+    line: i64,
+    alias: string,
+}
+
+struct Mod {
+    mod_name: string,
+    stem: string,
+    ext: string,
+    is_linx: bool,
+    attrs: Vec<string>,
+    imports: Vec<Imp>,
+    pub_fns: Vec<string>,
+    lines: Vec<string>,
+}
+
+struct Diag {
+    code: string,
+    line: i64,
+    msg: string,
+}
+
+struct ParseResult {
+    parsed: Mod,
+    diags: Vec<Diag>,
+}
+
+fn ch(s: string, i: i64) -> string {
+    if i < 0 || i >= s.len() {
+        return ""
+    }
+    return s.slice(i, i + 1)
+}
+
+fn i64_str(n: i64) -> string {
+    if n == 0 {
+        return "0"
+    }
+    var x = n
+    var out = ""
+    while x > 0 {
+        let d = x % 10
+        out = ch("0123456789", d) + out
+        x = x / 10
+    }
+    return out
+}
+
+// 查找 needle 最后一次出现的位置；不存在返回 -1。
+fn rfind_str(s: string, needle: string) -> i64 {
+    var last = -1
+    var from = 0
+    while from < s.len() {
+        let sub = s.slice(from, s.len())
+        let hit = sub.find(needle)
+        if hit.is_none() {
+            break
+        }
+        last = from + hit.unwrap()
+        from = last + needle.len()
+    }
+    return last
+}
+
+fn stem_of(path: string) -> string {
+    let slash = rfind_str(path, "/")
+    let back = rfind_str(path, "\\")
+    var cut = slash
+    if back > cut {
+        cut = back
+    }
+    var base = path
+    if cut >= 0 {
+        base = path.slice(cut + 1, path.len())
+    }
+    let dot = rfind_str(base, ".")
+    if dot >= 0 {
+        return base.slice(0, dot)
+    }
+    return base
+}
+
+fn ext_of(path: string) -> string {
+    let dot = rfind_str(path, ".")
+    if dot < 0 {
+        return ""
+    }
+    return path.slice(dot + 1, path.len()).to_lowercase()
+}
+
+fn dir_of(path: string) -> string {
+    let slash = rfind_str(path, "/")
+    let back = rfind_str(path, "\\")
+    var cut = slash
+    if back > cut {
+        cut = back
+    }
+    if cut < 0 {
+        return "."
+    }
+    let d = path.slice(0, cut)
+    if d == "" {
+        return "/"
+    }
+    return d
+}
+
+fn join_path(dir: string, rel: string) -> string {
+    if dir == "." {
+        return rel
+    }
+    if dir == "/" {
+        return "/" + rel
+    }
+    return dir + "/" + rel
+}
+
+// 从模块头行收集 @attr 片段（如 "@tier(proved)" / "@safe"）。
+fn parse_attrs(s: string) -> Vec<string> {
+    var out: Vec<string> = Vec::new()
+    var i = 0
+    while i < s.len() {
+        if ch(s, i) == "@" {
+            var j = i + 1
+            var depth = 0
+            while j < s.len() {
+                let c = ch(s, j)
+                if c == "(" {
+                    depth += 1
+                }
+                if c == ")" {
+                    depth -= 1
+                }
+                if c == " " && depth == 0 {
+                    break
+                }
+                if c == "\t" && depth == 0 {
+                    break
+                }
+                j += 1
+            }
+            out.push(s.slice(i, j))
+            i = j
+            continue
+        }
+        i += 1
+    }
+    return out
+}
+
+fn first_word(s: string) -> string {
+    var i = 0
+    while i < s.len() {
+        let c = ch(s, i)
+        if c == " " || c == "\t" || c == "@" {
+            break
+        }
+        i += 1
+    }
+    return s.slice(0, i)
+}
+
+fn parse_import(line: string, line_no: i64) -> Imp {
+    let q1 = line.find("\"")
+    var path = ""
+    if q1.is_some() {
+        let start = q1.unwrap() + 1
+        let q2 = line.slice(start, line.len()).find("\"")
+        if q2.is_some() {
+            path = line.slice(start, start + q2.unwrap())
+        }
+    }
+    var alias = ""
+    let as_pos = line.find(" as ")
+    if as_pos.is_some() {
+        alias = line.slice(as_pos.unwrap() + 4, line.len()).trim()
+    }
+    return Imp { path: path, line: line_no, alias: alias }
+}
+
+fn parse_module(path: string, src: string) -> ParseResult {
+    let stem = stem_of(path)
+    let ext = ext_of(path)
+    let is_linx = ext == "linx"
+    var attrs: Vec<string> = Vec::new()
+    var imports: Vec<Imp> = Vec::new()
+    var pub_fns: Vec<string> = Vec::new()
+    var name = ""
+    var seen_header = false
+    var header_done = false
+    var lines: Vec<string> = src.split("\n")
+
+    var idx = 0
+    while idx < lines.len() {
+        let t = lines[idx].trim()
+        let line_no = idx + 1
+        if t.starts_with("module ") {
+            let rest = t.slice(7, t.len()).trim()
+            name = first_word(rest)
+            for a in parse_attrs(rest) {
+                attrs.push(a)
+            }
+            seen_header = true
+            header_done = false
+        } else if seen_header && !header_done && t.starts_with("@") {
+            // 条目属性（如 @repr / @export_c）出现在顶层项之前，不属于模块头。
+            if t.starts_with("@repr") || t.starts_with("@export_c")
+                || t.starts_with("@inline") || t.starts_with("@admit") {
+                header_done = true
+            } else {
+                for a in parse_attrs(t) {
+                    attrs.push(a)
+                }
+            }
+        } else if t.starts_with("import ") {
+            header_done = true
+            imports.push(parse_import(t, line_no))
+        } else if t.starts_with("pub fn ") {
+            header_done = true
+            let rest = t.slice(7, t.len()).trim()
+            let paren = rest.find("(")
+            if paren.is_some() {
+                pub_fns.push(rest.slice(0, paren.unwrap()))
+            } else {
+                pub_fns.push(rest)
+            }
+        } else if t != "" && !t.starts_with("//") {
+            header_done = true
+        }
+        idx += 1
+    }
+
+    let m = Mod {
+        mod_name: name,
+        stem: stem,
+        ext: ext,
+        is_linx: is_linx,
+        attrs: attrs,
+        imports: imports,
+        pub_fns: pub_fns,
+        lines: lines,
+    }
+    return ParseResult { parsed: m, diags: Vec::new() }
+}
+
+fn push_diag(diags: Vec<Diag>, code: string, line: i64, msg: string) {
+    diags.push(Diag { code: code, line: line, msg: msg })
+}
+
+// 与 Stage 0 check_rules 同序、同错误码、同行号规则。
+fn check_rules(m: Mod) -> Vec<Diag> {
+    var diags: Vec<Diag> = Vec::new()
+    if m.ext != "lin" && m.ext != "linx" {
+        push_diag(diags, "E-EXT-UNKNOWN", 0,
+            "扩展名必须是 .lin 或 .linx，实际为 `." + m.ext + "`")
+        return diags
+    }
+    if m.mod_name != m.stem {
+        push_diag(diags, "E-MODULE-NAME", 0,
+            "模块名 `" + m.mod_name + "` 必须等于文件名主干 `" + m.stem + "`")
+    }
+
+    var tier: string = ""
+    for a in m.attrs {
+        if a.starts_with("@tier(") {
+            let inner = a.slice(6, a.len() - 1)
+            let parts = inner.split(",")
+            for p in parts {
+                let item = p.trim()
+                if item.starts_with("discipline=") {
+                    let v = item.slice(11, item.len())
+                    if m.is_linx {
+                        push_diag(diags, "E-DISC-SET-BY-EXT", 0,
+                            "`.linx` 的纪律固定为 trace（GC），不得写 `discipline`")
+                    } else if v != "owned" && v != "region" {
+                        push_diag(diags, "E-DISCIPLINE-UNKNOWN", 0,
+                            "未知 discipline `" + v + "`（只允许 owned / region）")
+                    }
+                } else if item != "tier" {
+                    if item == "base" || item == "checked" || item == "proved" {
+                        tier = item
+                    } else {
+                        if tier == "" {
+                            push_diag(diags, "E-TIER-UNKNOWN", 0,
+                                "未知 tier `" + item + "`（只允许 base / checked / proved）")
+                        }
+                    }
+                }
+            }
+            if tier == "" {
+                tier = "checked"
+            }
+        } else if a == "@safe" {
+            if m.is_linx {
+                push_diag(diags, "E-SAFE-ONLY-LIN", 0,
+                    "`@safe` 只允许出现在 .lin 模块（.linx 档带 GC，不能做可传递 safe 认证）")
+            }
+        } else if a == "@inline" || a == "@repr" || a == "@export_c" || a == "@admit" {
+            push_diag(diags, "E-ATTR-PLACE", 0,
+                "`" + a + "` 是条目属性，不能写在模块头")
+        } else if a.starts_with("@") {
+            push_diag(diags, "E-ATTR-UNKNOWN", 0,
+                "模块头不支持属性 `" + a + "`（只允许 @tier / @safe）")
+        }
+    }
+
+    var effective_tier = tier
+    if effective_tier == "" {
+        if m.is_linx {
+            effective_tier = "base"
+        } else {
+            effective_tier = "checked"
+        }
+    }
+    if !m.is_linx && effective_tier == "base" {
+        push_diag(diags, "E-TIER-BASE-NOGC", 0,
+            ".lin（无 GC 档）不能使用 @tier(base)：默认 checked，可写 proved；需要 base 请改用 .linx")
+    }
+
+    for imp in m.imports {
+        let lower = imp.path.to_lowercase()
+        if !lower.ends_with(".lin") && !lower.ends_with(".linx") {
+            push_diag(diags, "E-IMPORT-NO-EXT", imp.line,
+                "import \"" + imp.path + "\" 必须带 .lin 或 .linx 扩展名")
+            continue
+        }
+        if !m.is_linx && lower.ends_with(".linx") {
+            push_diag(diags, "E-UPWARD-IMPORT", imp.line,
+                ".lin 模块不得导入 .linx（\"" + imp.path + "\"）；处理：把逻辑上移到 .linx 档，或把被调模块下沉为 .lin")
+        }
+        if imp.path.contains("\\") {
+            push_diag(diags, "E-IMPORT-PATH", imp.line,
+                "import \"" + imp.path + "\" 必须使用 `/` 分隔路径")
+        }
+    }
+    return diags
+}
+
+// 递归解析直接依赖并登记其 pub fn 签名；返回累计诊断与签名表。
+fn resolve_deps(path: string, src: string, depth: i64, diags: Vec<Diag>, sigs: Vec<string>) {
+    if depth > 8 {
+        return
+    }
+    let pr = parse_module(path, src)
+    let m = pr.parsed    for d in check_rules(m) {
+        diags.push(d)
+    }
+    let dir = dir_of(path)
+    for imp in m.imports {
+        let lower = imp.path.to_lowercase()
+        if !lower.ends_with(".lin") && !lower.ends_with(".linx") {
+            continue
+        }
+        if imp.path.contains("\\") {
+            continue
+        }
+        let target = join_path(dir, imp.path)
+        match read_file(target) {
+            Ok(child_src) => {
+                resolve_deps(target, child_src, depth + 1, diags, sigs)
+            }
+            Err(e) => {
+                push_diag(diags, "E-IMPORT-READ", imp.line,
+                    "无法读取导入模块 `" + imp.path + "`（解析路径 " + target + "）：" + e)
+            }
+        }
+    }
+    for f in m.pub_fns {
+        sigs.push(m.mod_name + "::" + f)
+    }
+}
+
+fn main() {
+    let argv = args()
+    if argv.len() < 1 {
+        println("用法: linx run bootstrap/stage1/front.linx -- <文件.lin|.linx>")
+        return
+    }
+    let path = argv[0]
+    var diags: Vec<Diag> = Vec::new()
+    var sigs: Vec<string> = Vec::new()
+    match read_file(path) {
+        Ok(src) => {
+            resolve_deps(path, src, 0, diags, sigs)
+        }
+        Err(e) => {
+            push_diag(diags, "E-READ-FILE", 0, "无法读取 " + path + "：" + e)
+        }
+    }
+    for d in diags {
+        println(i64_str(d.line) + " " + d.code + " " + d.msg)
+    }
+}

@@ -192,7 +192,7 @@ impl<'a> Compiler<'a> {
                 self.emit(Op::PushBool(*b));
                 true
             }
-            Expr::Str(s) if !s.contains('{') => {
+            Expr::Str(s) if !s.contains('{') && !s.contains('\\') => {
                 self.emit(Op::PushStr(s.clone()));
                 true
             }

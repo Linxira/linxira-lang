@@ -25,13 +25,14 @@ def check(name, cmd, timeout=900, ok_codes=(0,)):
     dt = (time.perf_counter() - t0) * 1000
     out = (r.stdout + "\n" + r.stderr).strip()
     passed = r.returncode in ok_codes
-    summary = out[-400:]
+    summary = out[-8000:]
     return {
         "name": name,
         "command": [str(c) for c in cmd],
         "pass": passed,
         "exit_code": r.returncode,
         "ms": round(dt, 2),
+        "tests_passed": sum(int(x) for x in re.findall(r"test result: ok\. (\d+) passed", out)),
         "summary": summary,
     }
 
@@ -53,12 +54,10 @@ def main():
         print("未找到 linx 可执行文件", file=sys.stderr)
         return 1
 
-    cargo = ["cargo", "+stable-x86_64-pc-windows-gnu", "test", "--offline"]
+    cargo = ["cargo", "+stable-x86_64-pc-windows-gnu", "test", "--offline",
+             "--manifest-path", str(ROOT / "compiler" / "Cargo.toml")]
     checks = []
-    c = check("cargo test (全量，含 pre_bootstrap 阶段验收)", cargo, timeout=1200)
-    m = re.findall(r"test result: ok\. (\d+) passed", c["summary"])
-    c["tests_passed"] = sum(int(x) for x in m)
-    checks.append(c)
+    checks.append(check("cargo test (全量，含 pre_bootstrap 阶段验收)", cargo, timeout=1200))
 
     examples = sorted((ROOT / "examples").rglob("*.lin")) + sorted((ROOT / "examples").rglob("*.linx"))
     checks.append(check(f"linx check 全部示例 ({len(examples)} 个)",
@@ -82,7 +81,7 @@ def main():
     }
     for c in checks:
         status = "PASS" if c["pass"] else "FAIL"
-        extra = f" ({c['tests_passed']} tests)" if "tests_passed" in c else ""
+        extra = f" ({c['tests_passed']} tests)" if c.get("tests_passed") else ""
         print(f"  [{status}] {c['name']}{extra}  {c['ms']:.0f} ms", flush=True)
         if not c["pass"]:
             print("      " + c["summary"].replace("\n", "\n      ")[:600], flush=True)

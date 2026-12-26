@@ -56,7 +56,7 @@ fn insert_sort(xs: Vec<i32>) -> Vec<i32>
 }
 ```
 
-完整巡览见 `examples/tour/`（`base.linx`、`checked.lin`、`proved.lin`），语法说明见 [docs/09-syntax.md](docs/09-syntax.md)，规范文法见 [grammar/linxira.ebnf](grammar/linxira.ebnf)。
+完整巡览见 `examples/tour/`（`base.linx`、`checked.lin`、`proved.lin`），逐篇导读与实测输出见 [docs/11-examples.md](docs/11-examples.md)，语法说明见 [docs/09-syntax.md](docs/09-syntax.md)，规范文法见 [grammar/linxira.ebnf](grammar/linxira.ebnf)。
 
 ## 扩展名 × 层级
 

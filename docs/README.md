@@ -10,6 +10,7 @@
 2. [09-syntax.md](09-syntax.md) — 先看代码长什么样
 3. [00-vision.md](00-vision.md) — 要解决什么问题、七条原则、非目标
 4. [examples/tour/](../examples/tour/) — 三种画像的完整语法巡览
+5. [11-examples.md](11-examples.md) — 官方示例导读（上篇）：按学习顺序讲 `hello`、双档基本形式、三种画像与混合工程，附实测输出
 
 **想理解语言设计**
 
@@ -47,6 +48,7 @@
 | [08-bootstrap-and-kernel.md](08-bootstrap-and-kernel.md) | 自举与内核档 | 设计 |
 | [09-syntax.md](09-syntax.md) | 语法样貌 v0（已冻结的写法） | 已定稿（v0） |
 | [10-cli-tui.md](10-cli-tui.md) | CLI 调试与 TUI 支持 | 设计 |
+| [11-examples.md](11-examples.md) | 官方示例导读（上篇）：hello、双档 forms、三种画像、mixed | 导读（部分） |
 
 规范性文件：`grammar/linxira.ebnf`（表面语法）、`rfcs/0001–0003`（规则与边界）。冲突时以 RFC 为准；语法以 `grammar/linxira.ebnf` 为准。
 

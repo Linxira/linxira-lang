@@ -1,5 +1,7 @@
 # 示例说明
 
+> 逐篇导读者：[docs/11-examples.md](../docs/11-examples.md)（官方示例导读·上篇，已覆盖 `hello.linx`、双档 `forms/`、三种画像与 `mixed/`，每个示例给出实测输出与看点）。
+
 本目录的所有 `.lin` / `.linx` 文件都是**可被 `linx parse` 解析、并被 `linx check` 做规则 + 类型检查（含跨模块签名解析）的真实 v0 语法**；`.lin` 文件还会接受 checked 档的最小所有权/借用检查（`cargo test` 会遍历本目录逐个解析、做类型检查与 `.lin` 借用检查）。`base`/`checked` 基本子集解释器原型已能让**两个档位**的基本例子运行：`.linx`（GC 档）在独立运行时 `linx-runtime` 的托管堆 + `mark-sweep`/`generational` 上运行（`hello.linx`、`ringbuf.linx`、`tour/base.linx`、`mixed/app.linx`、`gc_stress.linx`），`.lin`（无 GC 档）以 `--gc=off` 运行（`forms/nogc/` 全部 11 个、`ownership.lin`）；其余示例仍只验证语法、规则、类型与借用；`proved` 层已有 `linx verify` 最小 LIA 验证（`examples/proved_arith.lin` 全部义务已证明，`tour/proved.lin`/`insert_sort.lin`/`mixed/math_core.lin` 的量词/序列/规格函数调用仍报 `E-PROVE-UNSUPPORTED`）。`std/seq.lin` 是标准库占位模块，供 `insert_sort.lin` 的 import 解析。
 
 ## 双档基本形式 `forms/`（GC 与无 GC 成对）

@@ -17,14 +17,15 @@
 - 局限：尚未覆盖闭包/泛型、完整字符串插值与转义类型、借用与完整类型检查（当前仅元数/标注最小静态检查），也不读取跨模块 import；结构体变量的跨变量拷贝（如 `let q = p`）与链式方法调用未做类型跟踪；距离 B 子集全量仍远，且按约定不做编译器自建。
 - 运行：`cd compiler && cargo run -- run ../bootstrap/stage0/tiny_compiler.linx`；测试见 `compiler/crates/linx-cli/tests/bootstrap.rs`。
 
-## stage1：第一次自举尝试（第一批前端子集）
+## stage1：第一次自举尝试（第一批规则层 + 第二批子集类型检查）
 
 - 文件：`stage1/front.linx`（`.linx` · `base` 子集，可被 `linx check` / `linx run` 直接运行）；差分测试：`stage1/diff_test.py`。
-- 定位：按 RFC 0004 §4 Stage 1 启动的第一次自举编译器尝试，**不做编译器自建**；当前第一批实现模块头/import 规则层与跨模块 `pub fn` 签名登记，后续批次再扩展类型与借用检查。
-- 覆盖：
-  - 模块头 `module <name>` 与 `@tier` / `@safe` / 条目属性位置区分；
-  - 13 个规则层错误码，按 Stage 0 同序、同行号输出（模块头类 `line=0`，import 类为 import 行）：`E-EXT-UNKNOWN`、`E-MODULE-NAME`、`E-TIER-UNKNOWN`、`E-DISC-SET-BY-EXT`、`E-DISCIPLINE-UNKNOWN`、`E-SAFE-ONLY-LIN`、`E-ATTR-PLACE`、`E-ATTR-UNKNOWN`、`E-TIER-BASE-NOGC`、`E-IMPORT-NO-EXT`、`E-UPWARD-IMPORT`、`E-IMPORT-PATH`、`E-IMPORT-READ`；
-  - 递归解析直接依赖并登记 `pub fn` 签名（最小 resolver 种子）。
-- 差分测试：`python bootstrap/stage1/diff_test.py` 对 40 个示例 + 12 个故意违规样例，比对 `linx check --format=json` 与 `front.linx` 输出中的错误码与行号（52/52 通过）；已纳入 `bench/stage_check.py` 的阶段检测归档。
+- 定位：按 RFC 0004 §4 Stage 1 启动的第一次自举编译器尝试，**不做编译器自建**；第一批实现模块头/import 规则层，第二批扩展到 token 级子集词法/签名/语句与表达式解析、类型检查和跨模块 `pub fn` 调用解析。
+- 覆盖（共 22 个错误码，按 Stage 0 同序、同行号、同消息输出）：
+  - 第一批 · 规则层 13 个：模块头 `module <name>` 与 `@tier` / `@safe` / 条目属性位置区分，以及 `E-EXT-UNKNOWN`、`E-MODULE-NAME`、`E-TIER-UNKNOWN`、`E-DISC-SET-BY-EXT`、`E-DISCIPLINE-UNKNOWN`、`E-SAFE-ONLY-LIN`、`E-ATTR-PLACE`、`E-ATTR-UNKNOWN`、`E-TIER-BASE-NOGC`、`E-IMPORT-NO-EXT`、`E-UPWARD-IMPORT`、`E-IMPORT-PATH`、`E-IMPORT-READ`；
+  - 第二批 · 类型与调用层 9 个：`E-ARITY`、`E-ARG-TYPE`、`E-UNDEFINED-VAR`、`E-COND-NOT-BOOL`、`E-RETURN-TYPE`、`E-ASSIGN-IMMUTABLE`、`E-ASSIGN-TYPE`、`E-TYPE-MISMATCH`、`E-DEP-UNDEFINED`；
+  - 第二批实现要点：子集词法器（标识符/整数/字符串/字符/运算符/注释/行号）；顶层 `fn` 签名解析（含 `pub`、泛型、`&mut` / 复杂类型降级为 any）；函数体子集解析（`let`/`var` 带标注、`return`、赋值与复合赋值、`if` / `else if` / `else`、`while`、`break`/`continue`、表达式语句与尾表达式、调用与 `mod::fn` 跨模块调用含 `as` 别名）；表达式类型推导与参数元数/类型检查；递归构建依赖模块的 `pub fn` 签名表。
+  - 保守降级策略：函数体一旦出现子集外构造（`match` / `for` / `loop` / 方法调用 / 闭包 / 结构体字面量 / 索引 / 位运算 / 泛型调用等），整函数放弃检查（不产出诊断），因此不会在合法代码上误报；代价是这些函数暂不产生诊断，属后续批次覆盖范围。
+- 差分测试：`python bootstrap/stage1/diff_test.py` 对 40 个示例 + 26 个负向样例（第一批 12 个规则样例 + 第二批 14 个类型/调用样例）+ 2 个正向样例，逐条比对 `linx check --format=json` 与 `front.linx` 的 `(行号, 错误码, 消息)` 三元组（68/68 通过，覆盖 22 个错误码、34 条诊断；仅对 E-IMPORT-READ 消息中的路径分隔符做 `/` 归一化）；已纳入 `bench/stage_check.py` 的阶段检测归档。
 - 运行：`linx run bootstrap/stage1/front.linx -- examples/mixed/app.linx`（输出 `<line> <CODE> <message>`，无诊断即空输出）。
-- 明确边界：尚未覆盖完整类型检查、借用/生命周期、泛型/闭包、`proved` 契约与代码生成；这些属于 Stage 1 后续批次，不在本批范围。
+- 明确边界：尚未覆盖完整类型检查、借用/生命周期、泛型/闭包、`proved` 契约、整个 B 子集与代码生成；这些属于 Stage 1 后续批次，不在本批范围。

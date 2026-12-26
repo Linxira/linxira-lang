@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
 """Stage 1 与 Stage 0 差分测试（零第三方依赖）。
 
-对覆盖范围内的错误码与行号，比对：
-  Stage 0: linx check --format=json <file>
-  Stage 1: linx run bootstrap/stage1/front.linx -- <file>
-输出格式为 "<line> <CODE> <message>"。
+对覆盖范围内的 (行号, 错误码, 消息) 三元组，比对：
+  Stage 0（旧）：linx check --format=json <file>
+  Stage 1（新）：linx run bootstrap/stage1/front.linx -- <file>
+Stage 1 输出格式为 "<line> <CODE> <message>"。
+
+第一批覆盖：规则层 13 个错误码（模块头 / import / 属性位置）。
+第二批覆盖：类型与调用检查 9 个错误码（E-ARITY、E-ARG-TYPE、E-UNDEFINED-VAR、
+  E-COND-NOT-BOOL、E-RETURN-TYPE、E-ASSIGN-IMMUTABLE、E-ASSIGN-TYPE、
+  E-TYPE-MISMATCH、E-DEP-UNDEFINED），含跨模块 pub fn 与别名导入。
 
 用法：
     python bootstrap/stage1/diff_test.py
@@ -20,16 +25,122 @@ ROOT = Path(__file__).resolve().parent.parent.parent
 LINX = ROOT / "compiler" / "target" / "release" / "linx.exe"
 FRONT = ROOT / "bootstrap" / "stage1" / "front.linx"
 
-COVERED = {
+RULE_CODES = {
     "E-EXT-UNKNOWN", "E-MODULE-NAME", "E-TIER-UNKNOWN", "E-DISC-SET-BY-EXT",
     "E-DISCIPLINE-UNKNOWN", "E-SAFE-ONLY-LIN", "E-ATTR-PLACE", "E-ATTR-UNKNOWN",
     "E-TIER-BASE-NOGC", "E-IMPORT-NO-EXT", "E-UPWARD-IMPORT", "E-IMPORT-PATH",
     "E-IMPORT-READ",
 }
+TYPE_CODES = {
+    "E-ARITY", "E-ARG-TYPE", "E-UNDEFINED-VAR", "E-COND-NOT-BOOL",
+    "E-RETURN-TYPE", "E-ASSIGN-IMMUTABLE", "E-ASSIGN-TYPE", "E-TYPE-MISMATCH",
+    "E-DEP-UNDEFINED",
+}
+COVERED = RULE_CODES | TYPE_CODES
+
+# 负向样例：每条都期望 Stage 0 与 Stage 1 给出完全相同的诊断三元组。
+BAD_FIXTURES = {
+    # 第一批：规则层
+    "bad_module_name.linx": 'module wrong\nfn main() {}\n',
+    "bad_ext.linx": 'module bad_ext\nimport "missing.txt"\nfn main() {}\n',
+    "upward.lin": 'module upward\nimport "app.linx"\nfn main() {}\n',
+    "bad_path.linx": 'module bad_path\nimport "a\\\\b.lin"\nfn main() {}\n',
+    "safe_on_linx.linx": 'module safe_on_linx @safe\nfn main() {}\n',
+    "tier_base_on_lin.lin": 'module tier_base_on_lin @tier(base)\nfn main() {}\n',
+    "tier_unknown.linx": 'module tier_unknown @tier(nope)\nfn main() {}\n',
+    "attr_place.linx": 'module attr_place @inline\nfn main() {}\n',
+    "attr_unknown.linx": 'module attr_unknown @weird\nfn main() {}\n',
+    "disc_on_linx.linx": 'module disc_on_linx @tier(base, discipline=owned)\nfn main() {}\n',
+    "disc_unknown.lin": 'module disc_unknown @tier(discipline=magic)\nfn main() {}\n',
+    "missing_import.linx": 'module missing_import\nimport "no_such_file.lin"\nfn main() {}\n',
+    # 第二批：类型与调用
+    "arity.linx": (
+        'module arity\nfn add(a: i64, b: i64) -> i64 {\n    return a + b\n}\n'
+        'fn main() {\n    let x = add(1)\n    let y = add(1, 2, 3)\n}\n'
+    ),
+    "argtype.linx": (
+        'module argtype\nfn add(a: i64, b: i64) -> i64 {\n    return a + b\n}\n'
+        'fn main() {\n    let x = add("s", 2)\n}\n'
+    ),
+    "undef_use.linx": 'module undef_use\nfn main() {\n    let x = 1\n    println(y)\n}\n',
+    "undef_assign.linx": 'module undef_assign\nfn main() {\n    zz = 1\n}\n',
+    "cond.linx": (
+        'module cond\nfn main() {\n    if 1 {\n        println("a")\n    }\n'
+        '    while 0 {\n        break\n    }\n}\n'
+    ),
+    "cond_string.linx": 'module cond_string\nfn main() {\n    while "s" {\n        break\n    }\n}\n',
+    "ret.linx": (
+        'module ret\nfn f() -> i64 {\n    return "s"\n}\n'
+        'fn g() -> i64 {\n    "s"\n}\nfn main() {\n    let x = f()\n}\n'
+    ),
+    "ret_unit.linx": 'module ret_unit\nfn f() {\n    return 1\n}\nfn main() {\n    f()\n}\n',
+    "assign_immut.linx": (
+        'module assign_immut\nfn main() {\n    let x = 1\n    x = 2\n'
+        '    x += 1\n}\n'
+    ),
+    "assign_type.linx": 'module assign_type\nfn main() {\n    var x = 1\n    x = "s"\n}\n',
+    "let_type.linx": 'module let_type\nfn main() {\n    let x: i64 = "s"\n}\n',
+    "var_type.linx": 'module var_type\nfn main() {\n    var x: i64 = "s"\n}\n',
+    "multiline.linx": (
+        'module multiline\nfn add(a: i64, b: i64) -> i64 {\n    return a + b\n}\n'
+        'fn main() {\n    let x = add(\n        "s",\n        2\n    )\n'
+        '    let y = 1\n    y = 2\n}\n'
+    ),
+    "dep_call.linx": (
+        'module dep_call\nimport "helper.lin" as h\nfn main() {\n'
+        '    let a = h::yes("s")\n    let b = h::priv_fn(1)\n'
+        '    let c = h::yes(1, 2)\n    let d = zzz::unknown(1)\n}\n'
+    ),
+}
+
+# 正向样例：合法代码必须零诊断（验证新前端不会误报）。
+GOOD_FIXTURES = {
+    "valid_simple.linx": (
+        'module valid_simple\n'
+        'fn add(a: i64, b: i64) -> i64 {\n    return a + b\n}\n'
+        'fn fact(n: i64) -> i64 {\n    if n <= 1 {\n        return 1\n    }\n'
+        '    return n * fact(n - 1)\n}\n'
+        'fn pick(c: bool) -> i64 {\n    if c {\n        return 1\n'
+        '    } else if false {\n        return 2\n    } else {\n        return 3\n    }\n}\n'
+        'fn loops(n: i64) -> i64 {\n    var s = 0\n    var i = 0\n'
+        '    while i < n {\n        i = i + 1\n        if i % 2 == 0 {\n'
+        '            continue\n        }\n        s = s + i\n'
+        '        if s > 100 {\n            break\n        }\n    }\n    return s\n}\n'
+        'fn texts(a: string, b: string) -> string {\n    let c = a + b\n    return c\n}\n'
+        'fn main() {\n    let x = add(1, fact(4))\n    let y = pick(x > 3)\n'
+        '    let z = loops(10)\n    let t = texts("a", "b")\n'
+        '    println("{x} {y} {z} {t}")\n}\n'
+    ),
+    "hostile_constructs.linx": (
+        'module hostile_constructs\n'
+        'struct P {\n    x: i64,\n    y: i64,\n}\n'
+        'enum E {\n    A,\n    B(i64),\n}\n'
+        'fn use_match(v: Option<i64>) -> i64 {\n    match v {\n'
+        '        Some(n) => return n,\n        None => return 0,\n    }\n}\n'
+        'fn with_for(xs: Vec<i64>) -> i64 {\n    var s = 0\n'
+        '    for x in xs {\n        s += x\n    }\n    return s\n}\n'
+        'fn method_call(s: string) -> i64 {\n    return s.len()\n}\n'
+        'fn generic_id<T>(x: T) -> T {\n    return x\n}\n'
+        'fn main() {\n    let p = P { x: 1, y: 2 }\n    let a = generic_id(1)\n'
+        '    let n = method_call("abc")\n    println("{p.x} {a} {n}")\n}\n'
+    ),
+}
+
+HELPER_SRC = (
+    'module helper\n'
+    'pub fn yes(a: i64) -> i64 {\n    return a\n}\n'
+    'fn priv_fn(a: i64) -> i64 {\n    return a\n}\n'
+)
 
 
 def run(cmd):
     return subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=120)
+
+
+def norm_msg(msg):
+    """文件路径分隔符跨平台归一化：Windows 上 Stage 0 的 std::fs 错误会显示反斜杠，
+    Stage 1 统一用 `/`；仅归一化消息中的路径分隔符，不改变诊断语义。"""
+    return msg.replace("\\", "/")
 
 
 def stage0(path):
@@ -39,26 +150,27 @@ def stage0(path):
     except json.JSONDecodeError:
         return collections.Counter(), f"Stage 0 JSON 解析失败: {r.stdout[:200]} {r.stderr[:200]}"
     return collections.Counter(
-        (int(d.get("line", 0)), d["code"]) for d in arr if d.get("code") in COVERED
+        (int(d.get("line", 0)), d["code"], norm_msg(d.get("message", "")))
+        for d in arr if d.get("code") in COVERED
     ), ""
 
 
 def stage1(path):
     r = run([str(LINX), "run", str(FRONT), "--", str(path)])
     if r.returncode != 0:
-        return collections.Counter(), f"Stage 1 运行失败: {r.stderr.strip()[:200]}"
-    pairs = []
+        return collections.Counter(), f"Stage 1 运行失败: {r.stderr.strip()[:300]}"
+    triples = []
     for line in r.stdout.splitlines():
         parts = line.split(" ", 2)
-        if len(parts) < 2:
+        if len(parts) < 3:
             continue
         try:
             ln = int(parts[0])
         except ValueError:
             continue
         if parts[1] in COVERED:
-            pairs.append((ln, parts[1]))
-    return collections.Counter(pairs), ""
+            triples.append((ln, parts[1], norm_msg(parts[2])))
+    return collections.Counter(triples), ""
 
 
 def main():
@@ -68,32 +180,25 @@ def main():
 
     cases = []
     for p in sorted((ROOT / "examples").rglob("*.lin")) + sorted((ROOT / "examples").rglob("*.linx")):
-        cases.append((p.relative_to(ROOT).as_posix(), p))
+        cases.append(("example/" + p.relative_to(ROOT).as_posix(), p))
 
     tmp = Path(tempfile.mkdtemp(prefix="stage1_diff_"))
-    fixtures = {
-        "bad_module_name.linx": 'module wrong\nfn main() {}\n',
-        "bad_ext.linx": 'module bad_ext\nimport "missing.txt"\nfn main() {}\n',
-        "upward.lin": 'module upward\nimport "app.linx"\nfn main() {}\n',
-        "bad_path.linx": 'module bad_path\nimport "a\\\\b.lin"\nfn main() {}\n',
-        "safe_on_linx.linx": 'module safe_on_linx @safe\nfn main() {}\n',
-        "tier_base_on_lin.lin": 'module tier_base_on_lin @tier(base)\nfn main() {}\n',
-        "tier_unknown.linx": 'module tier_unknown @tier(nope)\nfn main() {}\n',
-        "attr_place.linx": 'module attr_place @inline\nfn main() {}\n',
-        "attr_unknown.linx": 'module attr_unknown @weird\nfn main() {}\n',
-        "disc_on_linx.linx": 'module disc_on_linx @tier(base, discipline=owned)\nfn main() {}\n',
-        "disc_unknown.lin": 'module disc_unknown @tier(discipline=magic)\nfn main() {}\n',
-        "missing_import.linx": 'module missing_import\nimport "no_such_file.lin"\nfn main() {}\n',
-    }
-    for name, src in fixtures.items():
+    (tmp / "helper.lin").write_text(HELPER_SRC, encoding="utf-8")
+    for name, src in BAD_FIXTURES.items():
         p = tmp / name
         p.write_text(src, encoding="utf-8")
-        cases.append((f"fixture/{name}", p))
+        cases.append((f"bad/{name}", p))
+    for name, src in GOOD_FIXTURES.items():
+        p = tmp / name
+        p.write_text(src, encoding="utf-8")
+        cases.append((f"good/{name}", p))
 
     failed = 0
+    diag_total = 0
     for label, path in cases:
         c0, e0 = stage0(path)
         c1, e1 = stage1(path)
+        diag_total += sum(c0.values())
         if e0 or e1 or c0 != c1:
             failed += 1
             print(f"[FAIL] {label}")
@@ -106,7 +211,16 @@ def main():
                 print(f"  Stage 1: {sorted(c1.items())}")
         else:
             print(f"[PASS] {label}  ({sum(c0.values())} covered diag)")
-    print(f"\n结果：{len(cases) - failed}/{len(cases)} 通过；覆盖码 {len(COVERED)} 个")
+
+    n_bad = len(BAD_FIXTURES)
+    n_good = len(GOOD_FIXTURES)
+    n_ex = len(cases) - n_bad - n_good
+    print(
+        f"\n结果：{len(cases) - failed}/{len(cases)} 通过"
+        f"（示例 {n_ex} / 负向 {n_bad} / 正向 {n_good}）；"
+        f"覆盖码 {len(COVERED)} 个（规则层 {len(RULE_CODES)} + 类型层 {len(TYPE_CODES)}）；"
+        f"比对三元组 (line, code, message) 共 {diag_total} 条"
+    )
     return 0 if failed == 0 else 1
 
 

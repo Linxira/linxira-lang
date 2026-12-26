@@ -1,7 +1,9 @@
-// Stage 1 第一批：用 Linxira B 子集写的编译器前端子集。
-// 范围：模块头解析、import 规则层、跨模块 pub fn 签名登记与最小 resolver。
+// Stage 1 第一批 + 第二批：用 Linxira B 子集写的编译器前端子集。
+// 第一批：模块头解析、import 规则层、跨模块 pub fn 签名登记与最小 resolver。
+// 第二批：token 级子集词法/签名/语句与表达式解析、类型检查（let 标注、赋值、调用元数/参数类型、
+//         条件、return/尾表达式、未定义变量、跨模块 pub fn 调用解析）。
 // 按 RFC 0004 §4 Stage 1 与 Stage 0 (linx check) 做差分测试：
-// 对覆盖范围内的错误码与行号，输出 "<line> <CODE> <message>"。
+// 对覆盖范围内的错误码、行号与消息，输出 "<line> <CODE> <message>"。
 // 本文件不是编译器自建（不编译自身），仅作第一次自举尝试的前端种子。
 module front
 
@@ -31,6 +33,74 @@ struct Diag {
 struct ParseResult {
     parsed: Mod,
     diags: Vec<Diag>,
+}
+
+// ---- 第二批：token、签名、类型检查所需的数据结构 ----
+
+struct Tok {
+    kind: string,
+    text: string,
+    line: i64,
+}
+
+struct Local {
+    name: string,
+    ty: string,
+    mutable: bool,
+}
+
+struct FnSig {
+    name: string,
+    params: Vec<string>,
+    pnames: Vec<string>,
+    ret: string,
+    exported: bool,
+    bstart: i64,
+    bend: i64,
+}
+
+struct Dep {
+    modname: string,
+    fns: Vec<FnSig>,
+}
+
+struct SigR {
+    ok: bool,
+    pos: i64,
+    sig: FnSig,
+}
+
+struct PInfo {
+    name: string,
+    ty: string,
+}
+
+struct ER {
+    ty: string,
+    pos: i64,
+    ok: bool,
+}
+
+struct AR {
+    types: Vec<string>,
+    pos: i64,
+    ok: bool,
+}
+
+struct BR {
+    pos: i64,
+    ok: bool,
+}
+
+struct Ctx {
+    toks: Vec<Tok>,
+    label: string,
+    ret: string,
+    locals: Vec<Local>,
+    fns: Vec<FnSig>,
+    decls: Vec<string>,
+    deps: Vec<Dep>,
+    out: Vec<Diag>,
 }
 
 fn ch(s: string, i: i64) -> string {
@@ -344,13 +414,395 @@ fn check_rules(m: Mod) -> Vec<Diag> {
     return diags
 }
 
-// 递归解析直接依赖并登记其 pub fn 签名；返回累计诊断与签名表。
-fn resolve_deps(path: string, src: string, depth: i64, diags: Vec<Diag>, sigs: Vec<string>) {
+fn has_str(v: Vec<string>, s: string) -> bool {
+    for x in v {
+        if x == s {
+            return true
+        }
+    }
+    return false
+}
+
+// ---- 第二批：子集词法 ----
+
+fn is_digit(c: string) -> bool {
+    return c == "0" || c == "1" || c == "2" || c == "3" || c == "4"
+        || c == "5" || c == "6" || c == "7" || c == "8" || c == "9"
+}
+
+fn is_alpha(c: string) -> bool {
+    return c == "_" || (c >= "a" && c <= "z") || (c >= "A" && c <= "Z")
+}
+
+fn is_alnum(c: string) -> bool {
+    return is_alpha(c) || is_digit(c)
+}
+
+fn is_ws(c: string) -> bool {
+    return c == " " || c == "\t" || c == "\n" || c == "\r"
+}
+
+fn is_op2(s: string) -> bool {
+    if s == "::" || s == "->" || s == "==" || s == "!=" || s == "<=" || s == ">=" {
+        return true
+    }
+    if s == "&&" || s == "||" || s == "+=" || s == "-=" || s == "*=" || s == "/=" {
+        return true
+    }
+    if s == "%=" || s == ".." || s == "=>" {
+        return true
+    }
+    return false
+}
+
+fn lex(src: string) -> Vec<Tok> {
+    var toks: Vec<Tok> = Vec::new()
+    var i = 0
+    var line = 1
+    let n = src.len()
+    while i < n {
+        let c = ch(src, i)
+        if c == "\n" {
+            line = line + 1
+            i = i + 1
+            continue
+        }
+        if is_ws(c) {
+            i = i + 1
+            continue
+        }
+        if c == "/" && ch(src, i + 1) == "/" {
+            while i < n && ch(src, i) != "\n" {
+                i = i + 1
+            }
+            continue
+        }
+        if is_alpha(c) {
+            var j = i
+            while j < n && is_alnum(ch(src, j)) {
+                j = j + 1
+            }
+            toks.push(Tok { kind: "id", text: src.slice(i, j), line: line })
+            i = j
+            continue
+        }
+        if is_digit(c) {
+            var j = i
+            while j < n && (is_alnum(ch(src, j))) {
+                j = j + 1
+            }
+            toks.push(Tok { kind: "num", text: src.slice(i, j), line: line })
+            i = j
+            continue
+        }
+        if c == "\"" {
+            var j = i + 1
+            while j < n {
+                let d = ch(src, j)
+                if d == "\\" {
+                    j = j + 2
+                    continue
+                }
+                if d == "\"" {
+                    j = j + 1
+                    break
+                }
+                j = j + 1
+            }
+            toks.push(Tok { kind: "str", text: "\"\"", line: line })
+            i = j
+            continue
+        }
+        if c == "'" {
+            // 字符字面量：跳过 'x' 或 '\n'；类型按 any 处理（本批不覆盖 char 检查）。
+            var j = i + 1
+            if j < n {
+                if ch(src, j) == "\\" {
+                    j = j + 2
+                } else {
+                    j = j + 1
+                }
+            }
+            if j < n && ch(src, j) == "'" {
+                j = j + 1
+            }
+            toks.push(Tok { kind: "chr", text: "''", line: line })
+            i = j
+            continue
+        }
+        if i + 2 < n && src.slice(i, i + 3) == "..=" {
+            toks.push(Tok { kind: "op", text: "..=", line: line })
+            i = i + 3
+            continue
+        }
+        if i + 1 < n {
+            let two = src.slice(i, i + 2)
+            if is_op2(two) {
+                toks.push(Tok { kind: "op", text: two, line: line })
+                i = i + 2
+                continue
+            }
+        }
+        toks.push(Tok { kind: "op", text: c, line: line })
+        i = i + 1
+    }
+    return toks
+}
+
+fn skip_pair(toks: Vec<Tok>, i: i64, open: string, close: string) -> i64 {
+    var depth = 0
+    var j = i
+    let n = toks.len()
+    while j < n {
+        let t = toks[j].text
+        if t == open {
+            depth = depth + 1
+        }
+        if t == close {
+            depth = depth - 1
+            if depth == 0 {
+                return j
+            }
+        }
+        j = j + 1
+    }
+    return -1
+}
+
+fn join_toks(toks: Vec<Tok>, a: i64, b: i64) -> string {
+    var s = ""
+    var i = a
+    while i < b {
+        s = s + toks[i].text
+        i = i + 1
+    }
+    return s
+}
+
+fn map_ty(s: string) -> string {
+    if s == "i64" {
+        return "i64"
+    }
+    if s == "string" {
+        return "string"
+    }
+    if s == "bool" {
+        return "bool"
+    }
+    if s == "()" {
+        return "unit"
+    }
+    return "any"
+}
+
+fn dummy_sig() -> FnSig {
+    return FnSig {
+        name: "",
+        params: Vec::new(),
+        pnames: Vec::new(),
+        ret: "unit",
+        exported: false,
+        bstart: 0,
+        bend: 0,
+    }
+}
+
+fn parse_param(toks: Vec<Tok>, a: i64, b: i64) -> PInfo {
+    var i = a
+    var depth = 0
+    var colon = -1
+    while i < b {
+        let t = toks[i].text
+        if t == "(" || t == "[" || t == "<" {
+            depth = depth + 1
+        }
+        if t == ")" || t == "]" || t == ">" {
+            depth = depth - 1
+        }
+        if t == ":" && depth == 0 && colon < 0 {
+            colon = i
+        }
+        i = i + 1
+    }
+    if colon <= a {
+        // 无类型标注（如 self 接收者或无法识别的参数）：名字取最后出现的标识符，类型 any。
+        return PInfo { name: "", ty: "any" }
+    }
+    var name = ""
+    var ni = colon - 1
+    if ni >= a && toks[ni].kind == "id" {
+        name = toks[ni].text
+    }
+    var ty = map_ty(join_toks(toks, colon + 1, b))
+    return PInfo { name: name, ty: ty }
+}
+
+fn parse_sig(toks: Vec<Tok>, fi: i64) -> SigR {
+    let n = toks.len()
+    var exported = false
+    if fi > 0 && toks[fi - 1].text == "pub" {
+        exported = true
+    }
+    var k = fi + 1
+    if k >= n || toks[k].kind != "id" {
+        return SigR { ok: false, pos: fi + 1, sig: dummy_sig() }
+    }
+    let name = toks[k].text
+    var generic = false
+    k = k + 1
+    if k < n && toks[k].text == "<" {
+        let gclose = skip_pair(toks, k, "<", ">")
+        if gclose < 0 {
+            return SigR { ok: false, pos: fi + 1, sig: dummy_sig() }
+        }
+        generic = true
+        k = gclose + 1
+    }
+    if k >= n || toks[k].text != "(" {
+        return SigR { ok: false, pos: fi + 1, sig: dummy_sig() }
+    }
+    let pclose = skip_pair(toks, k, "(", ")")
+    if pclose < 0 {
+        return SigR { ok: false, pos: fi + 1, sig: dummy_sig() }
+    }
+    var params: Vec<string> = Vec::new()
+    var pnames: Vec<string> = Vec::new()
+    var j = k + 1
+    var pstart = j
+    var depth = 0
+    while j < pclose {
+        let t = toks[j].text
+        if t == "(" || t == "[" || t == "<" {
+            depth = depth + 1
+        }
+        if t == ")" || t == "]" || t == ">" {
+            depth = depth - 1
+        }
+        if t == "," && depth == 0 {
+            let pi = parse_param(toks, pstart, j)
+            params.push(pi.ty)
+            pnames.push(pi.name)
+            pstart = j + 1
+        }
+        j = j + 1
+    }
+    if pstart < pclose {
+        let pi2 = parse_param(toks, pstart, pclose)
+        params.push(pi2.ty)
+        pnames.push(pi2.name)
+    }
+
+    k = pclose + 1
+    var ret = "unit"
+    if k < n && toks[k].text == "->" {
+        k = k + 1
+        let rstart = k
+        var rdepth = 0
+        while k < n {
+            let t = toks[k].text
+            if t == "(" || t == "[" || t == "<" {
+                rdepth = rdepth + 1
+            }
+            if t == ")" || t == "]" || t == ">" {
+                rdepth = rdepth - 1
+            }
+            if t == "{{" && rdepth == 0 {
+                break
+            }
+            k = k + 1
+        }
+        ret = map_ty(join_toks(toks, rstart, k))
+    }
+    if k >= n || toks[k].text != "{{" {
+        return SigR { ok: false, pos: fi + 1, sig: dummy_sig() }
+    }
+    let bclose = skip_pair(toks, k, "{{", "}}")
+    if bclose < 0 {
+        return SigR { ok: false, pos: fi + 1, sig: dummy_sig() }
+    }
+    if generic {
+        var gi = 0
+        while gi < params.len() {
+            params[gi] = "any"
+            gi = gi + 1
+        }
+        ret = "any"
+    }
+    let sig = FnSig {
+        name: name,
+        params: params,
+        pnames: pnames,
+        ret: ret,
+        exported: exported,
+        bstart: k + 1,
+        bend: bclose,
+    }
+    return SigR { ok: true, pos: bclose + 1, sig: sig }
+}
+
+fn closer_of(t: string) -> string {
+    if t == "(" {
+        return ")"
+    }
+    if t == "[" {
+        return "]"
+    }
+    return "}}"
+}
+
+// 扫描顶层项：收集 fn 签名（跳过 spec fn 与 impl 内方法），并记录顶层声明名（const/static/type/struct/enum/trait）。
+fn collect_fns(toks: Vec<Tok>, fns: Vec<FnSig>, decls: Vec<string>) {
+    let n = toks.len()
+    var i = 0
+    while i < n {
+        let t = toks[i].text
+        if t == "fn" {
+            var is_spec = false
+            if i > 0 && (toks[i - 1].text == "spec" || toks[i - 1].text == "unsafe") {
+                is_spec = true
+            }
+            let sr = parse_sig(toks, i)
+            if sr.ok {
+                if is_spec {
+                    decls.push(sr.sig.name)
+                } else {
+                    fns.push(sr.sig)
+                }
+                i = sr.pos
+            } else {
+                i = i + 1
+            }
+            continue
+        }
+        if t == "const" || t == "static" || t == "type" || t == "struct"
+            || t == "enum" || t == "trait" {
+            if i + 1 < n && toks[i + 1].kind == "id" {
+                decls.push(toks[i + 1].text)
+            }
+            i = i + 1
+            continue
+        }
+        if t == "{{" || t == "(" || t == "[" {
+            let j = skip_pair(toks, i, t, closer_of(t))
+            if j < 0 {
+                break
+            }
+            i = j + 1
+            continue
+        }
+        i = i + 1
+    }
+}
+
+// ---- 第二批：依赖的 pub fn 签名（resolver 种子扩展） ----
+
+fn resolve_deps(path: string, src: string, depth: i64, diags: Vec<Diag>, deps: Vec<Dep>, seen: Vec<string>) {
     if depth > 8 {
         return
     }
     let pr = parse_module(path, src)
-    let m = pr.parsed    for d in check_rules(m) {
+    let m = pr.parsed
+    for d in check_rules(m) {
         diags.push(d)
     }
     let dir = dir_of(path)
@@ -365,16 +817,724 @@ fn resolve_deps(path: string, src: string, depth: i64, diags: Vec<Diag>, sigs: V
         let target = join_path(dir, imp.path)
         match read_file(target) {
             Ok(child_src) => {
-                resolve_deps(target, child_src, depth + 1, diags, sigs)
+                if !has_str(seen, target) {
+                    seen.push(target)
+                    var key = stem_of(imp.path)
+                    if imp.alias != "" {
+                        key = imp.alias
+                    }
+                    var cfns: Vec<FnSig> = Vec::new()
+                    var cdecls: Vec<string> = Vec::new()
+                    let ctoks = lex(child_src)
+                    collect_fns(ctoks, cfns, cdecls)
+                    var exports: Vec<FnSig> = Vec::new()
+                    for f in cfns {
+                        if f.exported {
+                            exports.push(f)
+                        }
+                    }
+                    deps.push(Dep { modname: key, fns: exports })
+                    resolve_deps(target, child_src, depth + 1, diags, deps, seen)
+                }
             }
             Err(e) => {
                 push_diag(diags, "E-IMPORT-READ", imp.line,
-                    "无法读取导入模块 `" + imp.path + "`（解析路径 " + target + "）：" + e)
+                    "import \"" + imp.path + "\": 无法读取导入模块 `" + imp.path
+                    + "`（解析路径 " + target + "）：" + e)
             }
         }
     }
-    for f in m.pub_fns {
-        sigs.push(m.mod_name + "::" + f)
+}
+
+// ---- 第二批：类型检查 ----
+
+fn disp_ty(t: string) -> string {
+    if t == "i64" {
+        return "整数"
+    }
+    if t == "unit" {
+        return "()"
+    }
+    if t == "any" {
+        return "?"
+    }
+    return t
+}
+
+fn upper_start(s: string) -> bool {
+    let c = ch(s, 0)
+    return c >= "A" && c <= "Z"
+}
+
+fn find_local(locs: Vec<Local>, name: string) -> i64 {
+    var i = locs.len() - 1
+    while i >= 0 {
+        if locs[i].name == name {
+            return i
+        }
+        i = i - 1
+    }
+    return -1
+}
+
+fn er_err(i: i64) -> ER {
+    return ER { ty: "any", pos: i, ok: false }
+}
+
+fn er(ty: string, pos: i64) -> ER {
+    return ER { ty: ty, pos: pos, ok: true }
+}
+
+fn br_err(i: i64) -> BR {
+    return BR { pos: i, ok: false }
+}
+
+// 下一个 token 是否与上一 token 在同一行（用于无分号语言的语句边界判断）。
+fn same_line_next(c: Ctx, pos: i64, e: i64) -> bool {
+    if pos >= e || pos <= 0 {
+        return false
+    }
+    return c.toks[pos].line == c.toks[pos - 1].line
+}
+
+fn is_rel_op(t: string) -> bool {
+    return t == "<" || t == "<=" || t == ">" || t == ">="
+}
+
+fn is_eq_op(t: string) -> bool {
+    return t == "==" || t == "!="
+}
+
+fn is_assign_op(t: string) -> bool {
+    return t == "=" || t == "+=" || t == "-=" || t == "*=" || t == "/=" || t == "%="
+}
+
+fn arith_ty(op: string, l: string, r: string) -> string {
+    if op == "+" && l == "string" && r == "string" {
+        return "string"
+    }
+    if l == "i64" && r == "i64" {
+        return "i64"
+    }
+    return "any"
+}
+
+fn check_args(c: Ctx, disp: string, params: Vec<string>, args: Vec<string>, line: i64) {
+    if args.len() != params.len() {
+        push_diag(c.out, "E-ARITY", line,
+            c.label + ": 调用 `" + disp + "` 需要 " + i64_str(params.len())
+            + " 个参数，给了 " + i64_str(args.len()) + " 个")
+        return
+    }
+    var i = 0
+    while i < args.len() {
+        let p = params[i]
+        let a = args[i]
+        if p != "any" && a != "any" && p != a {
+            push_diag(c.out, "E-ARG-TYPE", line,
+                c.label + ": 调用 `" + disp + "` 的第 " + i64_str(i + 1)
+                + " 个参数：期望 `" + disp_ty(p) + "`，得到 `" + disp_ty(a) + "`")
+        }
+        i = i + 1
+    }
+}
+
+fn check_cond(c: Ctx, kw: string, ty: string, line: i64) {
+    if ty != "any" && ty != "bool" {
+        push_diag(c.out, "E-COND-NOT-BOOL", line,
+            c.label + ": " + kw + " 条件：期望 `bool`，得到 `" + disp_ty(ty) + "`")
+    }
+}
+
+fn parse_args(c: Ctx, j: i64, lim: i64, line: i64) -> AR {
+    var types: Vec<string> = Vec::new()
+    if j < lim && c.toks[j].text == ")" {
+        return AR { types: types, pos: j + 1, ok: true }
+    }
+    var pos = j
+    while pos < lim {
+        let e = parse_expr(c, pos, lim, line)
+        if !e.ok {
+            return AR { types: types, pos: e.pos, ok: false }
+        }
+        types.push(e.ty)
+        pos = e.pos
+        if pos < lim && c.toks[pos].text == "," {
+            pos = pos + 1
+            continue
+        }
+        if pos < lim && c.toks[pos].text == ")" {
+            return AR { types: types, pos: pos + 1, ok: true }
+        }
+        return AR { types: types, pos: pos, ok: false }
+    }
+    return AR { types: types, pos: pos, ok: false }
+}
+
+fn parse_call(c: Ctx, name: string, j: i64, lim: i64, line: i64) -> ER {
+    let ar = parse_args(c, j, lim, line)
+    if !ar.ok {
+        return er_err(ar.pos)
+    }
+    var idx = -1
+    var k = 0
+    while k < c.fns.len() {
+        if c.fns[k].name == name {
+            idx = k
+        }
+        k = k + 1
+    }
+    if idx < 0 {
+        // 未知函数（含内建与外部）：与 Stage 0 一致，宽松处理，只检查实参本身。
+        return er("any", ar.pos)
+    }
+    let f = c.fns[idx]
+    check_args(c, name, f.params, ar.types, line)
+    return er(f.ret, ar.pos)
+}
+
+fn parse_path_call(c: Ctx, mname: string, fname: string, j: i64, lim: i64, line: i64) -> ER {
+    let ar = parse_args(c, j, lim, line)
+    if !ar.ok {
+        return er_err(ar.pos)
+    }
+    var di = -1
+    var k = 0
+    while k < c.deps.len() {
+        if c.deps[k].modname == mname {
+            di = k
+        }
+        k = k + 1
+    }
+    if di < 0 {
+        return er("any", ar.pos)
+    }
+    let dep = c.deps[di]
+    var fi = -1
+    k = 0
+    while k < dep.fns.len() {
+        if dep.fns[k].name == fname {
+            fi = k
+        }
+        k = k + 1
+    }
+    if fi < 0 {
+        push_diag(c.out, "E-DEP-UNDEFINED", line,
+            c.label + ": 模块 `" + mname + "` 没有导出函数 `" + fname + "`")
+        return er("any", ar.pos)
+    }
+    let f = dep.fns[fi]
+    check_args(c, mname + "::" + fname, f.params, ar.types, line)
+    return er(f.ret, ar.pos)
+}
+
+fn parse_primary(c: Ctx, i: i64, lim: i64, line: i64) -> ER {
+    if i >= lim {
+        return er_err(i)
+    }
+    let t = c.toks[i]
+    if t.kind == "num" {
+        return er("i64", i + 1)
+    }
+    if t.kind == "str" {
+        return er("string", i + 1)
+    }
+    if t.kind == "chr" {
+        return er("any", i + 1)
+    }
+    if t.text == "true" || t.text == "false" {
+        return er("bool", i + 1)
+    }
+    if t.kind == "id" {
+        if i + 3 < lim && c.toks[i + 1].text == "::" && c.toks[i + 2].kind == "id"
+            && c.toks[i + 3].text == "(" {
+            return parse_path_call(c, t.text, c.toks[i + 2].text, i + 4, lim, line)
+        }
+        if i + 1 < lim && c.toks[i + 1].text == "(" {
+            return parse_call(c, t.text, i + 2, lim, line)
+        }
+        let idx = find_local(c.locals, t.text)
+        if idx >= 0 {
+            return er(c.locals[idx].ty, i + 1)
+        }
+        if has_str(c.decls, t.text) {
+            return er("any", i + 1)
+        }
+        var isfn = false
+        for f in c.fns {
+            if f.name == t.text {
+                isfn = true
+            }
+        }
+        if isfn {
+            return er("any", i + 1)
+        }
+        if upper_start(t.text) || t.text == "self" || t.text == "_" {
+            return er("any", i + 1)
+        }
+        push_diag(c.out, "E-UNDEFINED-VAR", line,
+            c.label + ": 未定义的变量 `" + t.text + "`")
+        return er("any", i + 1)
+    }
+    if t.text == "(" {
+        if i + 1 < lim && c.toks[i + 1].text == ")" {
+            return er("unit", i + 2)
+        }
+        let e = parse_expr(c, i + 1, lim, line)
+        if !e.ok {
+            return e
+        }
+        if e.pos >= lim || c.toks[e.pos].text != ")" {
+            return er_err(e.pos)
+        }
+        return er(e.ty, e.pos + 1)
+    }
+    return er_err(i)
+}
+
+fn parse_unary(c: Ctx, i: i64, lim: i64, line: i64) -> ER {
+    if i < lim {
+        let t = c.toks[i].text
+        if t == "-" || t == "+" {
+            let e = parse_unary(c, i + 1, lim, line)
+            if !e.ok {
+                return er_err(i)
+            }
+            if e.ty == "i64" {
+                return er("i64", e.pos)
+            }
+            return er("any", e.pos)
+        }
+        if t == "!" {
+            let e2 = parse_unary(c, i + 1, lim, line)
+            if !e2.ok {
+                return er_err(i)
+            }
+            if e2.ty == "bool" {
+                return er("bool", e2.pos)
+            }
+            return er("any", e2.pos)
+        }
+    }
+    return parse_primary(c, i, lim, line)
+}
+
+fn parse_mul(c: Ctx, i: i64, lim: i64, line: i64) -> ER {
+    var l = parse_unary(c, i, lim, line)
+    if !l.ok {
+        return l
+    }
+    var pos = l.pos
+    var ty = l.ty
+    while pos < lim && (c.toks[pos].text == "*" || c.toks[pos].text == "/" || c.toks[pos].text == "%") {
+        let op = c.toks[pos].text
+        let r = parse_unary(c, pos + 1, lim, line)
+        if !r.ok {
+            return er_err(pos)
+        }
+        ty = arith_ty(op, ty, r.ty)
+        pos = r.pos
+    }
+    return er(ty, pos)
+}
+
+fn parse_add(c: Ctx, i: i64, lim: i64, line: i64) -> ER {
+    var l = parse_mul(c, i, lim, line)
+    if !l.ok {
+        return l
+    }
+    var pos = l.pos
+    var ty = l.ty
+    while pos < lim && (c.toks[pos].text == "+" || c.toks[pos].text == "-") {
+        let op = c.toks[pos].text
+        let r = parse_mul(c, pos + 1, lim, line)
+        if !r.ok {
+            return er_err(pos)
+        }
+        ty = arith_ty(op, ty, r.ty)
+        pos = r.pos
+    }
+    return er(ty, pos)
+}
+
+fn parse_rel(c: Ctx, i: i64, lim: i64, line: i64) -> ER {
+    var l = parse_add(c, i, lim, line)
+    if !l.ok {
+        return l
+    }
+    var pos = l.pos
+    var ty = l.ty
+    while pos < lim && is_rel_op(c.toks[pos].text) {
+        let r = parse_add(c, pos + 1, lim, line)
+        if !r.ok {
+            return er_err(pos)
+        }
+        if ty == "any" || r.ty == "any" || ty == r.ty {
+            ty = "bool"
+        } else {
+            ty = "any"
+        }
+        pos = r.pos
+    }
+    return er(ty, pos)
+}
+
+fn parse_eq(c: Ctx, i: i64, lim: i64, line: i64) -> ER {
+    var l = parse_rel(c, i, lim, line)
+    if !l.ok {
+        return l
+    }
+    var pos = l.pos
+    var ty = l.ty
+    while pos < lim && is_eq_op(c.toks[pos].text) {
+        let r = parse_rel(c, pos + 1, lim, line)
+        if !r.ok {
+            return er_err(pos)
+        }
+        if ty == "any" || r.ty == "any" || ty == r.ty {
+            ty = "bool"
+        } else {
+            ty = "any"
+        }
+        pos = r.pos
+    }
+    return er(ty, pos)
+}
+
+fn parse_and(c: Ctx, i: i64, lim: i64, line: i64) -> ER {
+    var l = parse_eq(c, i, lim, line)
+    if !l.ok {
+        return l
+    }
+    var pos = l.pos
+    var ty = l.ty
+    while pos < lim && c.toks[pos].text == "&&" {
+        let r = parse_eq(c, pos + 1, lim, line)
+        if !r.ok {
+            return er_err(pos)
+        }
+        if (ty == "bool" || ty == "any") && (r.ty == "bool" || r.ty == "any") {
+            ty = "bool"
+        } else {
+            ty = "any"
+        }
+        pos = r.pos
+    }
+    return er(ty, pos)
+}
+
+fn parse_or(c: Ctx, i: i64, lim: i64, line: i64) -> ER {
+    var l = parse_and(c, i, lim, line)
+    if !l.ok {
+        return l
+    }
+    var pos = l.pos
+    var ty = l.ty
+    while pos < lim && c.toks[pos].text == "||" {
+        let r = parse_and(c, pos + 1, lim, line)
+        if !r.ok {
+            return er_err(pos)
+        }
+        if (ty == "bool" || ty == "any") && (r.ty == "bool" || r.ty == "any") {
+            ty = "bool"
+        } else {
+            ty = "any"
+        }
+        pos = r.pos
+    }
+    return er(ty, pos)
+}
+
+fn parse_expr(c: Ctx, i: i64, lim: i64, line: i64) -> ER {
+    return parse_or(c, i, lim, line)
+}
+
+fn check_if(c: Ctx, pos: i64, e: i64, ret: string) -> BR {
+    let stmt_line = c.toks[pos].line
+    let cond = parse_expr(c, pos + 1, e, stmt_line)
+    if !cond.ok {
+        return br_err(pos)
+    }
+    check_cond(c, "if", cond.ty, stmt_line)
+    var q2 = cond.pos
+    if q2 >= e || c.toks[q2].text != "{{" {
+        return br_err(q2)
+    }
+    let bclose = skip_pair(c.toks, q2, "{{", "}}")
+    if bclose < 0 || bclose > e {
+        return br_err(q2)
+    }
+    let r1 = check_block(c, q2 + 1, bclose, "")
+    if !r1.ok {
+        return br_err(q2)
+    }
+    q2 = bclose + 1
+    if q2 < e && c.toks[q2].text == "else" {
+        if q2 + 1 < e && c.toks[q2 + 1].text == "if" {
+            let r2 = check_if(c, q2 + 1, e, "")
+            if !r2.ok {
+                return br_err(q2)
+            }
+            q2 = r2.pos
+        } else if q2 + 1 < e && c.toks[q2 + 1].text == "{{" {
+            let bc2 = skip_pair(c.toks, q2 + 1, "{{", "}}")
+            if bc2 < 0 || bc2 > e {
+                return br_err(q2)
+            }
+            let r3 = check_block(c, q2 + 2, bc2, "")
+            if !r3.ok {
+                return br_err(q2)
+            }
+            q2 = bc2 + 1
+        } else {
+            return br_err(q2)
+        }
+    }
+    // 位于函数体尾部的 if 链若出现在非 unit 返回的函数里，可能承担尾表达式类型：
+    // 本批保守跳过该函数（不产生可能的误报）。
+    if q2 == e && ret != "" && ret != "unit" && ret != "any" {
+        return br_err(q2)
+    }
+    return BR { pos: q2, ok: true }
+}
+
+fn check_block(c: Ctx, i: i64, e: i64, ret: string) -> BR {
+    let base = c.locals.len()
+    var pos = i
+    while pos < e {
+        let stmt_line = c.toks[pos].line
+        let wt = c.toks[pos]
+        if wt.text == "let" || wt.text == "var" {
+            if pos + 1 >= e || c.toks[pos + 1].kind != "id" {
+                c.locals.truncate(base)
+                return br_err(pos)
+            }
+            let vname = c.toks[pos + 1].text
+            var p2 = pos + 2
+            var ann = ""
+            if p2 < e && c.toks[p2].text == ":" {
+                let astart = p2 + 1
+                var q = astart
+                var depth = 0
+                while q < e {
+                    let tx = c.toks[q].text
+                    if tx == "(" || tx == "[" || tx == "<" {
+                        depth = depth + 1
+                    }
+                    if tx == ")" || tx == "]" || tx == ">" {
+                        depth = depth - 1
+                    }
+                    if tx == "=" && depth == 0 {
+                        break
+                    }
+                    q = q + 1
+                }
+                if q >= e {
+                    c.locals.truncate(base)
+                    return br_err(pos)
+                }
+                ann = map_ty(join_toks(c.toks, astart, q))
+                p2 = q
+            }
+            if p2 >= e || c.toks[p2].text != "=" {
+                c.locals.truncate(base)
+                return br_err(pos)
+            }
+            let ex = parse_expr(c, p2 + 1, e, stmt_line)
+            if !ex.ok {
+                c.locals.truncate(base)
+                return br_err(pos)
+            }
+            var bty = ex.ty
+            if ann != "" && ann != "any" {
+                if bty != "any" && bty != ann {
+                    push_diag(c.out, "E-TYPE-MISMATCH", stmt_line,
+                        c.label + ": `" + wt.text + "` 绑定的初始值：期望 `" + disp_ty(ann)
+                        + "`，得到 `" + disp_ty(bty) + "`")
+                }
+                bty = ann
+            }
+            let is_var = wt.text == "var"
+            c.locals.push(Local { name: vname, ty: bty, mutable: is_var })
+            pos = ex.pos
+            if pos < e && c.toks[pos].text == ";" {
+                pos = pos + 1
+                continue
+            }
+            if pos >= e || !same_line_next(c, pos, e) {
+                continue
+            }
+            c.locals.truncate(base)
+            return br_err(pos)
+        }
+        if wt.text == "return" {
+            var ex2 = ER { ty: "unit", pos: pos + 1, ok: true }
+            if pos + 1 < e && c.toks[pos + 1].text != ";" {
+                ex2 = parse_expr(c, pos + 1, e, stmt_line)
+                if !ex2.ok {
+                    c.locals.truncate(base)
+                    return br_err(pos)
+                }
+            }
+            if c.ret != "any" && ex2.ty != "any" && ex2.ty != c.ret {
+                push_diag(c.out, "E-RETURN-TYPE", stmt_line,
+                    c.label + ": return 表达式：期望 `" + disp_ty(c.ret)
+                    + "`，得到 `" + disp_ty(ex2.ty) + "`")
+            }
+            pos = ex2.pos
+            if pos < e && c.toks[pos].text == ";" {
+                pos = pos + 1
+                continue
+            }
+            if pos >= e || !same_line_next(c, pos, e) {
+                continue
+            }
+            c.locals.truncate(base)
+            return br_err(pos)
+        }
+        if wt.text == "if" {
+            let r = check_if(c, pos, e, ret)
+            if !r.ok {
+                c.locals.truncate(base)
+                return r
+            }
+            pos = r.pos
+            if pos < e && c.toks[pos].text == ";" {
+                pos = pos + 1
+            }
+            continue
+        }
+        if wt.text == "while" {
+            let cond = parse_expr(c, pos + 1, e, stmt_line)
+            if !cond.ok {
+                c.locals.truncate(base)
+                return br_err(pos)
+            }
+            check_cond(c, "while", cond.ty, stmt_line)
+            var q3 = cond.pos
+            if q3 >= e || c.toks[q3].text != "{{" {
+                c.locals.truncate(base)
+                return br_err(q3)
+            }
+            let bc3 = skip_pair(c.toks, q3, "{{", "}}")
+            if bc3 < 0 || bc3 > e {
+                c.locals.truncate(base)
+                return br_err(q3)
+            }
+            let rw = check_block(c, q3 + 1, bc3, "")
+            if !rw.ok {
+                c.locals.truncate(base)
+                return br_err(q3)
+            }
+            pos = bc3 + 1
+            if pos < e && c.toks[pos].text == ";" {
+                pos = pos + 1
+            }
+            if pos == e && ret != "" && ret != "unit" && ret != "any" {
+                c.locals.truncate(base)
+                return br_err(pos)
+            }
+            continue
+        }
+        if wt.text == "break" || wt.text == "continue" {
+            pos = pos + 1
+            if pos < e && c.toks[pos].text == ";" {
+                pos = pos + 1
+            }
+            continue
+        }
+        if wt.kind == "id" && pos + 1 < e && is_assign_op(c.toks[pos + 1].text) {
+            let vname = wt.text
+            let op = c.toks[pos + 1].text
+            let idx = find_local(c.locals, vname)
+            let ex3 = parse_expr(c, pos + 2, e, stmt_line)
+            if !ex3.ok {
+                c.locals.truncate(base)
+                return br_err(pos)
+            }
+            if idx < 0 {
+                push_diag(c.out, "E-UNDEFINED-VAR", stmt_line,
+                    c.label + ": 未定义的变量 `" + vname + "`")
+            } else {
+                let loc = c.locals[idx]
+                if !loc.mutable {
+                    push_diag(c.out, "E-ASSIGN-IMMUTABLE", stmt_line,
+                        c.label + ": `" + vname + "` 是不可变绑定（`let`）；需要修改请改用 `var`")
+                } else if op == "=" {
+                    if loc.ty != "any" && ex3.ty != "any" && loc.ty != ex3.ty {
+                        push_diag(c.out, "E-ASSIGN-TYPE", stmt_line,
+                            c.label + ": 对 `" + vname + "` 的赋值：期望 `" + disp_ty(loc.ty)
+                            + "`，得到 `" + disp_ty(ex3.ty) + "`")
+                    }
+                }
+                // 复合赋值类型不匹配在 Stage 0 报 E-BINOP（不在本批覆盖范围），这里不报以免码不一致。
+            }
+            pos = ex3.pos
+            if pos < e && c.toks[pos].text == ";" {
+                pos = pos + 1
+                continue
+            }
+            if pos >= e || !same_line_next(c, pos, e) {
+                continue
+            }
+            c.locals.truncate(base)
+            return br_err(pos)
+        }
+        // 表达式语句 / 尾表达式
+        let ex4 = parse_expr(c, pos, e, stmt_line)
+        if !ex4.ok {
+            c.locals.truncate(base)
+            return br_err(pos)
+        }
+        pos = ex4.pos
+        if pos < e && c.toks[pos].text == ";" {
+            pos = pos + 1
+            continue
+        }
+        if pos >= e {
+            if ret != "" && ret != "any" && ex4.ty != "any" && ex4.ty != ret {
+                push_diag(c.out, "E-RETURN-TYPE", stmt_line,
+                    c.label + ": 函数体尾表达式：期望 `" + disp_ty(ret)
+                    + "`，得到 `" + disp_ty(ex4.ty) + "`")
+            }
+            continue
+        }
+        if !same_line_next(c, pos, e) {
+            continue
+        }
+        c.locals.truncate(base)
+        return br_err(pos)
+    }
+    c.locals.truncate(base)
+    return BR { pos: e, ok: true }
+}
+
+fn check_one(toks: Vec<Tok>, fns: Vec<FnSig>, decls: Vec<string>, deps: Vec<Dep>, f: FnSig, all_diags: Vec<Diag>) {
+    var locals: Vec<Local> = Vec::new()
+    var i = 0
+    while i < f.params.len() {
+        let pn = f.pnames[i]
+        if pn != "" && pn != "self" {
+            locals.push(Local { name: pn, ty: f.params[i], mutable: false })
+        }
+        i = i + 1
+    }
+    var out: Vec<Diag> = Vec::new()
+    let c = Ctx {
+        toks: toks,
+        label: "fn " + f.name,
+        ret: f.ret,
+        locals: locals,
+        fns: fns,
+        decls: decls,
+        deps: deps,
+        out: out,
+    }
+    let r = check_block(c, f.bstart, f.bend, f.ret)
+    if r.ok {
+        for d in out {
+            all_diags.push(d)
+        }
     }
 }
 
@@ -386,10 +1546,19 @@ fn main() {
     }
     let path = argv[0]
     var diags: Vec<Diag> = Vec::new()
-    var sigs: Vec<string> = Vec::new()
     match read_file(path) {
         Ok(src) => {
-            resolve_deps(path, src, 0, diags, sigs)
+            var deps: Vec<Dep> = Vec::new()
+            var seen: Vec<string> = Vec::new()
+            resolve_deps(path, src, 0, diags, deps, seen)
+
+            let toks = lex(src)
+            var fns: Vec<FnSig> = Vec::new()
+            var decls: Vec<string> = Vec::new()
+            collect_fns(toks, fns, decls)
+            for f in fns {
+                check_one(toks, fns, decls, deps, f, diags)
+            }
         }
         Err(e) => {
             push_diag(diags, "E-READ-FILE", 0, "无法读取 " + path + "：" + e)

@@ -35,6 +35,9 @@ use crate::heap::{
 };
 use crate::value::*;
 
+#[path = "vm.rs"]
+mod vm;
+
 pub enum Signal {
     Error(String),
     Return(Value),
@@ -158,6 +161,8 @@ pub struct Interp {
     task_handles: Vec<Vec<JoinHandle<Result<String, String>>>>,
     /// 嵌套任务深度（防止无限递归 spawn）。
     spawn_depth: usize,
+    /// 静态槽位字节码缓存：`None` 表示该函数含不支持的构造，回退 AST 解释器。
+    vm_chunks: Arc<HashMap<(String, String), Option<vm::Chunk>>>,
 }
 
 /// spawn 子任务所需的只读快照（仅含 Send 字段，在子线程内恢复为 Interp）。
@@ -262,6 +267,7 @@ impl Interp {
             active_tasks: Arc::new(AtomicUsize::new(0)),
             task_handles: vec![Vec::new()],
             spawn_depth: 0,
+            vm_chunks: Arc::new(HashMap::new()),
         })
     }
 
@@ -731,6 +737,26 @@ impl Interp {
     // ----------------------------- 调用与执行 -----------------------------
 
     fn call_function(&mut self, module: &str, f: &FnItem, args: &[Value]) -> EvalResult<Value> {
+        let expected = f
+            .params
+            .iter()
+            .filter(|p| !p.ghost && matches!(p.kind, ParamKind::Normal { .. }))
+            .count();
+        if args.len() == expected
+            && self.debug.is_none()
+            && self.breakpoints.is_empty()
+            && matches!(self.step, StepMode::None)
+        {
+            let key = (module.to_string(), f.name.clone());
+            if !self.vm_chunks.contains_key(&key) {
+                let chunk = vm::compile_fn(module, f, &self.fns);
+                Arc::make_mut(&mut self.vm_chunks).insert(key.clone(), chunk);
+            }
+            let chunks = Arc::clone(&self.vm_chunks);
+            if let Some(Some(chunk)) = chunks.get(&key) {
+                return self.run_chunk(chunk, args);
+            }
+        }
         let env = Env::new(module);
         let mut idx = 0usize;
         for p in &f.params {
@@ -773,6 +799,17 @@ impl Interp {
             self.call_stack.pop();
         }
         r
+    }
+
+    fn call_by_key(&mut self, key: &(String, String), args: &[Value]) -> EvalResult<Value> {
+        let chunks = Arc::clone(&self.vm_chunks);
+        if let Some(Some(chunk)) = chunks.get(key) {
+            return self.run_chunk(chunk, args);
+        }
+        let f = self.fns.get(key).cloned().ok_or_else(|| {
+            Signal::Error(format!("未定义的函数 `{}::{}`", key.0, key.1))
+        })?;
+        self.call_function(&key.0, &f, args)
     }
 
     fn call_method_fn(

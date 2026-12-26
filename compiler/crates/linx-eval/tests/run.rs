@@ -368,6 +368,34 @@ fn main() {
 }
 
 #[test]
+fn vm_string_literals_unescape_braces_and_interpolation() {
+    let dir = std::env::temp_dir().join(format!("linx_brace_escape_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("brace_escape.linx");
+    std::fs::write(
+        &path,
+        r#"module brace_escape
+fn close_pair() -> string {
+    return "}}"
+}
+fn wrap(n: i64) -> string {
+    return "{{x}}={n}"
+}
+fn main() {
+    let a = close_pair()
+    let b = "}}"
+    println("{a.len()} {b.len()} {a}{b}")
+    println(wrap(7))
+}
+"#,
+    )
+    .unwrap();
+    let out = Interp::run_file_with(&path, "mark-sweep").expect("字符串转义运行应成功");
+    assert_eq!(out.stdout, "1 1 }}\n{x}=7\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn incremental_gc_matches_mark_sweep_and_reports_pause_budget() {
     let dir = std::env::temp_dir().join(format!("linx_inc_gc_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

@@ -10,6 +10,10 @@ Stage 1 输出格式为 "<line> <CODE> <message>"。
 第二批覆盖：类型与调用检查 9 个错误码（E-ARITY、E-ARG-TYPE、E-UNDEFINED-VAR、
   E-COND-NOT-BOOL、E-RETURN-TYPE、E-ASSIGN-IMMUTABLE、E-ASSIGN-TYPE、
   E-TYPE-MISMATCH、E-DEP-UNDEFINED），含跨模块 pub fn 与别名导入。
+第三批覆盖：成员/索引/方法/迭代/match 9 个错误码（E-NO-FIELD、E-STRUCT-UNKNOWN、
+  E-STRUCT-FIELD、E-STRUCT-MISSING、E-INDEX-TYPE、E-NOT-INDEXABLE、
+  E-NO-METHOD、E-NOT-ITERABLE、E-MATCH-ARM），含结构体字面量与字段赋值、
+  Vec/string 索引、内建与 impl 方法调用、for in、简单 match 与守卫。
 
 用法：
     python bootstrap/stage1/diff_test.py
@@ -36,7 +40,12 @@ TYPE_CODES = {
     "E-RETURN-TYPE", "E-ASSIGN-IMMUTABLE", "E-ASSIGN-TYPE", "E-TYPE-MISMATCH",
     "E-DEP-UNDEFINED",
 }
-COVERED = RULE_CODES | TYPE_CODES
+THIRD_CODES = {
+    "E-NO-FIELD", "E-STRUCT-UNKNOWN", "E-STRUCT-FIELD", "E-STRUCT-MISSING",
+    "E-INDEX-TYPE", "E-NOT-INDEXABLE", "E-NO-METHOD", "E-NOT-ITERABLE",
+    "E-MATCH-ARM",
+}
+COVERED = RULE_CODES | TYPE_CODES | THIRD_CODES
 
 # 负向样例：每条都期望 Stage 0 与 Stage 1 给出完全相同的诊断三元组。
 BAD_FIXTURES = {
@@ -91,6 +100,59 @@ BAD_FIXTURES = {
         '    let a = h::yes("s")\n    let b = h::priv_fn(1)\n'
         '    let c = h::yes(1, 2)\n    let d = zzz::unknown(1)\n}\n'
     ),
+    # 第三批：结构体字段 / 索引 / 方法 / for / match
+    "fields3.linx": (
+        'module fields3\nstruct P {\n    x: i64,\n    y: string,\n}\n'
+        'fn main() {\n    let p = P { x: 1, y: "a" }\n    let a = p.x\n'
+        '    let b = p.z\n    let q = P { x: 1, y: 2 }\n    let r = P { x: 1 }\n'
+        '    let s = P { x: 1, y: "a", z: 2 }\n    let t = Q { x: 1 }\n'
+        '    let n = 1\n    let m = n.x\n    println("{a} {b} {q} {r} {s} {t} {m}")\n}\n'
+    ),
+    "field_assign3.linx": (
+        'module field_assign3\nstruct P {\n    x: i64,\n}\n'
+        'fn main() {\n    let p = P { x: 1 }\n    p.x = 2\n'
+        '    var q = P { x: 1 }\n    q.x = "s"\n}\n'
+    ),
+    "index3.linx": (
+        'module index3\nfn main() {\n    let v: Vec<i64> = Vec::new()\n'
+        '    let a = v[0]\n    let b = v["s"]\n    let c = 5[0]\n'
+        '    let s = "abc"\n    let d = s[1]\n    let e = s["x"]\n'
+        '    let f = v[0].len()\n}\n'
+    ),
+    "method3.linx": (
+        'module method3\nstruct P {\n    x: i64,\n}\n'
+        'fn main() {\n    let p = P { x: 1 }\n    let a = p.foo()\n'
+        '    let s = "abc"\n    let b = s.len()\n    let c = s.nope()\n'
+        '    let d = s.split(1)\n    let v: Vec<i64> = Vec::new()\n'
+        '    v.push("s")\n    v.push()\n    let e = v.len()\n'
+        '    let o: Option<i64> = None\n    let f = o.unwrap()\n'
+        '    let g = o.unwrap_or("x")\n}\n'
+    ),
+    "for3.linx": (
+        'module for3\nfn main() {\n    let v: Vec<i64> = Vec::new()\n'
+        '    for x in v {\n        let y = x + 1\n    }\n    let n = 5\n'
+        '    for z in n {\n        let w = z\n    }\n'
+        '    for ch in "abc" {\n        let k = ch\n    }\n}\n'
+    ),
+    "match3.linx": (
+        'module match3\nfn f(v: Option<i64>) -> i64 {\n    match v {\n'
+        '        Some(n) => return n,\n        None => return 0,\n    }\n}\n'
+        'fn g(v: Option<i64>) -> i64 {\n    match v {\n'
+        '        Some(n) => n,\n        None => "s",\n    }\n}\n'
+        'fn h(v: Option<i64>) -> i64 {\n    match v {\n'
+        '        Some(n) if n => n,\n        None => 0,\n    }\n}\n'
+        'fn k(x: i64) -> i64 {\n    match x {\n        1 => 10,\n'
+        '        "s" => 20,\n        _ => 30,\n    }\n}\n'
+        'fn main() {\n    let a = f(None)\n    let b = g(Some(1))\n'
+        '    let c = h(None)\n    let d = k(1)\n}\n'
+    ),
+    "impl3.linx": (
+        'module impl3\nstruct P {\n    x: i64,\n}\nimpl P {\n'
+        '    fn get(self) -> i64 {\n        return self.x\n    }\n'
+        '    fn bad(self) -> i64 {\n        return "s"\n    }\n}\n'
+        'fn main() {\n    let p = P { x: 1 }\n    let a = p.get()\n'
+        '    let b = p.missing()\n}\n'
+    ),
 }
 
 # 正向样例：合法代码必须零诊断（验证新前端不会误报）。
@@ -123,6 +185,26 @@ GOOD_FIXTURES = {
         'fn generic_id<T>(x: T) -> T {\n    return x\n}\n'
         'fn main() {\n    let p = P { x: 1, y: 2 }\n    let a = generic_id(1)\n'
         '    let n = method_call("abc")\n    println("{p.x} {a} {n}")\n}\n'
+    ),
+    "good_third.linx": (
+        'module good_third\ntype Num = i64\n'
+        'struct P {\n    x: Num,\n    y: string,\n}\nimpl P {\n'
+        '    fn get(self) -> i64 {\n        return self.x\n    }\n'
+        '    fn bump(&mut self, n: i64) {\n        self.x = self.x + n\n    }\n}\n'
+        'fn make(x: i64) -> P {\n    return P { x: x, y: "ok" }\n}\n'
+        'fn pick(v: Option<i64>) -> i64 {\n    match v {\n'
+        '        Some(n) if n > 0 => n,\n        Some(_) => 0,\n        None => 1,\n    }\n}\n'
+        'fn sum(xs: Vec<i64>) -> i64 {\n    var s = 0\n'
+        '    for x in xs {\n        s += x\n    }\n    return s\n}\n'
+        'fn main() {\n    var p = P { x: 1, y: "a" }\n    let q = make(2)\n'
+        '    let a = p.x\n    p.x = 3\n    p.bump(2)\n    let b = p.get()\n'
+        '    let c = q.get()\n    let v: Vec<i64> = Vec::new()\n'
+        '    v.push(1)\n    v.push(2)\n    let d = v[0]\n    let e = v.len()\n'
+        '    let t = "ab cd"\n    let f = t.len()\n    let g = t.split(" ")\n'
+        '    let o: Option<i64> = Some(3)\n    let h = o.unwrap()\n'
+        '    let r = pick(Some(a))\n    let r2 = pick(None)\n    let s = sum(v)\n'
+        '    let ch = "abc"[1]\n'
+        '    println("{a} {b} {c} {d} {e} {f} {g} {h} {r} {r2} {s} {ch}")\n}\n'
     ),
 }
 
@@ -218,7 +300,8 @@ def main():
     print(
         f"\n结果：{len(cases) - failed}/{len(cases)} 通过"
         f"（示例 {n_ex} / 负向 {n_bad} / 正向 {n_good}）；"
-        f"覆盖码 {len(COVERED)} 个（规则层 {len(RULE_CODES)} + 类型层 {len(TYPE_CODES)}）；"
+        f"覆盖码 {len(COVERED)} 个（规则层 {len(RULE_CODES)} + 类型层 {len(TYPE_CODES)}"
+        f" + 第三批 {len(THIRD_CODES)}）；"
         f"比对三元组 (line, code, message) 共 {diag_total} 条"
     )
     return 0 if failed == 0 else 1

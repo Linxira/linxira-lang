@@ -1,0 +1,27 @@
+// 负载 primes：嵌套循环、取模与分支；预期结果 9592。
+module primes
+
+fn count_primes(n: i64) -> i64 {
+    var count = 0
+    var k = 2
+    while k <= n {
+        var prime = true
+        var d = 2
+        while d * d <= k {
+            if k % d == 0 {
+                prime = false
+                break
+            }
+            d += 1
+        }
+        if prime {
+            count += 1
+        }
+        k += 1
+    }
+    return count
+}
+
+fn main() {
+    let r = count_primes(100000)
+}

@@ -1,0 +1,121 @@
+# 性能基准（bench）
+
+本目录是 Linxira 的**长期性能评测基线**，用于定期评估并推动执行引擎逐档达标。目标阶梯：
+
+1. **Go 档**：`linx run` 在纯计算与常规分配负载上达到原生 Go 的同一档位（不要求更快，但不能数量级落后）。
+2. **Java 档**：达到 HotSpot JVM 的同一档位（含 JVM 启动时间）。
+3. **C / Rust 档**：接近 C -O2 / Rust -O 的原生性能，同时 GC 暂停满足增量预算。
+
+> 当前自举阶段：RFC 0004 §4 的 **Stage 0（自举前基线）已完成，Stage 1（第一次自举编译器尝试）尚未开始**；`bootstrap/stage0/tiny_compiler.linx` 只是可行性试验，不是自举编译器。本基线在自举前建立，用于自举前后以及每轮 GC / 后端改动后的回归对照。
+
+## 目录结构
+
+| 路径 | 用途 |
+|---|---|
+| `cases/*.linx` | Linxira 基准源码（模块名与文件名主干一致，可直接 `linx check` / `linx run` / `linx build --emit=c`） |
+| `refs/bench.c` / `bench.rs` / `bench.go` / `Bench.java` / `bench.py` | C / Rust / Go / Java / Python 等价手写参考实现 |
+| `run.py` | 统一驱动：自动发现工具链、编译、结果校验、预热与计时、分档判定、JSON 导出（零第三方依赖） |
+| `results/*.json` | 历次基线记录，按日期命名 |
+
+## 负载设计
+
+四道题均为纯计算，无 I/O 与网络，结果可精确校验（防止编译器把计算优化掉）：
+
+| 负载 | 主要压力 | 预期结果 |
+|---|---|---|
+| `fib` | `fib(28)` 递归：函数调用、栈帧与分支 | `317811` |
+| `lcg` | 2000 万次 `x = (x * 1103515245 + 12345) % 2147483647`：紧循环与整数乘模吞吐；串行依赖阻止循环折叠 | `1508343959` |
+| `primes` | 统计 `2..=100000` 素数个数：嵌套循环、取模与分支 | `9592` |
+| `alloc` | 10000 轮创建 64 元素 `Vec<i64>` 短命对象：堆分配与 GC 回收压力 | `640000` |
+
+所有实现的输出必须与预期结果一致，否则标记 `MISMATCH`，该次计时不作数。
+
+## 评测方法
+
+- **计时口径**：墙钟时间（`time.perf_counter()`），含进程启动；每个组合先预热 1 次，再取 N 次中位数（默认 N=3）。这样对 C/Rust/Go/Java 的启动开销是保守的，不作有利于 Linxira 的裁剪。
+- **被测路径分别计分**：
+  - `Linx 解释(<gc>)`：`linx run --gc=<gc>`，覆盖 `mark-sweep` / `generational` / `incremental` / `off`；
+  - `Linx→C(<gc>)`：`linx build --emit=c --gc=<gc>` 生成 C，再 `gcc -O2` 编译为原生机器码。
+- **输出暴露的最小改动**：C 后端暂不支持 `println`，因此 `cases/*.linx` 的 `main` 只计算结果；驱动对解释器传入追加了一行 `println("{r}")` 的临时副本（用于结果校验），对 C 后端产物仅在 `main` 末尾追加一条 `printf`（用于暴露结果并防止死代码消除）。**所有计算代码均由 Linxira 编译器生成，未手写替换。**
+- **分档口径**：对每个负载计算 `Linxira 耗时 / 参考语言耗时`，再取四项负载的**几何平均**。这样既避免被单项极端值主导，也反映综合性能。
+
+## 分档判据（几何平均相对倍率）
+
+| 档位 | 判据 | 说明 |
+|---|---|---|
+| Go 档 | `Linx 解释 ≤ 1.5 × Go` | 第一阶段目标：进入原生编译语言同档 |
+| Java 档 | `Linx 解释 ≤ 1.5 × Java`（含 JVM 启动） | 第二阶段目标 |
+| C 档 | `Linx 解释 ≤ 1.5 × C -O2`，且 GC 暂停达标 | 第三阶段目标 |
+| Rust/C 终档 | `Linx 解释 ≤ 1.2 × C -O2`，GC 暂停满足增量预算 | 长期目标 |
+
+C 后端路径按同样的 C 档标准单独判定，不作为解释器达标理由。
+
+## 运行方式
+
+```bash
+# 先构建 release 版 linx（解释器评测以优化构建为准）
+cd compiler && cargo +stable-x86_64-pc-windows-gnu build --release --offline -p linx-cli
+
+# 回到仓库根，跑完整基线（默认 3 次中位数）
+python bench/run.py --json bench/results/2026-12-26.json
+
+# 快速摸底
+python bench/run.py --repeats 1
+
+# 单独对比四种 GC 策略（只看分配压力与递归）
+python bench/run.py --cases alloc,fib --repeats 3 \
+  --interp-gcs=mark-sweep,generational,incremental,off --gc-stats
+
+# 指定只跑部分负载 / 实现
+python bench/run.py --cases fib,lcg --c-gcs=off
+```
+
+缺失的工具链会被自动跳过；Go 若未在 PATH，会尝试 `C:\Program Files\Go\bin\go.exe` / `/usr/local/go/bin/go`。
+
+## 定期执行约定
+
+- 每次涉及**解释器求值、环境变量、GC 策略、C 后端代码生成**的改动后执行；
+- 无改动时每月执行一次，结果写入 `bench/results/YYYY-MM-DD.json`，并更新下方基线摘要；
+- 判据回退（任一负载相对倍率恶化 > 20%）视为性能回归，需定位后再合并。
+
+## 基线记录
+
+<!-- BASELINE_START -->
+### 2026-12-26（linx `bde3911`，release 构建，3 次中位数，单位 ms）
+
+环境：Windows x86_64；gcc 16.1.0 (MSYS2)、rustc 1.99.1、Go、Java 25.0.3、Python 3.13.14。原始数据见 `results/2026-12-26.json`。
+
+| 负载 | C -O2 | Rust -O | Go | Java | Python | Linx→C(mark-sweep) | Linx 解释(mark-sweep) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| fib | 22.24 | 31.24 | 24.88 | 95.63 | 201.48 | **15.60** | 3137.84 |
+| lcg | 93.59 | 125.67 | 112.28 | 180.40 | 2151.77 | **92.40** | 26166.35 |
+| primes | 46.80 | 91.09 | 75.44 | 149.73 | 369.67 | 49.05 | 2818.47 |
+| alloc | 23.37 | 51.83 | 44.46 | 98.17 | 288.26 | 35.05 | 626.19 |
+| **几何平均相对 C** | 1.00x | 1.69x | 1.42x | 3.25x | 11.93x | **1.02x** | **89.31x** |
+
+分档判定：
+
+| 路径 | Go 档 (≤1.5x Go) | Java 档 (≤1.5x Java) | C 档 (≤1.5x C) | 结论 |
+|---|---|---|---|---|
+| `Linx→C(mark-sweep)` | 0.72x Go ✅ | 0.31x Java ✅ | 1.02x C ✅ | **已达 C / Rust 档** |
+| `Linx 解释(mark-sweep)` | 62.71x Go ❌ | 27.49x Java ❌ | 89.31x C ❌ | 未达 Go 档 |
+
+**关键结论**：C 后端路径已进入 C/Rust 档位；解释器路径仍落后约两个数量级，且 `mark-sweep` 并不比 `off` 慢（`off` 几何平均 108.56x C，反而更慢）。瓶颈主要在解释器求值架构：`Env` 使用 `Vec<Arc<Mutex<HashMap<String, Binding>>>>`，每次变量读写都要加锁并做字符串哈希，每次函数调用 `child()` 分配新作用域；`eval_expr` 直接遍历 AST 且无固定槽位/字节码/类型特化。
+
+### 补充：GC 策略对照（`alloc` + `fib`，3 次中位数，ms）
+
+| 策略 | alloc | fib | alloc 的 GC 统计（`--gc-stats`） |
+|---|---:|---:|---|
+| `mark-sweep` | 770.96 | 3204.67 | 434 次 major，collected=9981，live=19 |
+| `generational` | 726.85 | 3375.50 | 434 minor + 4 major，promoted=434 |
+| `incremental` | 648.20 | 3036.57 | 28644 slices，max_pause_us=64，collected=9981 |
+| `off` | 814.81 | 3581.06 | 0 次回收，live=10000，bytes=1,840,000 |
+
+四种策略相差仅约 ±12%，关闭 GC 反而最慢；`fib` 完全不产生堆对象，四种策略差异同样在噪声范围内。这说明「GC 模式慢」的主因不是标记/清扫算法，而是：
+
+1. 解释器本身（`Env` 锁 + 字符串哈希、AST 逐节点解释、`alloc_obj` 的临时根登记）占了绝大部分时间；
+2. GC 触发偏频繁：`MIN_THRESHOLD` 为 4KB 且自适应阈值为 `2 × bytes_live`，短命对象场景下存活量极小，阈值长期贴着下限，10000 次分配触发 434 轮回收；
+3. 增量 GC 暂停预算过严（`max_pause_us=64`），产生 28644 次切片调度，吞吐反而被分片开销拖累。
+
+后续优化优先级：**先做解释器槽位化/字节化以跨过 Go 档**，同时把 GC 最小阈值与增量暂停预算按吞吐目标重新标定；这两项互不冲突，可并行验证。
+<!-- BASELINE_END -->

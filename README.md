@@ -186,6 +186,7 @@ continue
 | [`examples/`](examples/) | 全部示例；`forms/` 是双档基本形式（11 对 `.linx`/`.lin`），`ownership.lin` 是合法移动/借用，`tour/` 是语法巡览，`mixed/` 是单向依赖，`interop/` 是 C ABI，`std/` 是标准库占位 |
 | [`docs/`](docs/README.md) | 设计文档 00–10（入口：[docs/README.md](docs/README.md)） |
 | [`rfcs/`](rfcs/) | 规范草案：层级与契约（0001）、扩展名与导入（0002）、双档单向依赖（0003）、自举子集与内核档硬指标（0004，review 冻结候选） |
+| [`bench/`](bench/README.md) | 长期性能基准：四项纯计算负载、C/Rust/Go/Java/Python 对照、解释器与 C 后端双路径、GC 策略对照与 Go→Java→C 分档判据 |
 
 ## 关键设计文档
 
@@ -194,7 +195,7 @@ continue
 - **扩展名与模块头**：[RFC 0002](rfcs/0002-extension-lifecycle.md) · **层级与契约**：[RFC 0001](rfcs/0001-rigor-tiers.md)
 - **工具链**：[docs/07-tooling-lsp.md](docs/07-tooling-lsp.md)（一份引擎三种入口的 LSP 与查询图）· [docs/10-cli-tui.md](docs/10-cli-tui.md)（CLI 调试、TUI 调试器/REPL、`std.cli`、`std.tui`）
 - **互操作**：[docs/06-interop.md](docs/06-interop.md) · **自举与内核档**：[docs/08-bootstrap-and-kernel.md](docs/08-bootstrap-and-kernel.md)
-- **路线图**：[docs/04-roadmap.md](docs/04-roadmap.md) · **开放问题**：[docs/05-open-questions.md](docs/05-open-questions.md)
+- **路线图**：[docs/04-roadmap.md](docs/04-roadmap.md) · **开放问题**：[docs/05-open-questions.md](docs/05-open-questions.md) · **性能基线与分档判据**：[bench/README.md](bench/README.md)
 
 ## 现状与下一步
 

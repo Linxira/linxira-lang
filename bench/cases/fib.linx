@@ -1,0 +1,13 @@
+// 负载 fib：递归函数调用与分支开销；预期结果 317811。
+module fib
+
+fn fib(n: i64) -> i64 {
+    if n < 2 {
+        return n
+    }
+    return fib(n - 1) + fib(n - 2)
+}
+
+fn main() {
+    let r = fib(28)
+}

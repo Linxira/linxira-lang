@@ -1,0 +1,22 @@
+// 负载 alloc：短命 Vec 分配压力，用于量化 GC 与堆分配开销；预期结果 640000。
+module alloc
+
+fn churn(n: i64) -> i64 {
+    var acc = 0
+    var i = 0
+    while i < n {
+        var v: Vec<i64> = Vec::new()
+        var j = 0
+        while j < 64 {
+            v.push(i + j)
+            j += 1
+        }
+        acc += v.len()
+        i += 1
+    }
+    return acc
+}
+
+fn main() {
+    let r = churn(10000)
+}

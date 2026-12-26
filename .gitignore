@@ -4,6 +4,7 @@
 
 # Rust 构建产物（根目录与 compiler/ 下的 target 都忽略）
 target/
+bench/.build/
 /build/
 /dist/
 *.linproof

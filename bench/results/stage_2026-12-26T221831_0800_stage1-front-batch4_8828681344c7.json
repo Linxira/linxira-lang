@@ -1,0 +1,166 @@
+{
+  "meta": {
+    "timestamp": "2026-12-26T22:18:31+08:00",
+    "stage": "stage1-front-batch4",
+    "git": {
+      "commit": "8828681344c70e7ef8dd517c4eb0991a4080dc6a",
+      "short": "8828681344c7",
+      "branch": "main",
+      "dirty": false
+    }
+  },
+  "linx": "F:\\CODE\\lan\\compiler\\target\\release\\linx.exe",
+  "checks": [
+    {
+      "name": "cargo test (全量，含 pre_bootstrap 阶段验收)",
+      "command": [
+        "cargo",
+        "+stable-x86_64-pc-windows-gnu",
+        "test",
+        "--offline",
+        "--manifest-path",
+        "F:\\CODE\\lan\\compiler\\Cargo.toml"
+      ],
+      "pass": true,
+      "exit_code": 0,
+      "ms": 12209.16,
+      "tests_passed": 163,
+      "summary": "on_scope_exit ... ok\ntest shared_chan_rejects_non_portable_heap_values ... ok\ntest vm_string_literals_unescape_braces_and_interpolation ... ok\ntest bounded_chan_enforces_capacity_and_reports_state ... ok\ntest spawn_scope_joins_children_and_merges_output ... ok\ntest read_and_write_file_builtins ... ok\ntest incremental_gc_matches_mark_sweep_and_reports_pause_budget ... ok\ntest gc_stress_collects_and_preserves_live_data ... ok\ntest gc_off_keeps_semantics_but_never_collects ... ok\ntest generational_gc_matches_mark_sweep_semantics ... ok\ntest generational_gc_major_collects_retained_growth ... ok\n\ntest result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.44s\n\n\nrunning 9 tests\ntest tests::admit_records_trust_ledger ... ok\ntest tests::integer_tightening_detects_even_facts ... ok\ntest tests::proves_linear_arithmetic_obligations ... ok\ntest tests::rejects_false_obligation_without_admit ... ok\ntest tests::rejects_false_loop_invariant ... ok\ntest tests::checks_callee_requires_at_call_site ... ok\ntest tests::rejects_false_quantified_obligation ... ok\ntest tests::proves_loop_invariants_by_induction_without_trust ... ok\ntest tests::proves_quantifiers_spec_fns_sequences_and_nonlinear_congruence ... ok\n\ntest result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 5 tests\ntest heap::tests::generational_major_collects_unreachable_old_objects ... ok\ntest heap::tests::generational_minor_uses_remembered_set_for_old_to_young_edges ... ok\ntest heap::tests::incremental_write_barrier_regrays_mutated_black_object ... ok\ntest heap::tests::mark_sweep_keeps_working_after_extraction ... ok\ntest heap::tests::generational_minor_collects_young_and_promotes_survivors ... ok\n\ntest result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 2 tests\ntest cst::tests::cst_is_lossless_and_marks_expression_errors ... ok\ntest cst::tests::cst_red_green_incremental_splits_by_item_and_expression ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 9 tests\ntest module_attrs_only_on_header_line ... ok\ntest recovering_parser_handles_invalid_import_line_and_continues ... ok\ntest rejects_let_mut_binding ... ok\ntest rejects_bare_unsafe_block ... ok\ntest recovering_parser_collects_multiple_item_errors_and_keeps_later_items ... ok\ntest parses_nested_generics_and_shift_operator ... ok\ntest accepts_unsafe_contract_and_while_specs ... ok\ntest recovering_parser_recovers_inside_block_and_keeps_later_statements ... ok\ntest all_examples_parse_and_module_name_matches_file_stem ... ok\n\ntest result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 18 tests\ntest copy_values_can_be_used_repeatedly ... ok\ntest move_inside_loop_is_rejected ... ok\ntest moving_non_copy_value_then_using_it_is_rejected ... ok\ntest borrow_rules_cover_assign_move_and_mut_use ... ok\ntest method_receiver_kinds_are_respected ... ok\ntest nll_releases_borrow_after_last_use ... ok\ntest escaping_borrow_keeps_borrow_alive ... ok\ntest borrows_end_at_block_scope ... ok\ntest partial_field_move_allows_other_fields ... ok\ntest loop_and_while_let_pass_borrow_check ... ok\ntest mutable_reference_allows_writing_through_it ... ok\ntest lifetime_parameters_are_checked ... ok\ntest mutability_requirements_are_reported ... ok\ntest shared_and_mutable_borrows_conflict ... ok\ntest returning_borrow_through_call_is_tracked ... ok\ntest partial_field_move_rejects_reuse_and_whole_use ... ok\ntest returning_reference_to_local_is_rejected ... ok\ntest all_lin_examples_pass_borrow_check ... ok\n\ntest result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s\n\n\nrunning 15 tests\ntest generic_type_args_are_structured ... ok\ntest generic_fn_instantiates_per_call ... ok\ntest rejects_unknown_field_and_method ... ok\ntest rejects_undefined_var ... ok\ntest rejects_struct_literal_missing_field ... ok\ntest hello_world_passes ... ok\ntest rejects_non_bool_condition ... ok\ntest rejects_assign_to_immutable ... ok\ntest rejects_unknown_enum_variant ... ok\ntest rejects_let_type_mismatch ... ok\ntest rejects_wrong_arg_type_and_arity ... ok\ntest rejects_wrong_return_type ... ok\ntest rejects_bad_try_and_match_arm ... ok\ntest option_result_flow_checks ... ok\ntest all_examples_type_check ... ok\n\ntest result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s\n\n\nrunning 6 tests\ntest missing_dep_export_is_reported ... ok\ntest cross_module_enum_variant_paths_are_checked ... ok\ntest cross_module_fn_signature_is_checked ... ok\ntest dep_consts_and_structs_are_usable_with_qualification ... ok\ntest generic_dep_fn_is_instantiated ... ok\ntest resolve_imports_reads_files_aliases_and_reports_errors ... ok\n\ntest result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.07s\n     Running unittests src\\main.rs (compiler\\target\\debug\\deps\\linx-6050281578edd624.exe)\n     Running tests\\bootstrap.rs (compiler\\target\\debug\\deps\\bootstrap-13724050b5547b42.exe)\n     Running tests\\build.rs (compiler\\target\\debug\\deps\\build-606b20009b5caa0e.exe)\n     Running tests\\check_json.rs (compiler\\target\\debug\\deps\\check_json-f6b76f2d09e7d44e.exe)\n     Running tests\\config.rs (compiler\\target\\debug\\deps\\config-28bc1dc915382df1.exe)\n     Running tests\\cross_module_enum.rs (compiler\\target\\debug\\deps\\cross_module_enum-42fc2d4dd0625014.exe)\n     Running tests\\dap.rs (compiler\\target\\debug\\deps\\dap-ed427f3a841c2740.exe)\n     Running tests\\debug.rs (compiler\\target\\debug\\deps\\debug-9238151b2b75850c.exe)\n     Running tests\\lsp.rs (compiler\\target\\debug\\deps\\lsp-1d5760e134850d9c.exe)\n     Running tests\\ownership.rs (compiler\\target\\debug\\deps\\ownership-a8d2ac5593ede639.exe)\n     Running tests\\pre_bootstrap.rs (compiler\\target\\debug\\deps\\pre_bootstrap-a7a3aa8ec823cc0d.exe)\n     Running tests\\repl.rs (compiler\\target\\debug\\deps\\repl-2036f7f5d0dce9c7.exe)\n     Running tests\\tiers.rs (compiler\\target\\debug\\deps\\tiers-c5d11e5492085fd4.exe)\n     Running tests\\verify.rs (compiler\\target\\debug\\deps\\verify-fcd4c223da22fa38.exe)\n     Running unittests src\\lib.rs (compiler\\target\\debug\\deps\\linx_eval-999962882f34d855.exe)\n     Running tests\\forms.rs (compiler\\target\\debug\\deps\\forms-2c1804b455260282.exe)\n     Running tests\\run.rs (compiler\\target\\debug\\deps\\run-6ae72ce94b1434ee.exe)\n     Running unittests src\\lib.rs (compiler\\target\\debug\\deps\\linx_prove-c4408d25fe9f6532.exe)\n     Running unittests src\\lib.rs (compiler\\target\\debug\\deps\\linx_runtime-4c94f8389a9989f3.exe)\n     Running unittests src\\lib.rs (compiler\\target\\debug\\deps\\linx_syntax-81526fa31bc34178.exe)\n     Running tests\\examples.rs (compiler\\target\\debug\\deps\\examples-d765729cde84a9ca.exe)\n     Running unittests src\\lib.rs (compiler\\target\\debug\\deps\\linx_types-58168a27d321052b.exe)\n     Running tests\\borrow.rs (compiler\\target\\debug\\deps\\borrow-9036ef8e09e55934.exe)\n     Running tests\\check.rs (compiler\\target\\debug\\deps\\check-21bc7030a3c58bc2.exe)\n     Running tests\\deps.rs (compiler\\target\\debug\\deps\\deps-5945cea63aeac3ad.exe)\n   Doc-tests linx_eval\n   Doc-tests linx_prove\n   Doc-tests linx_runtime\n   Doc-tests linx_syntax\n   Doc-tests linx_types"
+    },
+    {
+      "name": "linx check 全部示例 (40 个)",
+      "command": [
+        "F:\\CODE\\lan\\compiler\\target\\release\\linx.exe",
+        "check",
+        "F:\\CODE\\lan\\examples\\buffer.lin",
+        "F:\\CODE\\lan\\examples\\forms\\nogc\\f01_values.lin",
+        "F:\\CODE\\lan\\examples\\forms\\nogc\\f02_control.lin",
+        "F:\\CODE\\lan\\examples\\forms\\nogc\\f03_functions.lin",
+        "F:\\CODE\\lan\\examples\\forms\\nogc\\f04_structs_enums.lin",
+        "F:\\CODE\\lan\\examples\\forms\\nogc\\f05_collections_strings.lin",
+        "F:\\CODE\\lan\\examples\\forms\\nogc\\f06_generics_closures.lin",
+        "F:\\CODE\\lan\\examples\\forms\\nogc\\f07_option_result.lin",
+        "F:\\CODE\\lan\\examples\\forms\\nogc\\f08_refs_slices.lin",
+        "F:\\CODE\\lan\\examples\\forms\\nogc\\f09_traits.lin",
+        "F:\\CODE\\lan\\examples\\forms\\nogc\\f10_patterns.lin",
+        "F:\\CODE\\lan\\examples\\forms\\nogc\\f11_control_ext.lin",
+        "F:\\CODE\\lan\\examples\\insert_sort.lin",
+        "F:\\CODE\\lan\\examples\\interop\\crc32.lin",
+        "F:\\CODE\\lan\\examples\\mixed\\codec.lin",
+        "F:\\CODE\\lan\\examples\\mixed\\math_core.lin",
+        "F:\\CODE\\lan\\examples\\ownership.lin",
+        "F:\\CODE\\lan\\examples\\proved_arith.lin",
+        "F:\\CODE\\lan\\examples\\proved_loop.lin",
+        "F:\\CODE\\lan\\examples\\proved_quant.lin",
+        "F:\\CODE\\lan\\examples\\std\\seq.lin",
+        "F:\\CODE\\lan\\examples\\tour\\checked.lin",
+        "F:\\CODE\\lan\\examples\\tour\\proved.lin",
+        "F:\\CODE\\lan\\examples\\forms\\gc\\f01_values.linx",
+        "F:\\CODE\\lan\\examples\\forms\\gc\\f02_control.linx",
+        "F:\\CODE\\lan\\examples\\forms\\gc\\f03_functions.linx",
+        "F:\\CODE\\lan\\examples\\forms\\gc\\f04_structs_enums.linx",
+        "F:\\CODE\\lan\\examples\\forms\\gc\\f05_collections_strings.linx",
+        "F:\\CODE\\lan\\examples\\forms\\gc\\f06_generics_closures.linx",
+        "F:\\CODE\\lan\\examples\\forms\\gc\\f07_option_result.linx",
+        "F:\\CODE\\lan\\examples\\forms\\gc\\f08_refs_slices.linx",
+        "F:\\CODE\\lan\\examples\\forms\\gc\\f09_traits.linx",
+        "F:\\CODE\\lan\\examples\\forms\\gc\\f10_patterns.linx",
+        "F:\\CODE\\lan\\examples\\forms\\gc\\f11_control_ext.linx",
+        "F:\\CODE\\lan\\examples\\gc_stress.linx",
+        "F:\\CODE\\lan\\examples\\hello.linx",
+        "F:\\CODE\\lan\\examples\\mixed\\app.linx",
+        "F:\\CODE\\lan\\examples\\mixed\\report.linx",
+        "F:\\CODE\\lan\\examples\\ringbuf.linx",
+        "F:\\CODE\\lan\\examples\\tour\\base.linx"
+      ],
+      "pass": true,
+      "exit_code": 0,
+      "ms": 80.46,
+      "tests_passed": 0,
+      "summary": "ok F:\\CODE\\lan\\examples\\buffer.lin\nok F:\\CODE\\lan\\examples\\forms\\nogc\\f01_values.lin\nok F:\\CODE\\lan\\examples\\forms\\nogc\\f02_control.lin\nok F:\\CODE\\lan\\examples\\forms\\nogc\\f03_functions.lin\nok F:\\CODE\\lan\\examples\\forms\\nogc\\f04_structs_enums.lin\nok F:\\CODE\\lan\\examples\\forms\\nogc\\f05_collections_strings.lin\nok F:\\CODE\\lan\\examples\\forms\\nogc\\f06_generics_closures.lin\nok F:\\CODE\\lan\\examples\\forms\\nogc\\f07_option_result.lin\nok F:\\CODE\\lan\\examples\\forms\\nogc\\f08_refs_slices.lin\nok F:\\CODE\\lan\\examples\\forms\\nogc\\f09_traits.lin\nok F:\\CODE\\lan\\examples\\forms\\nogc\\f10_patterns.lin\nok F:\\CODE\\lan\\examples\\forms\\nogc\\f11_control_ext.lin\nok F:\\CODE\\lan\\examples\\insert_sort.lin\nok F:\\CODE\\lan\\examples\\interop\\crc32.lin\nok F:\\CODE\\lan\\examples\\mixed\\codec.lin\nok F:\\CODE\\lan\\examples\\mixed\\math_core.lin\nok F:\\CODE\\lan\\examples\\ownership.lin\nok F:\\CODE\\lan\\examples\\proved_arith.lin\nok F:\\CODE\\lan\\examples\\proved_loop.lin\nok F:\\CODE\\lan\\examples\\proved_quant.lin\nok F:\\CODE\\lan\\examples\\std\\seq.lin\nok F:\\CODE\\lan\\examples\\tour\\checked.lin\nok F:\\CODE\\lan\\examples\\tour\\proved.lin\nok F:\\CODE\\lan\\examples\\forms\\gc\\f01_values.linx\nok F:\\CODE\\lan\\examples\\forms\\gc\\f02_control.linx\nok F:\\CODE\\lan\\examples\\forms\\gc\\f03_functions.linx\nok F:\\CODE\\lan\\examples\\forms\\gc\\f04_structs_enums.linx\nok F:\\CODE\\lan\\examples\\forms\\gc\\f05_collections_strings.linx\nok F:\\CODE\\lan\\examples\\forms\\gc\\f06_generics_closures.linx\nok F:\\CODE\\lan\\examples\\forms\\gc\\f07_option_result.linx\nok F:\\CODE\\lan\\examples\\forms\\gc\\f08_refs_slices.linx\nok F:\\CODE\\lan\\examples\\forms\\gc\\f09_traits.linx\nok F:\\CODE\\lan\\examples\\forms\\gc\\f10_patterns.linx\nok F:\\CODE\\lan\\examples\\forms\\gc\\f11_control_ext.linx\nok F:\\CODE\\lan\\examples\\gc_stress.linx\nok F:\\CODE\\lan\\examples\\hello.linx\nok F:\\CODE\\lan\\examples\\mixed\\app.linx\nok F:\\CODE\\lan\\examples\\mixed\\report.linx\nok F:\\CODE\\lan\\examples\\ringbuf.linx\nok F:\\CODE\\lan\\examples\\tour\\base.linx"
+    },
+    {
+      "name": "linx check --format=json (无状态入口)",
+      "command": [
+        "F:\\CODE\\lan\\compiler\\target\\release\\linx.exe",
+        "check",
+        "--format=json",
+        "F:\\CODE\\lan\\examples\\hello.linx"
+      ],
+      "pass": true,
+      "exit_code": 0,
+      "ms": 42.67,
+      "tests_passed": 0,
+      "summary": "[]"
+    },
+    {
+      "name": "linx verify proved_arith.lin",
+      "command": [
+        "F:\\CODE\\lan\\compiler\\target\\release\\linx.exe",
+        "verify",
+        "F:\\CODE\\lan\\examples\\proved_arith.lin"
+      ],
+      "pass": true,
+      "exit_code": 0,
+      "ms": 35.08,
+      "tests_passed": 0,
+      "summary": "F:\\CODE\\lan\\examples\\proved_arith.lin: tier=proved proved=7 admitted=0 failed=0 unsupported=0\nok F:\\CODE\\lan\\examples\\proved_arith.lin"
+    },
+    {
+      "name": "linx verify proved_quant.lin",
+      "command": [
+        "F:\\CODE\\lan\\compiler\\target\\release\\linx.exe",
+        "verify",
+        "F:\\CODE\\lan\\examples\\proved_quant.lin"
+      ],
+      "pass": true,
+      "exit_code": 0,
+      "ms": 40.58,
+      "tests_passed": 0,
+      "summary": "F:\\CODE\\lan\\examples\\proved_quant.lin: tier=proved proved=5 admitted=0 failed=0 unsupported=0\nok F:\\CODE\\lan\\examples\\proved_quant.lin"
+    },
+    {
+      "name": "linx verify proved_loop.lin",
+      "command": [
+        "F:\\CODE\\lan\\compiler\\target\\release\\linx.exe",
+        "verify",
+        "F:\\CODE\\lan\\examples\\proved_loop.lin"
+      ],
+      "pass": true,
+      "exit_code": 0,
+      "ms": 45.58,
+      "tests_passed": 0,
+      "summary": "F:\\CODE\\lan\\examples\\proved_loop.lin: tier=proved proved=8 admitted=0 failed=0 unsupported=0\nok F:\\CODE\\lan\\examples\\proved_loop.lin"
+    },
+    {
+      "name": "linx check 基准源码 (4 个)",
+      "command": [
+        "F:\\CODE\\lan\\compiler\\target\\release\\linx.exe",
+        "check",
+        "F:\\CODE\\lan\\bench\\cases\\alloc.linx",
+        "F:\\CODE\\lan\\bench\\cases\\fib.linx",
+        "F:\\CODE\\lan\\bench\\cases\\lcg.linx",
+        "F:\\CODE\\lan\\bench\\cases\\primes.linx"
+      ],
+      "pass": true,
+      "exit_code": 0,
+      "ms": 45.16,
+      "tests_passed": 0,
+      "summary": "ok F:\\CODE\\lan\\bench\\cases\\alloc.linx\nok F:\\CODE\\lan\\bench\\cases\\fib.linx\nok F:\\CODE\\lan\\bench\\cases\\lcg.linx\nok F:\\CODE\\lan\\bench\\cases\\primes.linx"
+    },
+    {
+      "name": "Stage 1 与 Stage 0 差分测试",
+      "command": [
+        "C:\\Users\\ETPau\\.workbuddy\\binaries\\python\\versions\\3.13.12\\python.exe",
+        "F:\\CODE\\lan\\bootstrap\\stage1\\diff_test.py"
+      ],
+      "pass": true,
+      "exit_code": 0,
+      "ms": 11447.44,
+      "tests_passed": 0,
+      "summary": "[PASS] example/examples/buffer.lin  (0 covered diag)\n[PASS] example/examples/forms/nogc/f01_values.lin  (0 covered diag)\n[PASS] example/examples/forms/nogc/f02_control.lin  (0 covered diag)\n[PASS] example/examples/forms/nogc/f03_functions.lin  (0 covered diag)\n[PASS] example/examples/forms/nogc/f04_structs_enums.lin  (0 covered diag)\n[PASS] example/examples/forms/nogc/f05_collections_strings.lin  (0 covered diag)\n[PASS] example/examples/forms/nogc/f06_generics_closures.lin  (0 covered diag)\n[PASS] example/examples/forms/nogc/f07_option_result.lin  (0 covered diag)\n[PASS] example/examples/forms/nogc/f08_refs_slices.lin  (0 covered diag)\n[PASS] example/examples/forms/nogc/f09_traits.lin  (0 covered diag)\n[PASS] example/examples/forms/nogc/f10_patterns.lin  (0 covered diag)\n[PASS] example/examples/forms/nogc/f11_control_ext.lin  (0 covered diag)\n[PASS] example/examples/insert_sort.lin  (0 covered diag)\n[PASS] example/examples/interop/crc32.lin  (0 covered diag)\n[PASS] example/examples/mixed/codec.lin  (0 covered diag)\n[PASS] example/examples/mixed/math_core.lin  (0 covered diag)\n[PASS] example/examples/ownership.lin  (0 covered diag)\n[PASS] example/examples/proved_arith.lin  (0 covered diag)\n[PASS] example/examples/proved_loop.lin  (0 covered diag)\n[PASS] example/examples/proved_quant.lin  (0 covered diag)\n[PASS] example/examples/std/seq.lin  (0 covered diag)\n[PASS] example/examples/tour/checked.lin  (0 covered diag)\n[PASS] example/examples/tour/proved.lin  (0 covered diag)\n[PASS] example/examples/forms/gc/f01_values.linx  (0 covered diag)\n[PASS] example/examples/forms/gc/f02_control.linx  (0 covered diag)\n[PASS] example/examples/forms/gc/f03_functions.linx  (0 covered diag)\n[PASS] example/examples/forms/gc/f04_structs_enums.linx  (0 covered diag)\n[PASS] example/examples/forms/gc/f05_collections_strings.linx  (0 covered diag)\n[PASS] example/examples/forms/gc/f06_generics_closures.linx  (0 covered diag)\n[PASS] example/examples/forms/gc/f07_option_result.linx  (0 covered diag)\n[PASS] example/examples/forms/gc/f08_refs_slices.linx  (0 covered diag)\n[PASS] example/examples/forms/gc/f09_traits.linx  (0 covered diag)\n[PASS] example/examples/forms/gc/f10_patterns.linx  (0 covered diag)\n[PASS] example/examples/forms/gc/f11_control_ext.linx  (0 covered diag)\n[PASS] example/examples/gc_stress.linx  (0 covered diag)\n[PASS] example/examples/hello.linx  (0 covered diag)\n[PASS] example/examples/mixed/app.linx  (0 covered diag)\n[PASS] example/examples/mixed/report.linx  (0 covered diag)\n[PASS] example/examples/ringbuf.linx  (0 covered diag)\n[PASS] example/examples/tour/base.linx  (0 covered diag)\n[PASS] bad/bad_module_name.linx  (1 covered diag)\n[PASS] bad/bad_ext.linx  (1 covered diag)\n[PASS] bad/upward.lin  (2 covered diag)\n[PASS] bad/bad_path.linx  (1 covered diag)\n[PASS] bad/safe_on_linx.linx  (1 covered diag)\n[PASS] bad/tier_base_on_lin.lin  (1 covered diag)\n[PASS] bad/tier_unknown.linx  (1 covered diag)\n[PASS] bad/attr_place.linx  (1 covered diag)\n[PASS] bad/attr_unknown.linx  (1 covered diag)\n[PASS] bad/disc_on_linx.linx  (1 covered diag)\n[PASS] bad/disc_unknown.lin  (1 covered diag)\n[PASS] bad/missing_import.linx  (1 covered diag)\n[PASS] bad/arity.linx  (2 covered diag)\n[PASS] bad/argtype.linx  (1 covered diag)\n[PASS] bad/undef_use.linx  (1 covered diag)\n[PASS] bad/undef_assign.linx  (1 covered diag)\n[PASS] bad/cond.linx  (2 covered diag)\n[PASS] bad/cond_string.linx  (1 covered diag)\n[PASS] bad/ret.linx  (2 covered diag)\n[PASS] bad/ret_unit.linx  (1 covered diag)\n[PASS] bad/assign_immut.linx  (2 covered diag)\n[PASS] bad/assign_type.linx  (1 covered diag)\n[PASS] bad/let_type.linx  (1 covered diag)\n[PASS] bad/var_type.linx  (1 covered diag)\n[PASS] bad/multiline.linx  (2 covered diag)\n[PASS] bad/dep_call.linx  (3 covered diag)\n[PASS] bad/fields3.linx  (6 covered diag)\n[PASS] bad/field_assign3.linx  (2 covered diag)\n[PASS] bad/index3.linx  (3 covered diag)\n[PASS] bad/method3.linx  (5 covered diag)\n[PASS] bad/for3.linx  (1 covered diag)\n[PASS] bad/match3.linx  (2 covered diag)\n[PASS] bad/impl3.linx  (2 covered diag)\n[PASS] bad/binop4.linx  (9 covered diag)\n[PASS] bad/unop4.linx  (3 covered diag)\n[PASS] bad/tryop4.linx  (2 covered diag)\n[PASS] bad/notcall4.linx  (4 covered diag)\n[PASS] bad/ifbranch4.linx  (7 covered diag)\n[PASS] bad/array4.linx  (2 covered diag)\n[PASS] bad/tuple4.linx  (2 covered diag)\n[PASS] good/valid_simple.linx  (0 covered diag)\n[PASS] good/hostile_constructs.linx  (0 covered diag)\n[PASS] good/good_third.linx  (0 covered diag)\n[PASS] good/good_fourth.linx  (0 covered diag)\n\n结果：84/84 通过（示例 40 / 负向 40 / 正向 4）；覆盖码 39 个（规则层 13 + 类型层 9 + 第三批 9 + 第四批 8）；比对三元组 (line, code, message) 共 84 条"
+    }
+  ],
+  "all_pass": true,
+  "tests_passed": 163
+}

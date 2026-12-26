@@ -185,7 +185,7 @@ continue
 | [`compiler/`](compiler/) | Rust workspace：`linx-syntax`（词法/解析/AST，语句与函数带行号）、`linx-types`（最小类型检查 + 跨模块签名解析 + `.lin` 借用检查，诊断带行号）、`linx-runtime`（托管运行时：值、环境、堆与可插拔 GC：`mark-sweep` / `generational` / `off`）、`linx-eval`（`base` 子集解释器与调试内核）、`linx-cli`（`linx parse` / `check` / `run` / `debug`（含 TUI）/ `repl` / `lsp` / `dap` + `linx.toml` 读取） |
 | [`examples/`](examples/) | 全部示例；`forms/` 是双档基本形式（11 对 `.linx`/`.lin`），`ownership.lin` 是合法移动/借用，`tour/` 是语法巡览，`mixed/` 是单向依赖，`interop/` 是 C ABI，`std/` 是标准库占位 |
 | [`docs/`](docs/README.md) | 设计文档 00–10（入口：[docs/README.md](docs/README.md)） |
-| [`rfcs/`](rfcs/) | 规范草案：层级与契约（0001）、扩展名与导入（0002）、双档单向依赖（0003）、自举子集与内核档硬指标（0004，review 冻结候选） |
+| [`rfcs/`](rfcs/) | 规范草案：层级与契约（0001）、扩展名与导入（0002）、双档单向依赖（0003）、自举子集与内核档硬指标（0004，review 冻结候选）、双档内存检查与摘要增量编译（0005，draft） |
 | [`bench/`](bench/README.md) | 长期性能基准：四项纯计算负载、C/Rust/Go/Java/Python 对照、解释器与 C 后端双路径、GC 策略对照与 Go→Java→C 分档判据 |
 
 ## 关键设计文档

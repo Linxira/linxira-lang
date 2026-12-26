@@ -17,18 +17,20 @@
 - 局限：尚未覆盖闭包/泛型、完整字符串插值与转义类型、借用与完整类型检查（当前仅元数/标注最小静态检查），也不读取跨模块 import；结构体变量的跨变量拷贝（如 `let q = p`）与链式方法调用未做类型跟踪；距离 B 子集全量仍远，且按约定不做编译器自建。
 - 运行：`cd compiler && cargo run -- run ../bootstrap/stage0/tiny_compiler.linx`；测试见 `compiler/crates/linx-cli/tests/bootstrap.rs`。
 
-## stage1：第一次自举尝试（第一批规则层 + 第二批类型检查 + 第三批成员/迭代/match）
+## stage1：第一次自举尝试（第一批规则层 + 第二批类型检查 + 第三批成员/迭代/match + 第四批表达式与构造）
 
 - 文件：`stage1/front.linx`（`.linx` · `base` 子集，可被 `linx check` / `linx run` 直接运行）；差分测试：`stage1/diff_test.py`。
-- 定位：按 RFC 0004 §4 Stage 1 启动的第一次自举编译器尝试，**不做编译器自建**；第一批实现模块头/import 规则层，第二批扩展到 token 级子集词法/签名/语句与表达式解析、类型检查和跨模块 `pub fn` 调用解析，第三批扩展到结构体/别名/impl 收集、字段与索引、方法调用、`for in` 与简单 `match`。
-- 覆盖（共 31 个错误码，按 Stage 0 同序、同行号、同消息输出）：
+- 定位：按 RFC 0004 §4 Stage 1 启动的第一次自举编译器尝试，**不做编译器自建**；第一批实现模块头/import 规则层，第二批扩展到 token 级子集词法/签名/语句与表达式解析、类型检查和跨模块 `pub fn` 调用解析，第三批扩展到结构体/别名/impl 收集、字段与索引、方法调用、`for in` 与简单 `match`，第四批扩展表达式与构造层（完整优先级、一元/二元运算、`?`、调用非函数值、if/else 与块表达式、数组/元组/元组下标、范围索引、浮点字面量）。
+- 覆盖（共 39 个错误码，按 Stage 0 同序、同行号、同消息输出）：
   - 第一批 · 规则层 13 个：模块头 `module <name>` 与 `@tier` / `@safe` / 条目属性位置区分，以及 `E-EXT-UNKNOWN`、`E-MODULE-NAME`、`E-TIER-UNKNOWN`、`E-DISC-SET-BY-EXT`、`E-DISCIPLINE-UNKNOWN`、`E-SAFE-ONLY-LIN`、`E-ATTR-PLACE`、`E-ATTR-UNKNOWN`、`E-TIER-BASE-NOGC`、`E-IMPORT-NO-EXT`、`E-UPWARD-IMPORT`、`E-IMPORT-PATH`、`E-IMPORT-READ`；
   - 第二批 · 类型与调用层 9 个：`E-ARITY`、`E-ARG-TYPE`、`E-UNDEFINED-VAR`、`E-COND-NOT-BOOL`、`E-RETURN-TYPE`、`E-ASSIGN-IMMUTABLE`、`E-ASSIGN-TYPE`、`E-TYPE-MISMATCH`、`E-DEP-UNDEFINED`；
   - 第三批 · 成员/索引/方法/迭代/match 9 个：`E-NO-FIELD`、`E-STRUCT-UNKNOWN`、`E-STRUCT-FIELD`、`E-STRUCT-MISSING`、`E-INDEX-TYPE`、`E-NOT-INDEXABLE`、`E-NO-METHOD`、`E-NOT-ITERABLE`、`E-MATCH-ARM`；
+  - 第四批 · 表达式与构造层 8 个：`E-BINOP`、`E-UNOP`、`E-TRY-NON-RESULT`、`E-NOT-CALLABLE`、`E-IF-BRANCH`、`E-ARRAY-ELEM`、`E-ARRAY-LEN`、`E-TUPLE-INDEX`；
   - 第二批实现要点：子集词法器（标识符/整数/字符串/字符/运算符/注释/行号）；顶层 `fn` 签名解析（含 `pub`、泛型、`&mut` / 复杂类型降级为 any）；函数体子集解析（`let`/`var` 带标注、`return`、赋值与复合赋值、`if` / `else if` / `else`、`while`、`break`/`continue`、表达式语句与尾表达式、调用与 `mod::fn` 跨模块调用含 `as` 别名）；表达式类型推导与参数元数/类型检查；递归构建依赖模块的 `pub fn` 签名表。
   - 第三批实现要点：顶层 `type` 别名展开、`struct` 字段表、`impl` 方法收集（含 `trait impl` 与非泛型 impl 方法体检查；泛型 impl 仅登记宽松签名）；类型串规范化（标量/元组/数组/`Vec<T>`/`Option<T>`/`Result<T,E>` 等，`any`/`never` 通配与数组/切片退化）；后缀 `.field` / `.method(...)` / `[index]` 解析与检查；结构体字面量（含 `{ x }` 简写、字段类型/多余字段/缺字段/未知结构体）；`for pat in iter`（Vec/Chan/Range/Option/数组/切片/字符串，其余 `E-NOT-ITERABLE`）；简单 `match`（通配/绑定/字面量/`Some`/`None`，含守卫与分支类型一致性）；内建 string/Vec/Option/Result/Chan/i64/bool 方法表与用户 impl 方法解析；字段/变量赋值的不可变与类型检查。
-  - 保守降级策略：函数体一旦出现子集外构造（`loop`、闭包、数组字面量、范围索引、元组字段、用户枚举模式、无法解析的复杂模式/构造等），整函数放弃检查（不产出诊断），因此不会在合法代码上误报；代价是这些函数暂不产生诊断，属后续批次覆盖范围。
+  - 第四批实现要点：浮点字面量词法（`1.5` 与 `1..3` 区分）；运算符优先级与 Stage 0 一致（后缀→一元→乘→加→移位→位与→异或→位或→比较→逻辑与→逻辑或→范围，`<<`/`>>` 由相邻单个 `<`/`>` token 在移位层合并）；`binop_ty` 对齐 Stage 0 的算术/位/比较/逻辑/范围诊断；一元 `-`/`!`/`*`/`&`/`&mut`（引用仍按 any 宽松）；`?` 解包 `Result`/`Option` 或报 `E-TRY-NON-RESULT`；调用局部变量与表达式时的 `E-NOT-CALLABLE`（`println`/`print`/`eprintln` 返回 `()`，`panic` 返回 `!`）；`parse_if_expr` 与 `BR.ty` 块值类型（if/else 分支一致性、无 else 要求 `()`、函数尾 if 与 `E-RETURN-TYPE`、分支内 `return` 尾为 `never`、带分号则块值 `()`）；块表达式 `{ ... }`、数组字面量 `/` 重复（`E-ARRAY-ELEM`/`E-ARRAY-LEN`）、元组字面量与 `.0` 下标（越界 `E-TUPLE-INDEX`，字段错 `E-NO-FIELD`）；索引支持 `Range<T>` 切片（Vec/数组/字符串）；同源保留：跨行调用/索引不粘连（按 token 行号判断），避免把下一行 `(...)`/`[...]` 当作续接。
+  - 保守降级策略：函数体一旦出现子集外构造（`loop`、闭包、用户枚举/模式或解构 `let`、`if let`/`while let`、`as` 转换、C 风格 `for`、借用/引用语义、无法解析的复杂构造等），整函数放弃检查（不产出诊断），因此不会在合法代码上误报；代价是这些函数暂不产生诊断，属后续批次覆盖范围。
   - 顺带修复：阶段执行器 VM 的字符串字面量快速路径此前对形如 `"}}"` 的文本绕过 `{{`/`}}` 转义（返回双字符），导致返回 `"}}"` 的函数得到长度 1 预期而实际为 2；现已排除含 `}` 的字面量走快速路径并加入回归测试。
-- 差分测试：`python bootstrap/stage1/diff_test.py` 对 40 个示例 + 33 个负向样例（第一批 12 个规则样例 + 第二批 14 个类型/调用样例 + 第三批 7 个成员/索引/方法/迭代/match 样例）+ 3 个正向样例，逐条比对 `linx check --format=json` 与 `front.linx` 的 `(行号, 错误码, 消息)` 三元组（76/76 通过，覆盖 31 个错误码、55 条诊断；仅对 E-IMPORT-READ 消息中的路径分隔符做 `/` 归一化）；已纳入 `bench/stage_check.py` 的阶段检测归档。
+- 差分测试：`python bootstrap/stage1/diff_test.py` 对 40 个示例 + 40 个负向样例（第一批 12 个规则样例 + 第二批 14 个类型/调用样例 + 第三批 7 个成员/索引/方法/迭代/match 样例 + 第四批 7 个表达式/构造样例）+ 4 个正向样例，逐条比对 `linx check --format=json` 与 `front.linx` 的 `(行号, 错误码, 消息)` 三元组（84/84 通过，覆盖 39 个错误码、84 条诊断；仅对 E-IMPORT-READ 消息中的路径分隔符做 `/` 归一化）；已纳入 `bench/stage_check.py` 的阶段检测归档。
 - 运行：`linx run bootstrap/stage1/front.linx -- examples/mixed/app.linx`（输出 `<line> <CODE> <message>`，无诊断即空输出）。
-- 明确边界：尚未覆盖完整类型检查、借用/生命周期、泛型函数与泛型 impl 方法体检查、闭包、用户枚举变体与枚举模式匹配、数组字面量/范围索引、`Map`/`Set`、trait 对象分发、`proved` 契约、整个 B 子集与代码生成；这些属于 Stage 1 后续批次，不在本批范围。
+- 明确边界：尚未覆盖完整类型检查、借用/生命周期、泛型函数与泛型 impl 方法体检查、闭包、用户枚举变体与枚举模式匹配、`let` 解构/`if let`/`while let`、`as` 转换、C 风格 `for`、`Map`/`Set`、trait 对象分发、`proved` 契约、整个 B 子集与代码生成；这些属于 Stage 1 后续批次，不在本批范围。

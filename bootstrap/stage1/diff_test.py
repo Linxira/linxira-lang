@@ -14,6 +14,10 @@ Stage 1 输出格式为 "<line> <CODE> <message>"。
   E-STRUCT-FIELD、E-STRUCT-MISSING、E-INDEX-TYPE、E-NOT-INDEXABLE、
   E-NO-METHOD、E-NOT-ITERABLE、E-MATCH-ARM），含结构体字面量与字段赋值、
   Vec/string 索引、内建与 impl 方法调用、for in、简单 match 与守卫。
+第四批覆盖：表达式与构造层 8 个错误码（E-BINOP、E-UNOP、E-TRY-NON-RESULT、
+  E-NOT-CALLABLE、E-IF-BRANCH、E-ARRAY-ELEM、E-ARRAY-LEN、E-TUPLE-INDEX），
+  含完整优先级（算术/移位/位/比较/逻辑/范围）、一元运算、`?`、调用非函数值、
+  if/else 与块表达式、数组字面量/重复、元组字面量与下标、浮点字面量。
 
 用法：
     python bootstrap/stage1/diff_test.py
@@ -45,7 +49,11 @@ THIRD_CODES = {
     "E-INDEX-TYPE", "E-NOT-INDEXABLE", "E-NO-METHOD", "E-NOT-ITERABLE",
     "E-MATCH-ARM",
 }
-COVERED = RULE_CODES | TYPE_CODES | THIRD_CODES
+FOURTH_CODES = {
+    "E-BINOP", "E-UNOP", "E-TRY-NON-RESULT", "E-NOT-CALLABLE",
+    "E-IF-BRANCH", "E-ARRAY-ELEM", "E-ARRAY-LEN", "E-TUPLE-INDEX",
+}
+COVERED = RULE_CODES | TYPE_CODES | THIRD_CODES | FOURTH_CODES
 
 # 负向样例：每条都期望 Stage 0 与 Stage 1 给出完全相同的诊断三元组。
 BAD_FIXTURES = {
@@ -153,6 +161,50 @@ BAD_FIXTURES = {
         'fn main() {\n    let p = P { x: 1 }\n    let a = p.get()\n'
         '    let b = p.missing()\n}\n'
     ),
+    # 第四批：表达式与构造层
+    "binop4.linx": (
+        'module binop4\nfn main() {\n'
+        '    let a = 1 + "s"\n    let b = 1.5 + 2\n'
+        '    let c = 1 & "s"\n    let d = 1 == "s"\n'
+        '    let e = true && 1\n    let f = 1.. "s"\n'
+        '    let g = 1 << "s"\n    let h = "a" | "b"\n}\n'
+    ),
+    "unop4.linx": (
+        'module unop4\nfn main() {\n    let a = !5\n'
+        '    let b = -"s"\n    let c = !"s"\n'
+        '    let d = *5\n    let e = &5\n}\n'
+    ),
+    "tryop4.linx": (
+        'module tryop4\nfn main() {\n    let n = 5\n'
+        '    let a = n?\n    let s = "x"\n    let b = s?\n'
+        '    let r: Result<i64, string> = Ok(1)\n    let c = r?\n'
+        '    let o: Option<i64> = Some(1)\n    let d = o?\n}\n'
+    ),
+    "notcall4.linx": (
+        'module notcall4\nfn main() {\n    let n = 5\n'
+        '    let a = n()\n    let s = "x"\n    let b = s(1)\n'
+        '    let c = (1)(2)\n    let d = [1, 2](0)\n}\n'
+    ),
+    "ifbranch4.linx": (
+        'module ifbranch4\n'
+        'fn f(c: bool) -> i64 {\n    if c { 1 } else { "s" }\n}\n'
+        'fn g(c: bool) -> i64 {\n    if c { 1 }\n}\n'
+        'fn main() {\n    let x = if true { 1 } else { "s" }\n'
+        '    let y = if true { 1 }\n    let z = if 1 { 1 } else { 2 }\n'
+        '    let a = { 1 }\n    let b = { "s" }\n'
+        '    let c = if true { a } else { b }\n}\n'
+    ),
+    "array4.linx": (
+        'module array4\nfn main() {\n'
+        '    let a = [1, "s", 3]\n    let b = [1, 2, 3]\n'
+        '    let c = [0; "s"]\n    let d = [0; 3]\n'
+        '    let e = ["a", "b"][1]\n    let f = [1, 2][0]\n}\n'
+    ),
+    "tuple4.linx": (
+        'module tuple4\nfn main() {\n    let t = (1, "a")\n'
+        '    let a = t.0\n    let b = t.2\n    let c = t.x\n'
+        '    let d = 5.0\n}\n'
+    ),
 }
 
 # 正向样例：合法代码必须零诊断（验证新前端不会误报）。
@@ -205,6 +257,28 @@ GOOD_FIXTURES = {
         '    let r = pick(Some(a))\n    let r2 = pick(None)\n    let s = sum(v)\n'
         '    let ch = "abc"[1]\n'
         '    println("{a} {b} {c} {d} {e} {f} {g} {h} {r} {r2} {s} {ch}")\n}\n'
+    ),
+    "good_fourth.linx": (
+        'module good_fourth\n'
+        'fn classify(n: i64) -> i64 {\n'
+        '    let x = if n > 0 { n } else { 0 }\n'
+        '    let y = if n % 2 == 0 { 1 } else { 2 }\n'
+        '    let z = {\n        let a = x + y\n        a * 2\n    }\n'
+        '    return z\n}\n'
+        'fn pick(c: bool) -> i64 {\n    if c { return 1 } else { 2 }\n}\n'
+        'fn tail_if(c: bool) -> i64 {\n    if c { 1 } else { 2 }\n}\n'
+        'fn main() {\n    let a = [1, 2, 3]\n    let b = [0; 4]\n'
+        '    let c = a[1..3]\n    let d = (1, "two", true)\n'
+        '    let e = d.0\n    let f = d.1\n'
+        '    let r: Result<i64, string> = Ok(1)\n    let v = r?\n'
+        '    let o: Option<i64> = Some(2)\n    let w = o?\n'
+        '    let x = classify(3)\n    let p1 = pick(x > 0)\n'
+        '    let p2 = tail_if(false)\n'
+        '    let bits = (x & 0x0f) << 1\n    let q = x >> 1\n'
+        '    let flag = x > 0 && bits != 0\n'
+        '    let t = "ab cd"\n    let sl = t[1..3]\n'
+        '    var total = 0\n    for i in 0..3 {\n        total += i\n    }\n'
+        '    println("{e} {f} {v} {w} {p1} {p2} {bits} {q} {flag} {sl} {total} {c:?} {b:?}")\n}\n'
     ),
 }
 
@@ -301,7 +375,7 @@ def main():
         f"\n结果：{len(cases) - failed}/{len(cases)} 通过"
         f"（示例 {n_ex} / 负向 {n_bad} / 正向 {n_good}）；"
         f"覆盖码 {len(COVERED)} 个（规则层 {len(RULE_CODES)} + 类型层 {len(TYPE_CODES)}"
-        f" + 第三批 {len(THIRD_CODES)}）；"
+        f" + 第三批 {len(THIRD_CODES)} + 第四批 {len(FOURTH_CODES)}）；"
         f"比对三元组 (line, code, message) 共 {diag_total} 条"
     )
     return 0 if failed == 0 else 1

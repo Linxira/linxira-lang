@@ -1,9 +1,12 @@
-// Stage 1 第一/二/三批：用 Linxira B 子集写的编译器前端子集。
+// Stage 1 第一/二/三/四批：用 Linxira B 子集写的编译器前端子集。
 // 第一批：模块头解析、import 规则层、跨模块 pub fn 签名登记与最小 resolver。
 // 第二批：token 级子集词法/签名/语句与表达式解析、类型检查（let 标注、赋值、调用元数/参数类型、
 //         条件、return/尾表达式、未定义变量、跨模块 pub fn 调用解析）。
 // 第三批：顶层 type/struct/impl 收集；结构体字面量与字段访问；索引；内建与 impl 方法调用；
 //         for in 迭代；简单 match（Some/None、字面量、绑定、守卫）；字段赋值检查。
+// 第四批：完整运算符优先级与类型检查（算术/移位/位/比较/逻辑/范围）；一元运算；`?`；
+//         调用非函数值；if/else 与块表达式（含分支类型）；数组字面量/重复与长度；
+//         元组字面量/下标/字段；浮点字面量；范围索引（切片）。
 // 按 RFC 0004 §4 Stage 1 与 Stage 0 (linx check) 做差分测试：
 // 对覆盖范围内的错误码、行号与消息，输出 "<line> <CODE> <message>"。
 // 本文件不是编译器自建（不编译自身），仅作第一次自举尝试的前端种子。
@@ -131,6 +134,7 @@ struct AR {
 struct BR {
     pos: i64,
     ok: bool,
+    ty: string,
 }
 
 struct Ctx {
@@ -535,6 +539,15 @@ fn lex(src: string) -> Vec<Tok> {
             var j = i
             while j < n && (is_alnum(ch(src, j))) {
                 j = j + 1
+            }
+            if j + 1 < n && ch(src, j) == "." && is_digit(ch(src, j + 1)) {
+                j = j + 1
+                while j < n && is_digit(ch(src, j)) {
+                    j = j + 1
+                }
+                toks.push(Tok { kind: "float", text: "0.0", line: line })
+                i = j
+                continue
             }
             toks.push(Tok { kind: "num", text: src.slice(i, j), line: line })
             i = j
@@ -1415,7 +1428,7 @@ fn er(ty: string, pos: i64) -> ER {
 }
 
 fn br_err(i: i64) -> BR {
-    return BR { pos: i, ok: false }
+    return BR { pos: i, ok: false, ty: "any" }
 }
 
 // 下一个 token 是否与上一 token 在同一行（用于无分号语言的语句边界判断）。
@@ -1504,6 +1517,23 @@ fn parse_call(c: Ctx, name: string, j: i64, lim: i64, line: i64) -> ER {
     let ar = parse_args(c, j, lim, line)
     if !ar.ok {
         return er_err(ar.pos)
+    }
+    // 局部变量遮蔽同名函数；非函数值不可调用。
+    let li = find_local(c.locals, name)
+    if li >= 0 {
+        let lt = c.locals[li].ty
+        if lt == "any" || lt == "never" {
+            return er("any", ar.pos)
+        }
+        push_diag(c.out, "E-NOT-CALLABLE", line,
+            c.label + ": `" + name + "` 的类型是 `" + disp_ty(lt) + "`，不能调用")
+        return er("any", ar.pos)
+    }
+    if name == "println" || name == "print" || name == "eprintln" {
+        return er("unit", ar.pos)
+    }
+    if name == "panic" {
+        return er("never", ar.pos)
     }
     var idx = -1
     var k = 0
@@ -1607,7 +1637,9 @@ fn check_field(c: Ctx, recv_ty: string, name: string, line: i64) -> string {
 }
 
 fn check_index(c: Ctx, recv_ty: string, idx_ty: string, line: i64) -> string {
-    if !unify("i64", idx_ty) {
+    let gidx = split_ty(idx_ty.trim())
+    let is_range = gidx.base == "Range" && gidx.args.len() == 1
+    if !is_range && !unify("i64", idx_ty) {
         push_diag(c.out, "E-INDEX-TYPE", line,
             c.label + ": 索引：期望 `整数`，得到 `" + disp_ty(idx_ty) + "`")
     }
@@ -1616,10 +1648,16 @@ fn check_index(c: Ctx, recv_ty: string, idx_ty: string, line: i64) -> string {
         return "any"
     }
     if base == "string" {
+        if is_range {
+            return "string"
+        }
         return "char"
     }
     let gt = split_ty(base)
     if (gt.base == "Vec" || gt.base == "Array" || gt.base == "Slice") && gt.args.len() == 1 {
+        if is_range {
+            return "Array<" + gt.args[0] + ">"
+        }
         return gt.args[0]
     }
     push_diag(c.out, "E-NOT-INDEXABLE", line,
@@ -2167,6 +2205,38 @@ fn ns_ctx(c: Ctx) -> Ctx {
     }
 }
 
+fn digit_val(c: string) -> i64 {
+    if c == "0" { return 0 }
+    if c == "1" { return 1 }
+    if c == "2" { return 2 }
+    if c == "3" { return 3 }
+    if c == "4" { return 4 }
+    if c == "5" { return 5 }
+    if c == "6" { return 6 }
+    if c == "7" { return 7 }
+    if c == "8" { return 8 }
+    if c == "9" { return 9 }
+    return -1
+}
+
+fn parse_uint(s: string) -> i64 {
+    var v = 0
+    var k = 0
+    let n = s.len()
+    if n == 0 {
+        return -1
+    }
+    while k < n {
+        let d = digit_val(ch(s, k))
+        if d < 0 {
+            return -1
+        }
+        v = v * 10 + d
+        k = k + 1
+    }
+    return v
+}
+
 fn parse_postfix(c: Ctx, i: i64, lim: i64, line: i64) -> ER {
     var e = parse_primary(c, i, lim, line)
     if !e.ok {
@@ -2177,7 +2247,31 @@ fn parse_postfix(c: Ctx, i: i64, lim: i64, line: i64) -> ER {
     while pos < lim {
         let t = c.toks[pos].text
         if t == "." {
-            if pos + 1 >= lim || c.toks[pos + 1].kind != "id" {
+            if pos + 1 >= lim {
+                return er_err(pos)
+            }
+            if c.toks[pos + 1].kind == "num" {
+                // 元组下标 `.0`：接收者须为元组类型 "(T1,T2,...)"。
+                let idx = parse_uint(c.toks[pos + 1].text)
+                let base = ty.trim()
+                if base.starts_with("(") && base.ends_with(")") {
+                    let inner = base.slice(1, base.len() - 1)
+                    let parts = split_top(inner)
+                    if idx < 0 || idx >= parts.len() {
+                        push_diag(c.out, "E-TUPLE-INDEX", line,
+                            c.label + ": 元组下标 " + i64_str(idx)
+                            + " 越界（长度 " + i64_str(parts.len()) + "）")
+                        ty = "any"
+                    } else {
+                        ty = parts[idx].trim()
+                    }
+                } else {
+                    ty = "any"
+                }
+                pos = pos + 2
+                continue
+            }
+            if c.toks[pos + 1].kind != "id" {
                 return er_err(pos)
             }
             let nm = c.toks[pos + 1].text
@@ -2194,7 +2288,7 @@ fn parse_postfix(c: Ctx, i: i64, lim: i64, line: i64) -> ER {
             pos = pos + 2
             continue
         }
-        if t == "[" {
+        if t == "[" && c.toks[pos].line == c.toks[pos - 1].line {
             let idx = parse_expr(c, pos + 1, lim, line)
             if !idx.ok {
                 return idx
@@ -2207,9 +2301,85 @@ fn parse_postfix(c: Ctx, i: i64, lim: i64, line: i64) -> ER {
             pos = q + 1
             continue
         }
+        if t == "?" {
+            let gt = split_ty(ty.trim())
+            if gt.base == "Result" && gt.args.len() == 2 {
+                ty = gt.args[0]
+            } else if gt.base == "Option" && gt.args.len() == 1 {
+                ty = gt.args[0]
+            } else if ty == "any" || ty == "never" {
+                ty = "any"
+            } else {
+                push_diag(c.out, "E-TRY-NON-RESULT", line,
+                    c.label + ": `?` 只能用于 `Result` 或 `Option`，得到 `" + disp_ty(ty) + "`")
+                ty = "any"
+            }
+            pos = pos + 1
+            continue
+        }
+        if t == "(" && c.toks[pos].line == c.toks[pos - 1].line {
+            let ar2 = parse_args(c, pos + 1, lim, line)
+            if !ar2.ok {
+                return er_err(ar2.pos)
+            }
+            if ty != "any" && ty != "never" {
+                push_diag(c.out, "E-NOT-CALLABLE", line,
+                    c.label + ": 类型 `" + disp_ty(ty) + "` 不能被调用")
+            }
+            ty = "any"
+            pos = ar2.pos
+            continue
+        }
         break
     }
     return ER { ty: ty, pos: pos, ok: true }
+}
+
+fn parse_array_lit(c: Ctx, i: i64, lim: i64, line: i64) -> ER {
+    let j = i + 1
+    if j < lim && c.toks[j].text == "]" {
+        return er("Array<any>", j + 1)
+    }
+    let first = parse_expr(c, j, lim, line)
+    if !first.ok {
+        return er_err(j)
+    }
+    var pos = first.pos
+    if pos < lim && c.toks[pos].text == ";" {
+        let ln = parse_expr(c, pos + 1, lim, line)
+        if !ln.ok {
+            return er_err(pos)
+        }
+        if !unify("i64", ln.ty) {
+            push_diag(c.out, "E-ARRAY-LEN", line,
+                c.label + ": 数组重复长度：期望 `整数`，得到 `" + disp_ty(ln.ty) + "`")
+        }
+        pos = ln.pos
+        if pos >= lim || c.toks[pos].text != "]" {
+            return er_err(pos)
+        }
+        return er("Array<" + first.ty + ">", pos + 1)
+    }
+    while pos < lim && c.toks[pos].text == "," {
+        pos = pos + 1
+        if pos < lim && c.toks[pos].text == "]" {
+            break
+        }
+        let el = parse_expr(c, pos, lim, line)
+        if !el.ok {
+            return er_err(pos)
+        }
+        if !unify(first.ty, el.ty) {
+            push_diag(c.out, "E-ARRAY-ELEM", line,
+                c.label + ": 数组元素类型不一致：期望 `" + disp_ty(first.ty)
+                + "`，得到 `" + disp_ty(el.ty) + "`")
+        }
+        pos = el.pos
+    }
+    if pos >= lim || c.toks[pos].text != "]" {
+        return er_err(pos)
+    }
+    return er("Array<" + first.ty + ">", pos + 1)
 }
 
 fn parse_primary(c: Ctx, i: i64, lim: i64, line: i64) -> ER {
@@ -2217,6 +2387,9 @@ fn parse_primary(c: Ctx, i: i64, lim: i64, line: i64) -> ER {
         return er_err(i)
     }
     let t = c.toks[i]
+    if t.kind == "float" {
+        return er("f64", i + 1)
+    }
     if t.kind == "num" {
         return er("i64", i + 1)
     }
@@ -2232,7 +2405,8 @@ fn parse_primary(c: Ctx, i: i64, lim: i64, line: i64) -> ER {
     if t.text == "return" {
         var vt = "unit"
         var rp = i + 1
-        if rp < lim && c.toks[rp].text != ";" && c.toks[rp].text != "," && c.toks[rp].text != "}}" {
+        if rp < lim && c.toks[rp].text != ";" && c.toks[rp].text != "," && c.toks[rp].text != "}}"
+            && c.toks[rp].line == t.line {
             let rx = parse_expr(c, rp, lim, line)
             if !rx.ok {
                 return rx
@@ -2249,15 +2423,33 @@ fn parse_primary(c: Ctx, i: i64, lim: i64, line: i64) -> ER {
     if t.text == "match" {
         return parse_match(c, i, lim, line)
     }
+    if t.text == "if" {
+        return parse_if_expr(c, i, lim, line)
+    }
+    if t.text == "[" {
+        return parse_array_lit(c, i, lim, line)
+    }
+    if t.text == "{{" {
+        let bc = skip_pair(c.toks, i, "{{", "}}")
+        if bc < 0 || bc > lim {
+            return er_err(i)
+        }
+        let rb = check_block(c, i + 1, bc, "")
+        if !rb.ok {
+            return er_err(i)
+        }
+        return er(rb.ty, bc + 1)
+    }
     if t.kind == "id" {
-        if c.allow_struct && i + 1 < lim && c.toks[i + 1].text == "{{" && upper_start(t.text) {
+        if c.allow_struct && i + 1 < lim && c.toks[i + 1].text == "{{"
+            && upper_start(t.text) && c.toks[i + 1].line == t.line {
             return parse_struct_lit(c, t.text, i, lim, line)
         }
         if i + 3 < lim && c.toks[i + 1].text == "::" && c.toks[i + 2].kind == "id"
             && c.toks[i + 3].text == "(" {
             return parse_path_call(c, t.text, c.toks[i + 2].text, i + 4, lim, line)
         }
-        if i + 1 < lim && c.toks[i + 1].text == "(" {
+        if i + 1 < lim && c.toks[i + 1].text == "(" && c.toks[i + 1].line == t.line {
             return parse_call(c, t.text, i + 2, lim, line)
         }
         let idx = find_local(c.locals, t.text)
@@ -2287,14 +2479,47 @@ fn parse_primary(c: Ctx, i: i64, lim: i64, line: i64) -> ER {
         if i + 1 < lim && c.toks[i + 1].text == ")" {
             return er("unit", i + 2)
         }
-        let e = parse_expr(c, i + 1, lim, line)
-        if !e.ok {
-            return e
+        let first = parse_expr(c, i + 1, lim, line)
+        if !first.ok {
+            return first
         }
-        if e.pos >= lim || c.toks[e.pos].text != ")" {
-            return er_err(e.pos)
+        if first.pos < lim && c.toks[first.pos].text == "," {
+            // 元组字面量（含尾逗号）
+            var types: Vec<string> = Vec::new()
+            types.push(first.ty)
+            var p2 = first.pos + 1
+            while p2 < lim && c.toks[p2].text != ")" {
+                let el = parse_expr(c, p2, lim, line)
+                if !el.ok {
+                    return er_err(p2)
+                }
+                types.push(el.ty)
+                p2 = el.pos
+                if p2 < lim && c.toks[p2].text == "," {
+                    p2 = p2 + 1
+                } else {
+                    break
+                }
+            }
+            if p2 >= lim || c.toks[p2].text != ")" {
+                return er_err(p2)
+            }
+            var tup = "("
+            var ti = 0
+            while ti < types.len() {
+                if ti > 0 {
+                    tup = tup + ","
+                }
+                tup = tup + types[ti]
+                ti = ti + 1
+            }
+            tup = tup + ")"
+            return er(tup, p2 + 1)
         }
-        return er(e.ty, e.pos + 1)
+        if first.pos >= lim || c.toks[first.pos].text != ")" {
+            return er_err(first.pos)
+        }
+        return er(first.ty, first.pos + 1)
     }
     return er_err(i)
 }
@@ -2302,7 +2527,7 @@ fn parse_primary(c: Ctx, i: i64, lim: i64, line: i64) -> ER {
 fn parse_unary(c: Ctx, i: i64, lim: i64, line: i64) -> ER {
     if i < lim {
         let t = c.toks[i].text
-        if t == "-" || t == "+" {
+        if t == "-" {
             let e = parse_unary(c, i + 1, lim, line)
             if !e.ok {
                 return er_err(i)
@@ -2310,7 +2535,25 @@ fn parse_unary(c: Ctx, i: i64, lim: i64, line: i64) -> ER {
             if e.ty == "i64" {
                 return er("i64", e.pos)
             }
+            if e.ty == "f64" {
+                return er("f64", e.pos)
+            }
+            if e.ty == "any" || e.ty == "never" {
+                return er("any", e.pos)
+            }
+            push_diag(c.out, "E-UNOP", line,
+                c.label + ": `-` 不能用于 `" + disp_ty(e.ty) + "`")
             return er("any", e.pos)
+        }
+        if t == "+" {
+            let ep = parse_unary(c, i + 1, lim, line)
+            if !ep.ok {
+                return er_err(i)
+            }
+            if ep.ty == "i64" || ep.ty == "f64" || ep.ty == "any" || ep.ty == "never" {
+                return ep
+            }
+            return er("any", ep.pos)
         }
         if t == "!" {
             let e2 = parse_unary(c, i + 1, lim, line)
@@ -2320,10 +2563,113 @@ fn parse_unary(c: Ctx, i: i64, lim: i64, line: i64) -> ER {
             if e2.ty == "bool" {
                 return er("bool", e2.pos)
             }
+            if e2.ty == "i64" {
+                return er("i64", e2.pos)
+            }
+            if e2.ty == "any" || e2.ty == "never" {
+                return er("any", e2.pos)
+            }
+            push_diag(c.out, "E-UNOP", line,
+                c.label + ": `!` 不能用于 `" + disp_ty(e2.ty) + "`")
             return er("any", e2.pos)
+        }
+        if t == "&" {
+            var j = i + 1
+            if j < lim && c.toks[j].text == "mut" {
+                j = j + 1
+            }
+            let e3 = parse_unary(c, j, lim, line)
+            if !e3.ok {
+                return er_err(i)
+            }
+            return er("any", e3.pos)
+        }
+        if t == "*" {
+            let e4 = parse_unary(c, i + 1, lim, line)
+            if !e4.ok {
+                return er_err(i)
+            }
+            if e4.ty == "any" || e4.ty == "never" {
+                return er("any", e4.pos)
+            }
+            push_diag(c.out, "E-UNOP", line,
+                c.label + ": `*` 不能解引用 `" + disp_ty(e4.ty) + "`")
+            return er("any", e4.pos)
         }
     }
     return parse_postfix(c, i, lim, line)
+}
+
+// 与 Stage 0 `binop_type` 对齐的二元运算类型与诊断。
+fn binop_ty(c: Ctx, op: string, l: string, r: string, line: i64) -> string {
+    if op == "+" || op == "-" || op == "*" || op == "/" || op == "%" {
+        let lu = l == "any" || l == "never"
+        let ru = r == "any" || r == "never"
+        if lu && ru {
+            return "any"
+        }
+        if lu {
+            if r == "i64" || r == "f64" {
+                return r
+            }
+            return "any"
+        }
+        if ru {
+            if l == "i64" || l == "f64" {
+                return l
+            }
+            return "any"
+        }
+        if l == r && (l == "i64" || l == "f64") {
+            return l
+        }
+        if l == "string" && r == "string" && op == "+" {
+            return "string"
+        }
+        push_diag(c.out, "E-BINOP", line,
+            c.label + ": `" + op + "` 的操作数类型不匹配：`" + disp_ty(l)
+            + "` 与 `" + disp_ty(r) + "`")
+        return "any"
+    }
+    if op == "&" || op == "|" || op == "^" || op == "<<" || op == ">>" {
+        if l != "any" && l != "never" && l != "i64" {
+            push_diag(c.out, "E-BINOP", line,
+                c.label + ": `" + op + "` 需要整数操作数，得到 `" + disp_ty(l) + "`")
+        }
+        if r != "any" && r != "never" && r != "i64" {
+            push_diag(c.out, "E-BINOP", line,
+                c.label + ": `" + op + "` 需要整数操作数，得到 `" + disp_ty(r) + "`")
+        }
+        return "i64"
+    }
+    if op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=" {
+        if !unify(l, r) {
+            push_diag(c.out, "E-BINOP", line,
+                c.label + ": `" + op + "` 两侧类型不一致：`" + disp_ty(l)
+                + "` 与 `" + disp_ty(r) + "`")
+        }
+        return "bool"
+    }
+    if op == "&&" || op == "||" {
+        if l != "any" && l != "never" && l != "bool" {
+            push_diag(c.out, "E-BINOP", line,
+                c.label + ": `" + op + "` 需要 bool 操作数，得到 `" + disp_ty(l) + "`")
+        }
+        if r != "any" && r != "never" && r != "bool" {
+            push_diag(c.out, "E-BINOP", line,
+                c.label + ": `" + op + "` 需要 bool 操作数，得到 `" + disp_ty(r) + "`")
+        }
+        return "bool"
+    }
+    if op == ".." || op == "..=" {
+        if !unify(l, r) {
+            push_diag(c.out, "E-BINOP", line,
+                c.label + ": 范围 `" + op + "` 两端类型不一致：`" + disp_ty(l)
+                + "` 与 `" + disp_ty(r) + "`")
+        }
+        return "Range<" + l + ">"
+    }
+    return "any"
 }
 
 fn parse_mul(c: Ctx, i: i64, lim: i64, line: i64) -> ER {
@@ -2339,7 +2685,7 @@ fn parse_mul(c: Ctx, i: i64, lim: i64, line: i64) -> ER {
         if !r.ok {
             return er_err(pos)
         }
-        ty = arith_ty(op, ty, r.ty)
+        ty = binop_ty(c, op, ty, r.ty, line)
         pos = r.pos
     }
     return er(ty, pos)
@@ -2358,73 +2704,128 @@ fn parse_add(c: Ctx, i: i64, lim: i64, line: i64) -> ER {
         if !r.ok {
             return er_err(pos)
         }
-        ty = arith_ty(op, ty, r.ty)
+        ty = binop_ty(c, op, ty, r.ty, line)
         pos = r.pos
     }
     return er(ty, pos)
 }
 
-fn parse_rel(c: Ctx, i: i64, lim: i64, line: i64) -> ER {
+fn parse_shift(c: Ctx, i: i64, lim: i64, line: i64) -> ER {
     var l = parse_add(c, i, lim, line)
     if !l.ok {
         return l
     }
     var pos = l.pos
     var ty = l.ty
-    while pos < lim && is_rel_op(c.toks[pos].text) {
-        let r = parse_add(c, pos + 1, lim, line)
+    while pos + 1 < lim {
+        var op = ""
+        var adv = 0
+        if c.toks[pos].text == "<" && c.toks[pos + 1].text == "<" {
+            op = "<<"
+            adv = 2
+        } else if c.toks[pos].text == ">" && c.toks[pos + 1].text == ">" {
+            op = ">>"
+            adv = 2
+        }
+        if adv == 0 {
+            break
+        }
+        let r = parse_add(c, pos + adv, lim, line)
         if !r.ok {
             return er_err(pos)
         }
-        if ty == "any" || r.ty == "any" || ty == r.ty {
-            ty = "bool"
-        } else {
-            ty = "any"
-        }
+        ty = binop_ty(c, op, ty, r.ty, line)
         pos = r.pos
     }
     return er(ty, pos)
 }
 
-fn parse_eq(c: Ctx, i: i64, lim: i64, line: i64) -> ER {
-    var l = parse_rel(c, i, lim, line)
+fn parse_bitand(c: Ctx, i: i64, lim: i64, line: i64) -> ER {
+    var l = parse_shift(c, i, lim, line)
     if !l.ok {
         return l
     }
     var pos = l.pos
     var ty = l.ty
-    while pos < lim && is_eq_op(c.toks[pos].text) {
-        let r = parse_rel(c, pos + 1, lim, line)
+    while pos < lim && c.toks[pos].text == "&" {
+        let r = parse_shift(c, pos + 1, lim, line)
         if !r.ok {
             return er_err(pos)
         }
-        if ty == "any" || r.ty == "any" || ty == r.ty {
-            ty = "bool"
-        } else {
-            ty = "any"
+        ty = binop_ty(c, "&", ty, r.ty, line)
+        pos = r.pos
+    }
+    return er(ty, pos)
+}
+
+fn parse_bitxor(c: Ctx, i: i64, lim: i64, line: i64) -> ER {
+    var l = parse_bitand(c, i, lim, line)
+    if !l.ok {
+        return l
+    }
+    var pos = l.pos
+    var ty = l.ty
+    while pos < lim && c.toks[pos].text == "^" {
+        let r = parse_bitand(c, pos + 1, lim, line)
+        if !r.ok {
+            return er_err(pos)
         }
+        ty = binop_ty(c, "^", ty, r.ty, line)
+        pos = r.pos
+    }
+    return er(ty, pos)
+}
+
+fn parse_bitor(c: Ctx, i: i64, lim: i64, line: i64) -> ER {
+    var l = parse_bitxor(c, i, lim, line)
+    if !l.ok {
+        return l
+    }
+    var pos = l.pos
+    var ty = l.ty
+    while pos < lim && c.toks[pos].text == "|" {
+        let r = parse_bitxor(c, pos + 1, lim, line)
+        if !r.ok {
+            return er_err(pos)
+        }
+        ty = binop_ty(c, "|", ty, r.ty, line)
+        pos = r.pos
+    }
+    return er(ty, pos)
+}
+
+fn parse_cmp(c: Ctx, i: i64, lim: i64, line: i64) -> ER {
+    var l = parse_bitor(c, i, lim, line)
+    if !l.ok {
+        return l
+    }
+    var pos = l.pos
+    var ty = l.ty
+    while pos < lim && (is_rel_op(c.toks[pos].text) || is_eq_op(c.toks[pos].text)) {
+        let op = c.toks[pos].text
+        let r = parse_bitor(c, pos + 1, lim, line)
+        if !r.ok {
+            return er_err(pos)
+        }
+        ty = binop_ty(c, op, ty, r.ty, line)
         pos = r.pos
     }
     return er(ty, pos)
 }
 
 fn parse_and(c: Ctx, i: i64, lim: i64, line: i64) -> ER {
-    var l = parse_eq(c, i, lim, line)
+    var l = parse_cmp(c, i, lim, line)
     if !l.ok {
         return l
     }
     var pos = l.pos
     var ty = l.ty
     while pos < lim && c.toks[pos].text == "&&" {
-        let r = parse_eq(c, pos + 1, lim, line)
+        let r = parse_cmp(c, pos + 1, lim, line)
         if !r.ok {
             return er_err(pos)
         }
-        if (ty == "bool" || ty == "any") && (r.ty == "bool" || r.ty == "any") {
-            ty = "bool"
-        } else {
-            ty = "any"
-        }
+        ty = binop_ty(c, "&&", ty, r.ty, line)
         pos = r.pos
     }
     return er(ty, pos)
@@ -2442,67 +2843,87 @@ fn parse_or(c: Ctx, i: i64, lim: i64, line: i64) -> ER {
         if !r.ok {
             return er_err(pos)
         }
-        if (ty == "bool" || ty == "any") && (r.ty == "bool" || r.ty == "any") {
-            ty = "bool"
-        } else {
-            ty = "any"
-        }
+        ty = binop_ty(c, "||", ty, r.ty, line)
         pos = r.pos
     }
     return er(ty, pos)
 }
 
 fn parse_expr(c: Ctx, i: i64, lim: i64, line: i64) -> ER {
-    return parse_or(c, i, lim, line)
+    var l = parse_or(c, i, lim, line)
+    if !l.ok {
+        return l
+    }
+    var pos = l.pos
+    var ty = l.ty
+    while pos < lim && (c.toks[pos].text == ".." || c.toks[pos].text == "..=") {
+        let op = c.toks[pos].text
+        let r = parse_or(c, pos + 1, lim, line)
+        if !r.ok {
+            return er_err(pos)
+        }
+        ty = binop_ty(c, op, ty, r.ty, line)
+        pos = r.pos
+    }
+    return er(ty, pos)
 }
 
-fn check_if(c: Ctx, pos: i64, e: i64, ret: string) -> BR {
-    let stmt_line = c.toks[pos].line
-    let cond = parse_expr(ns_ctx(c), pos + 1, e, stmt_line)
+fn parse_if_expr(c: Ctx, i: i64, lim: i64, line: i64) -> ER {
+    let cond = parse_expr(ns_ctx(c), i + 1, lim, line)
     if !cond.ok {
-        return br_err(pos)
+        return er_err(i)
     }
-    check_cond(c, "if", cond.ty, stmt_line)
+    check_cond(c, "if", cond.ty, line)
     var q2 = cond.pos
-    if q2 >= e || c.toks[q2].text != "{{" {
-        return br_err(q2)
+    if q2 >= lim || c.toks[q2].text != "{{" {
+        return er_err(q2)
     }
     let bclose = skip_pair(c.toks, q2, "{{", "}}")
-    if bclose < 0 || bclose > e {
-        return br_err(q2)
+    if bclose < 0 || bclose > lim {
+        return er_err(q2)
     }
     let r1 = check_block(c, q2 + 1, bclose, "")
     if !r1.ok {
-        return br_err(q2)
+        return er_err(q2)
     }
+    let then_ty = r1.ty
     q2 = bclose + 1
-    if q2 < e && c.toks[q2].text == "else" {
-        if q2 + 1 < e && c.toks[q2 + 1].text == "if" {
-            let r2 = check_if(c, q2 + 1, e, "")
+    if q2 < lim && c.toks[q2].text == "else" {
+        if q2 + 1 < lim && c.toks[q2 + 1].text == "if" {
+            let r2 = parse_if_expr(c, q2 + 1, lim, line)
             if !r2.ok {
-                return br_err(q2)
+                return er_err(q2)
             }
-            q2 = r2.pos
-        } else if q2 + 1 < e && c.toks[q2 + 1].text == "{{" {
+            if !unify(then_ty, r2.ty) {
+                push_diag(c.out, "E-IF-BRANCH", line,
+                    c.label + ": if/else 分支类型不一致：期望 `" + disp_ty(then_ty)
+                    + "`，得到 `" + disp_ty(r2.ty) + "`")
+            }
+            return er(then_ty, r2.pos)
+        }
+        if q2 + 1 < lim && c.toks[q2 + 1].text == "{{" {
             let bc2 = skip_pair(c.toks, q2 + 1, "{{", "}}")
-            if bc2 < 0 || bc2 > e {
-                return br_err(q2)
+            if bc2 < 0 || bc2 > lim {
+                return er_err(q2)
             }
             let r3 = check_block(c, q2 + 2, bc2, "")
             if !r3.ok {
-                return br_err(q2)
+                return er_err(q2)
             }
-            q2 = bc2 + 1
-        } else {
-            return br_err(q2)
+            if !unify(then_ty, r3.ty) {
+                push_diag(c.out, "E-IF-BRANCH", line,
+                    c.label + ": if/else 分支类型不一致：期望 `" + disp_ty(then_ty)
+                    + "`，得到 `" + disp_ty(r3.ty) + "`")
+            }
+            return er(then_ty, bc2 + 1)
         }
+        return er_err(q2)
     }
-    // 位于函数体尾部的 if 链若出现在非 unit 返回的函数里，可能承担尾表达式类型：
-    // 本批保守跳过该函数（不产生可能的误报）。
-    if q2 == e && ret != "" && ret != "unit" && ret != "any" {
-        return br_err(q2)
+    if !unify("unit", then_ty) {
+        push_diag(c.out, "E-IF-BRANCH", line,
+            c.label + ": 无 else 的 if 分支应为 `()`：期望 `()`，得到 `" + disp_ty(then_ty) + "`")
     }
-    return BR { pos: q2, ok: true }
+    return er("unit", q2)
 }
 
 fn find_assign_line(c: Ctx, pos: i64, e: i64, line: i64) -> i64 {
@@ -2529,6 +2950,7 @@ fn find_assign_line(c: Ctx, pos: i64, e: i64, line: i64) -> i64 {
 
 fn check_block(c: Ctx, i: i64, e: i64, ret: string) -> BR {
     let base = c.locals.len()
+    var block_ty = "unit"
     var pos = i
     while pos < e {
         let stmt_line = c.toks[pos].line
@@ -2598,7 +3020,7 @@ fn check_block(c: Ctx, i: i64, e: i64, ret: string) -> BR {
         }
         if wt.text == "return" {
             var ex2 = ER { ty: "unit", pos: pos + 1, ok: true }
-            if pos + 1 < e && c.toks[pos + 1].text != ";" {
+            if pos + 1 < e && c.toks[pos + 1].text != ";" && c.toks[pos + 1].line == stmt_line {
                 ex2 = parse_expr(c, pos + 1, e, stmt_line)
                 if !ex2.ok {
                     c.locals.truncate(base)
@@ -2615,21 +3037,35 @@ fn check_block(c: Ctx, i: i64, e: i64, ret: string) -> BR {
                 pos = pos + 1
                 continue
             }
-            if pos >= e || !same_line_next(c, pos, e) {
+            if pos >= e {
+                block_ty = "never"
+                continue
+            }
+            if !same_line_next(c, pos, e) {
                 continue
             }
             c.locals.truncate(base)
             return br_err(pos)
         }
         if wt.text == "if" {
-            let r = check_if(c, pos, e, ret)
-            if !r.ok {
+            let ie = parse_if_expr(c, pos, e, stmt_line)
+            if !ie.ok {
                 c.locals.truncate(base)
-                return r
+                return br_err(pos)
             }
-            pos = r.pos
+            pos = ie.pos
+            var had_if_semi = false
             if pos < e && c.toks[pos].text == ";" {
                 pos = pos + 1
+                had_if_semi = true
+            }
+            if pos >= e && !had_if_semi {
+                block_ty = ie.ty
+                if ret != "" && !unify(ret, ie.ty) {
+                    push_diag(c.out, "E-RETURN-TYPE", stmt_line,
+                        c.label + ": 函数体尾表达式：期望 `" + disp_ty(ret)
+                        + "`，得到 `" + disp_ty(ie.ty) + "`")
+                }
             }
             continue
         }
@@ -2658,10 +3094,6 @@ fn check_block(c: Ctx, i: i64, e: i64, ret: string) -> BR {
             pos = bc3 + 1
             if pos < e && c.toks[pos].text == ";" {
                 pos = pos + 1
-            }
-            if pos == e && ret != "" && ret != "unit" && ret != "any" {
-                c.locals.truncate(base)
-                return br_err(pos)
             }
             continue
         }
@@ -2705,8 +3137,16 @@ fn check_block(c: Ctx, i: i64, e: i64, ret: string) -> BR {
         }
         if wt.text == "break" || wt.text == "continue" {
             pos = pos + 1
+            var had_br_semi = false
             if pos < e && c.toks[pos].text == ";" {
                 pos = pos + 1
+                had_br_semi = true
+            }
+            if pos >= e && !had_br_semi {
+                block_ty = "never"
+            } else if pos < e && !had_br_semi && same_line_next(c, pos, e) {
+                c.locals.truncate(base)
+                return br_err(pos)
             }
             continue
         }
@@ -2782,6 +3222,7 @@ fn check_block(c: Ctx, i: i64, e: i64, ret: string) -> BR {
             continue
         }
         if pos >= e {
+            block_ty = ex4.ty
             if ret != "" && !unify(ret, ex4.ty) {
                 push_diag(c.out, "E-RETURN-TYPE", stmt_line,
                     c.label + ": 函数体尾表达式：期望 `" + disp_ty(ret)
@@ -2796,7 +3237,7 @@ fn check_block(c: Ctx, i: i64, e: i64, ret: string) -> BR {
         return br_err(pos)
     }
     c.locals.truncate(base)
-    return BR { pos: e, ok: true }
+    return BR { pos: e, ok: true, ty: block_ty }
 }
 
 fn run_check(toks: Vec<Tok>, fns: Vec<FnSig>, decls: Vec<string>, deps: Vec<Dep>,

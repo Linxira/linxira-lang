@@ -56,11 +56,14 @@ C 后端路径按同样的 C 档标准单独判定，不作为解释器达标理
 # 先构建 release 版 linx（解释器评测以优化构建为准）
 cd compiler && cargo +stable-x86_64-pc-windows-gnu build --release --offline -p linx-cli
 
-# 回到仓库根，跑完整基线（默认 3 次中位数）
-python bench/run.py --json bench/results/2026-12-26.json
+# 回到仓库根，跑完整基线（默认 3 次中位数，自动带时间戳归档）
+python bench/run.py --stage stage0-baseline
 
-# 快速摸底
-python bench/run.py --repeats 1
+# 阶段性验收检测（全量测试 + 示例 check + verify，同样带时间戳归档）
+python bench/stage_check.py --stage stage0-baseline
+
+# 快速摸底（不归档）
+python bench/run.py --repeats 1 --no-archive
 
 # 单独对比四种 GC 策略（只看分配压力与递归）
 python bench/run.py --cases alloc,fib --repeats 3 \
@@ -71,6 +74,18 @@ python bench/run.py --cases fib,lcg --c-gcs=off
 ```
 
 缺失的工具链会被自动跳过；Go 若未在 PATH，会尝试 `C:\Program Files\Go\bin\go.exe` / `/usr/local/go/bin/go`。
+
+## 时间戳与归档追溯
+
+`run.py` 与 `stage_check.py` 每次运行都会自动采集并写入 JSON 归档：
+
+- `timestamp`：ISO 8601 带时区时间戳（精确到秒），例如 `2026-12-26T17:30:00+08:00`；
+- `stage`：`--stage` 指定的阶段标签（`stage0` / `perf-slot` / `stage1` 等），区分优化或自举阶段；
+- `git`：`commit` 全哈希、`short` 短哈希、分支名、`dirty`（工作区是否含未提交改动）；
+- 基准结果还包含 `linx` 可执行文件路径、`gc`、`repeats`、`results`、`ratios`、`tiers`（分档判定）；
+- 阶段检测还包含每项检测的 `pass`、`exit_code`、`ms`、命令与输出摘要、`tests_passed`。
+
+归档文件名格式：`bench/results/bench_<YYYYMMDDTHHMMSS+0800>_<stage>_<shortsha>.json` 与 `bench/results/stage_<...>.json`，按时间戳排序即可完整追溯「哪个时期、哪个阶段、哪个提交」的性能与验收状态。
 
 ## 定期执行约定
 

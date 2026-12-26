@@ -9,6 +9,7 @@
     python bench/run.py --json bench/results/latest.json
 """
 import argparse
+import datetime
 import json
 import math
 import os
@@ -43,6 +44,29 @@ TIERS = [
 
 def run_cmd(cmd, timeout=600):
     return subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=timeout)
+
+
+def archive_meta(stage):
+    """采集可追溯元数据：时间戳、阶段标签、git 提交与工作区状态。"""
+    ts = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+    commit = run_cmd(["git", "rev-parse", "HEAD"]).stdout.strip()
+    branch = run_cmd(["git", "rev-parse", "--abbrev-ref", "HEAD"]).stdout.strip()
+    dirty = bool(run_cmd(["git", "status", "--porcelain"]).stdout.strip())
+    return {
+        "timestamp": ts,
+        "stage": stage,
+        "git": {
+            "commit": commit,
+            "short": commit[:12],
+            "branch": branch,
+            "dirty": dirty,
+        },
+    }
+
+
+def archive_name(prefix, stage, meta):
+    stamp = meta["timestamp"].replace(":", "").replace("+", "_")
+    return f"{prefix}_{stamp}_{stage}_{meta['git']['short']}.json"
 
 
 def find_linx(explicit=None):
@@ -177,14 +201,20 @@ def main():
                     help="逗号分隔的 C 后端 GC 策略列表")
     ap.add_argument("--linx", default=None)
     ap.add_argument("--json", default=None)
+    ap.add_argument("--stage", default="stage0",
+                    help="阶段标签，如 stage0 / perf-slot / stage1，写入归档")
+    ap.add_argument("--no-archive", action="store_true")
     ap.add_argument("--gc-stats", action="store_true")
     args = ap.parse_args()
 
+    meta = archive_meta(args.stage)
     cases = [c.strip() for c in args.cases.split(",") if c.strip()]
     linx = find_linx(args.linx)
     if not linx:
         print("未找到 linx 可执行文件，请先 cargo build --release 或传 --linx", file=sys.stderr)
         return 1
+    print(f"timestamp: {meta['timestamp']}  |  stage: {meta['stage']}  |  "
+          f"git: {meta['git']['short']} ({'dirty' if meta['git']['dirty'] else 'clean'})", flush=True)
     print(f"linx: {linx}  |  gc: {args.gc}  |  repeats: {args.repeats}", flush=True)
 
     c_gcs = [g.strip() for g in args.c_gcs.split(",") if g.strip()]
@@ -229,23 +259,43 @@ def main():
 
     c_targets = [k for k in ratios if k.startswith("Linx→C(")]
     c_best = min(c_targets, key=lambda k: ratios[k]) if c_targets else None
+    tiers = {}
     for target in ["Linx 解释(" + args.gc + ")", c_best]:
         if not target or target not in ratios:
             continue
         print(f"\n{target} 分档判定：", flush=True)
+        tiers[target] = {}
         for label, ref, limit in TIERS:
             if ref in ratios:
                 rel = ratios[target] / ratios[ref]
+                tiers[target][label] = {
+                    "ratio": round(rel, 3), "limit": limit, "pass": rel <= limit}
                 print(f"  {label:12s}: {rel:7.2f}x {ref}  (阈值 {limit}x) -> "
                       f"{'达标' if rel <= limit else '未达标'}", flush=True)
 
+    payload = {
+        "meta": meta,
+        "linx": linx,
+        "gc": args.gc,
+        "repeats": args.repeats,
+        "cases": cases,
+        "results": results,
+        "ratios": ratios,
+        "tiers": tiers,
+    }
+    outputs = []
     if args.json:
         p = Path(args.json)
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(json.dumps({"gc": args.gc, "repeats": args.repeats,
-                                 "results": results, "ratios": ratios},
-                                ensure_ascii=False, indent=2), encoding="utf-8")
-        print(f"\n已写入 {p}")
+        p.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        outputs.append(p)
+    if not args.no_archive:
+        p = BENCH / "results" / archive_name("bench", args.stage, meta)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        outputs.append(p)
+    for p in outputs:
+        print(f"已归档 {p}")
     return 0
 
 

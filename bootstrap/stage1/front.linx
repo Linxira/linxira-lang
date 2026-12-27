@@ -1,4 +1,9 @@
-// Stage 1 第一/二/三/四/五批：用 Linxira B 子集写的编译器前端子集。
+// Stage 1 第一/二/三/四/五/六批：用 Linxira B 子集写的编译器前端子集。
+// 第六批：类型变量统一（Ctx.tvars、resolve/unify 与最内层不匹配类型对显示）；函数类型
+//         `fn(...) -> ...` 与闭包 `|x| ...`/`||`；`let`/`var` 解构（元组/结构体/枚举/
+//         字面量模式、可变解构、match 分支逗号可省略）；`if let`/`while let`；C 风格
+//         `for i := ...` 与 for-in 模式解构；`Some`/`Ok`/`Err`/`Vec::new`/`Map::new`/
+//         `Set::new` 构造类型与结构体模式字段检查。
 // 第五批：顶层 enum 收集（单元/元组/结构体变体与载荷类型）；`E::V` 值/构造/结构体字面量
 //         检查（变体存在性、元数/参数类型、字段存在性/类型/缺失）；match 枚举/元组/
 //         Some/Ok/Err 模式绑定与类型（元组元数、载荷元数、结构体变体字段）；顶层
@@ -130,6 +135,12 @@ struct GTy {
     args: Vec<string>,
 }
 
+struct FnTy {
+    ok: bool,
+    params: Vec<string>,
+    ret: string,
+}
+
 struct Dep {
     modname: string,
     fns: Vec<FnSig>,
@@ -168,6 +179,7 @@ struct Ctx {
     toks: Vec<Tok>,
     label: string,
     ret: string,
+    tvars: Vec<string>,
     locals: Vec<Local>,
     fns: Vec<FnSig>,
     decls: Vec<string>,
@@ -726,6 +738,19 @@ fn map_ty(s: string, aliases: Vec<AliasDef>) -> string {
     if t == "()" {
         return "unit"
     }
+    if t.starts_with("fn(") {
+        let ft = split_fn_ty(t)
+        if ft.ok {
+            var ps: Vec<string> = Vec::new()
+            var fi = 0
+            while fi < ft.params.len() {
+                ps.push(map_ty(ft.params[fi], aliases))
+                fi = fi + 1
+            }
+            return make_fn_ty(ps, map_ty(ft.ret, aliases))
+        }
+        return "any"
+    }
     if t == "!" {
         return "never"
     }
@@ -823,6 +848,21 @@ fn map_ty(s: string, aliases: Vec<AliasDef>) -> string {
 
 // 与 Stage 0 的 Ty::Display 对齐。
 fn disp_ty(t: string) -> string {
+    if t.starts_with("fn(") {
+        let ft = split_fn_ty(t)
+        if ft.ok {
+            var fout = "fn("
+            var fi = 0
+            while fi < ft.params.len() {
+                if fi > 0 {
+                    fout = fout + ", "
+                }
+                fout = fout + disp_ty(ft.params[fi])
+                fi = fi + 1
+            }
+            return fout + ") -> " + disp_ty(ft.ret)
+        }
+    }
     if t == "i64" {
         return "整数"
     }
@@ -876,22 +916,291 @@ fn disp_ty(t: string) -> string {
     return t
 }
 
-fn unify(a: string, b: string) -> bool {
-    if a == "any" || b == "any" || a == "never" || b == "never" {
+fn split_fn_ty(t: string) -> FnTy {
+    var empty: Vec<string> = Vec::new()
+    let s = t.trim()
+    if !s.starts_with("fn(") {
+        return FnTy { ok: false, params: empty, ret: "any" }
+    }
+    var depth = 0
+    var i = 2
+    var close = -1
+    while i < s.len() {
+        let c1 = ch(s, i)
+        if c1 == "(" {
+            depth = depth + 1
+        }
+        if c1 == ")" {
+            depth = depth - 1
+            if depth == 0 {
+                close = i
+                break
+            }
+        }
+        i = i + 1
+    }
+    if close < 0 {
+        return FnTy { ok: false, params: empty, ret: "any" }
+    }
+    let inner = s.slice(3, close).trim()
+    var params: Vec<string> = Vec::new()
+    if inner != "" {
+        params = split_top(inner)
+    }
+    var ret = "unit"
+    if close + 3 <= s.len() && s.slice(close + 1, close + 3) == "->" {
+        ret = s.slice(close + 3, s.len()).trim()
+    }
+    return FnTy { ok: true, params: params, ret: ret }
+}
+
+fn make_fn_ty(params: Vec<string>, ret: string) -> string {
+    var s = "fn("
+    var i = 0
+    while i < params.len() {
+        if i > 0 {
+            s = s + ","
+        }
+        s = s + params[i]
+        i = i + 1
+    }
+    return s + ")->" + ret
+}
+
+fn var_id(t: string) -> i64 {
+    if !t.starts_with("?") {
+        return -1
+    }
+    if t.len() < 2 {
+        return -1
+    }
+    var n = 0
+    var i = 1
+    while i < t.len() {
+        let c1 = ch(t, i)
+        if !is_digit(c1) {
+            return -1
+        }
+        n = n * 10 + digit_val(c1)
+        i = i + 1
+    }
+    return n
+}
+
+fn fresh_tvar(c: Ctx) -> string {
+    let id = c.tvars.len()
+    c.tvars.push("")
+    return "?" + i64_str(id)
+}
+
+fn resolve_ty(c: Ctx, t: string) -> string {
+    var cur = t.trim()
+    var guard = 0
+    while guard < 32 {
+        let id = var_id(cur)
+        if id < 0 || id >= c.tvars.len() {
+            break
+        }
+        let b = c.tvars[id]
+        if b == "" {
+            break
+        }
+        cur = b
+        guard = guard + 1
+    }
+    if cur.starts_with("fn(") {
+        let ft = split_fn_ty(cur)
+        if ft.ok {
+            var ps: Vec<string> = Vec::new()
+            var fi = 0
+            while fi < ft.params.len() {
+                ps.push(resolve_ty(c, ft.params[fi]))
+                fi = fi + 1
+            }
+            return make_fn_ty(ps, resolve_ty(c, ft.ret))
+        }
+        return cur
+    }
+    let g = split_ty(cur)
+    if g.args.len() > 0 {
+        var gout = g.base + "<"
+        var gi = 0
+        while gi < g.args.len() {
+            if gi > 0 {
+                gout = gout + ","
+            }
+            gout = gout + resolve_ty(c, g.args[gi])
+            gi = gi + 1
+        }
+        return gout + ">"
+    }
+    if cur.starts_with("(") && cur.ends_with(")") {
+        let inner = cur.slice(1, cur.len() - 1).trim()
+        if inner == "" {
+            return "unit"
+        }
+        let parts = split_top(inner)
+        var tout = "("
+        var pi = 0
+        while pi < parts.len() {
+            if pi > 0 {
+                tout = tout + ","
+            }
+            tout = tout + resolve_ty(c, parts[pi])
+            pi = pi + 1
+        }
+        return tout + ")"
+    }
+    return cur
+}
+
+fn fail_pair(a: string, b: string) -> Vec<string> {
+    var v: Vec<string> = Vec::new()
+    v.push(a)
+    v.push(b)
+    return v
+}
+
+fn occurs_var(id: i64, t: string) -> bool {
+    let s = t.trim()
+    if var_id(s) == id {
         return true
     }
-    if a == b {
-        return true
+    if s.starts_with("fn(") {
+        let ft = split_fn_ty(s)
+        if ft.ok {
+            var fi = 0
+            while fi < ft.params.len() {
+                if occurs_var(id, ft.params[fi]) {
+                    return true
+                }
+                fi = fi + 1
+            }
+            return occurs_var(id, ft.ret)
+        }
+        return false
     }
-    // 数组字面量与定长数组可退化为切片（Stage 0 同规则）。
-    let ga = split_ty(a)
-    let gb = split_ty(b)
-    if (ga.base == "Array" || ga.base == "Slice") && (gb.base == "Array" || gb.base == "Slice") {
-        if ga.args.len() == 1 && gb.args.len() == 1 {
-            return unify(ga.args[0], gb.args[0])
+    let g = split_ty(s)
+    if g.args.len() > 0 {
+        var gi = 0
+        while gi < g.args.len() {
+            if occurs_var(id, g.args[gi]) {
+                return true
+            }
+            gi = gi + 1
+        }
+        return false
+    }
+    if s.starts_with("(") && s.ends_with(")") {
+        let inner = s.slice(1, s.len() - 1).trim()
+        if inner != "" {
+            let parts = split_top(inner)
+            var pi = 0
+            while pi < parts.len() {
+                if occurs_var(id, parts[pi]) {
+                    return true
+                }
+                pi = pi + 1
+            }
         }
     }
     return false
+}
+
+// 统一两个类型；成功返回空 Vec，失败返回 [期望, 实际] 的最内层不匹配类型对（与 Stage 0 一致）。
+fn unify_pair(c: Ctx, a: string, b: string) -> Vec<string> {
+    let ra = resolve_ty(c, a)
+    let rb = resolve_ty(c, b)
+    if ra == "any" || rb == "any" || ra == "never" || rb == "never" {
+        let e0: Vec<string> = Vec::new()
+        return e0
+    }
+    if ra == rb {
+        let e1: Vec<string> = Vec::new()
+        return e1
+    }
+    let va = var_id(ra)
+    if va >= 0 && va < c.tvars.len() {
+        if occurs_var(va, rb) {
+            return fail_pair(ra, rb)
+        }
+        c.tvars[va] = rb
+        let e2: Vec<string> = Vec::new()
+        return e2
+    }
+    let vb = var_id(rb)
+    if vb >= 0 && vb < c.tvars.len() {
+        if occurs_var(vb, ra) {
+            return fail_pair(ra, rb)
+        }
+        c.tvars[vb] = ra
+        let e3: Vec<string> = Vec::new()
+        return e3
+    }
+    if ra.starts_with("fn(") && rb.starts_with("fn(") {
+        let fa = split_fn_ty(ra)
+        let fb = split_fn_ty(rb)
+        if fa.ok && fb.ok && fa.params.len() == fb.params.len() {
+            var fi = 0
+            while fi < fa.params.len() {
+                let p = unify_pair(c, fa.params[fi], fb.params[fi])
+                if p.len() > 0 {
+                    return p
+                }
+                fi = fi + 1
+            }
+            return unify_pair(c, fa.ret, fb.ret)
+        }
+        return fail_pair(ra, rb)
+    }
+    if ra.starts_with("(") && ra.ends_with(")") && rb.starts_with("(") && rb.ends_with(")") {
+        let pa = split_top(ra.slice(1, ra.len() - 1).trim())
+        let pb = split_top(rb.slice(1, rb.len() - 1).trim())
+        if pa.len() == pb.len() {
+            var pi = 0
+            while pi < pa.len() {
+                let p = unify_pair(c, pa[pi], pb[pi])
+                if p.len() > 0 {
+                    return p
+                }
+                pi = pi + 1
+            }
+            let e4: Vec<string> = Vec::new()
+            return e4
+        }
+        return fail_pair(ra, rb)
+    }
+    let ga = split_ty(ra)
+    let gb = split_ty(rb)
+    if ga.args.len() > 0 && gb.args.len() > 0 {
+        if (ga.base == "Array" || ga.base == "Slice") && (gb.base == "Array" || gb.base == "Slice") {
+            if ga.args.len() == 1 && gb.args.len() == 1 {
+                return unify_pair(c, ga.args[0], gb.args[0])
+            }
+        }
+        if ga.base == gb.base && ga.args.len() == gb.args.len() {
+            var gi = 0
+            while gi < ga.args.len() {
+                let p = unify_pair(c, ga.args[gi], gb.args[gi])
+                if p.len() > 0 {
+                    return p
+                }
+                gi = gi + 1
+            }
+            let e5: Vec<string> = Vec::new()
+            return e5
+        }
+        return fail_pair(ra, rb)
+    }
+    return fail_pair(ra, rb)
+}
+
+fn unify_v(c: Ctx, a: string, b: string) -> bool {
+    return unify_pair(c, a, b).len() == 0
+}
+
+fn disp_ty_c(c: Ctx, t: string) -> string {
+    return disp_ty(resolve_ty(c, t))
 }
 
 fn dummy_sig() -> FnSig {
@@ -1727,19 +2036,21 @@ fn check_args(c: Ctx, disp: string, params: Vec<string>, args: Vec<string>, line
     while i < args.len() {
         let p = params[i]
         let a = args[i]
-        if !unify(p, a) {
+        let pr = unify_pair(c, p, a)
+        if pr.len() > 0 {
             push_diag(c.out, "E-ARG-TYPE", line,
                 c.label + ": 调用 `" + disp + "` 的第 " + i64_str(i + 1)
-                + " 个参数：期望 `" + disp_ty(p) + "`，得到 `" + disp_ty(a) + "`")
+                + " 个参数：期望 `" + disp_ty(pr[0]) + "`，得到 `" + disp_ty(pr[1]) + "`")
         }
         i = i + 1
     }
 }
 
 fn check_cond(c: Ctx, kw: string, ty: string, line: i64) {
-    if !unify("bool", ty) {
+    let pr = unify_pair(c, "bool", ty)
+    if pr.len() > 0 {
         push_diag(c.out, "E-COND-NOT-BOOL", line,
-            c.label + ": " + kw + " 条件：期望 `bool`，得到 `" + disp_ty(ty) + "`")
+            c.label + ": " + kw + " 条件：期望 `" + disp_ty(pr[0]) + "`，得到 `" + disp_ty(pr[1]) + "`")
     }
 }
 
@@ -1776,7 +2087,12 @@ fn parse_call(c: Ctx, name: string, j: i64, lim: i64, line: i64) -> ER {
     // 局部变量遮蔽同名函数；非函数值不可调用。
     let li = find_local(c.locals, name)
     if li >= 0 {
-        let lt = c.locals[li].ty
+        let lt = resolve_ty(c, c.locals[li].ty)
+        let ft = split_fn_ty(lt)
+        if ft.ok {
+            check_args(c, name, ft.params, ar.types, line)
+            return er(resolve_ty(c, ft.ret), ar.pos)
+        }
         if lt == "any" || lt == "never" {
             return er("any", ar.pos)
         }
@@ -1789,6 +2105,30 @@ fn parse_call(c: Ctx, name: string, j: i64, lim: i64, line: i64) -> ER {
     }
     if name == "panic" {
         return er("never", ar.pos)
+    }
+    if name == "Some" {
+        if ar.types.len() != 1 {
+            push_diag(c.out, "E-ARITY", line,
+                c.label + ": `Some` 需要 1 个参数，给了 " + i64_str(ar.types.len()) + " 个")
+            return er("any", ar.pos)
+        }
+        return er("Option<" + ar.types[0] + ">", ar.pos)
+    }
+    if name == "Ok" {
+        if ar.types.len() != 1 {
+            push_diag(c.out, "E-ARITY", line,
+                c.label + ": `Ok` 需要 1 个参数，给了 " + i64_str(ar.types.len()) + " 个")
+            return er("any", ar.pos)
+        }
+        return er("Result<" + ar.types[0] + "," + fresh_tvar(c) + ">", ar.pos)
+    }
+    if name == "Err" {
+        if ar.types.len() != 1 {
+            push_diag(c.out, "E-ARITY", line,
+                c.label + ": `Err` 需要 1 个参数，给了 " + i64_str(ar.types.len()) + " 个")
+            return er("any", ar.pos)
+        }
+        return er("Result<" + fresh_tvar(c) + "," + ar.types[0] + ">", ar.pos)
     }
     var idx = -1
     var k = 0
@@ -1811,6 +2151,19 @@ fn parse_path_call(c: Ctx, mname: string, fname: string, j: i64, lim: i64, line:
     let ar = parse_args(c, j, lim, line)
     if !ar.ok {
         return er_err(ar.pos)
+    }
+    if fname == "new" && (mname == "Vec" || mname == "Map" || mname == "Set") {
+        if ar.types.len() != 0 {
+            push_diag(c.out, "E-ARITY", line,
+                c.label + ": `" + mname + "::new` 不接受参数")
+        }
+        if mname == "Vec" {
+            return er("Vec<" + fresh_tvar(c) + ">", ar.pos)
+        }
+        if mname == "Map" {
+            return er("Map<" + fresh_tvar(c) + "," + fresh_tvar(c) + ">", ar.pos)
+        }
+        return er("Set<" + fresh_tvar(c) + ">", ar.pos)
     }
     var di = -1
     var k = 0
@@ -1867,8 +2220,8 @@ fn find_method(methods: Vec<MethodDef>, owner: string, name: string) -> i64 {
 }
 
 fn check_field(c: Ctx, recv_ty: string, name: string, line: i64) -> string {
-    let base = recv_ty.trim()
-    if base == "any" || base == "never" {
+    let base = resolve_ty(c, recv_ty).trim()
+    if base == "any" || base == "never" || var_id(base) >= 0 {
         return "any"
     }
     let gt = split_ty(base)
@@ -1887,19 +2240,23 @@ fn check_field(c: Ctx, recv_ty: string, name: string, line: i64) -> string {
         return "any"
     }
     push_diag(c.out, "E-NO-FIELD", line,
-        c.label + ": 类型 `" + disp_ty(base) + "` 没有字段 `" + name + "`")
+        c.label + ": 类型 `" + disp_ty_c(c, base) + "` 没有字段 `" + name + "`")
     return "any"
 }
 
 fn check_index(c: Ctx, recv_ty: string, idx_ty: string, line: i64) -> string {
-    let gidx = split_ty(idx_ty.trim())
+    let ria = resolve_ty(c, idx_ty)
+    let gidx = split_ty(ria.trim())
     let is_range = gidx.base == "Range" && gidx.args.len() == 1
-    if !is_range && !unify("i64", idx_ty) {
-        push_diag(c.out, "E-INDEX-TYPE", line,
-            c.label + ": 索引：期望 `整数`，得到 `" + disp_ty(idx_ty) + "`")
+    if !is_range {
+        let ipr = unify_pair(c, "i64", idx_ty)
+        if ipr.len() > 0 {
+            push_diag(c.out, "E-INDEX-TYPE", line,
+                c.label + ": 索引：期望 `整数`，得到 `" + disp_ty(ipr[1]) + "`")
+        }
     }
-    let base = recv_ty.trim()
-    if base == "any" || base == "never" {
+    let base = resolve_ty(c, recv_ty).trim()
+    if base == "any" || base == "never" || var_id(base) >= 0 {
         return "any"
     }
     if base == "string" {
@@ -1916,13 +2273,13 @@ fn check_index(c: Ctx, recv_ty: string, idx_ty: string, line: i64) -> string {
         return gt.args[0]
     }
     push_diag(c.out, "E-NOT-INDEXABLE", line,
-        c.label + ": 类型 `" + disp_ty(base) + "` 不能被索引")
+        c.label + ": 类型 `" + disp_ty_c(c, base) + "` 不能被索引")
     return "any"
 }
 
 fn iter_elem(c: Ctx, t: string, line: i64) -> string {
-    let base = t.trim()
-    if base == "any" || base == "never" {
+    let base = resolve_ty(c, t).trim()
+    if base == "any" || base == "never" || var_id(base) >= 0 {
         return "any"
     }
     if base == "string" {
@@ -1940,7 +2297,7 @@ fn iter_elem(c: Ctx, t: string, line: i64) -> string {
         }
     }
     push_diag(c.out, "E-NOT-ITERABLE", line,
-        c.label + ": `for` 的迭代对象不可迭代：`" + disp_ty(base) + "`")
+        c.label + ": `for` 的迭代对象不可迭代：`" + disp_ty_c(c, base) + "`")
     return "any"
 }
 
@@ -1955,9 +2312,10 @@ fn seq_method(c: Ctx, name: string, elem: string, args: Vec<string>, line: i64) 
         if args.len() == 0 {
             push_diag(c.out, "E-ARITY", line, c.label + ": `push` 需要 1 个参数")
         } else {
-            if !unify(elem, args[0]) {
+            let pr = unify_pair(c, elem, args[0])
+            if pr.len() > 0 {
                 push_diag(c.out, "E-ARG-TYPE", line,
-                    c.label + ": `push` 的参数：期望 `" + disp_ty(elem) + "`，得到 `" + disp_ty(args[0]) + "`")
+                    c.label + ": `push` 的参数：期望 `" + disp_ty(pr[0]) + "`，得到 `" + disp_ty(pr[1]) + "`")
             }
         }
         return "unit"
@@ -1970,9 +2328,10 @@ fn seq_method(c: Ctx, name: string, elem: string, args: Vec<string>, line: i64) 
     }
     if name == "contains" {
         if args.len() > 0 {
-            if !unify(elem, args[0]) {
+            let pr = unify_pair(c, elem, args[0])
+            if pr.len() > 0 {
                 push_diag(c.out, "E-ARG-TYPE", line,
-                    c.label + ": `contains` 的参数：期望 `" + disp_ty(elem) + "`，得到 `" + disp_ty(args[0]) + "`")
+                    c.label + ": `contains` 的参数：期望 `" + disp_ty(pr[0]) + "`，得到 `" + disp_ty(pr[1]) + "`")
             }
         }
         return "bool"
@@ -2000,7 +2359,7 @@ fn str_method(c: Ctx, name: string, args: Vec<string>, line: i64) -> string {
             let r = args[0]
             if !(r == "string" || r == "char" || r == "any" || r == "never") {
                 push_diag(c.out, "E-ARG-TYPE", line,
-                    c.label + ": `split` 的参数：期望 `string` 或 `char`，得到 `" + disp_ty(r) + "`")
+                    c.label + ": `split` 的参数：期望 `string` 或 `char`，得到 `" + disp_ty_c(c, r) + "`")
             }
         }
         return "Vec<string>"
@@ -2042,9 +2401,10 @@ fn chan_method(c: Ctx, name: string, elem: string, args: Vec<string>, line: i64)
         if args.len() == 0 {
             push_diag(c.out, "E-ARITY", line, c.label + ": `send` 需要 1 个参数")
         } else {
-            if !unify(elem, args[0]) {
+            let pr = unify_pair(c, elem, args[0])
+            if pr.len() > 0 {
                 push_diag(c.out, "E-ARG-TYPE", line,
-                    c.label + ": `send` 的参数：期望 `" + disp_ty(elem) + "`，得到 `" + disp_ty(args[0]) + "`")
+                    c.label + ": `send` 的参数：期望 `" + disp_ty(pr[0]) + "`，得到 `" + disp_ty(pr[1]) + "`")
             }
         }
         return "unit"
@@ -2073,9 +2433,10 @@ fn option_method(c: Ctx, name: string, elem: string, args: Vec<string>, line: i6
     }
     if name == "unwrap_or" {
         if args.len() > 0 {
-            if !unify(elem, args[0]) {
+            let pr = unify_pair(c, elem, args[0])
+            if pr.len() > 0 {
                 push_diag(c.out, "E-ARG-TYPE", line,
-                    c.label + ": `unwrap_or` 的参数：期望 `" + disp_ty(elem) + "`，得到 `" + disp_ty(args[0]) + "`")
+                    c.label + ": `unwrap_or` 的参数：期望 `" + disp_ty(pr[0]) + "`，得到 `" + disp_ty(pr[1]) + "`")
             }
         }
         return elem
@@ -2102,9 +2463,10 @@ fn result_method(c: Ctx, name: string, ok: string, err: string, args: Vec<string
     }
     if name == "unwrap_or" {
         if args.len() > 0 {
-            if !unify(ok, args[0]) {
+            let pr = unify_pair(c, ok, args[0])
+            if pr.len() > 0 {
                 push_diag(c.out, "E-ARG-TYPE", line,
-                    c.label + ": `unwrap_or` 的参数：期望 `" + disp_ty(ok) + "`，得到 `" + disp_ty(args[0]) + "`")
+                    c.label + ": `unwrap_or` 的参数：期望 `" + disp_ty(pr[0]) + "`，得到 `" + disp_ty(pr[1]) + "`")
             }
         }
         return ok
@@ -2133,7 +2495,7 @@ fn float_method(c: Ctx, name: string, args: Vec<string>, line: i64) -> string {
             let a = args[0]
             if !(a == "f64" || a == "i64" || a == "any" || a == "never") {
                 push_diag(c.out, "E-ARG-TYPE", line,
-                    c.label + ": `" + name + "` 的参数：期望 `浮点数`，得到 `" + disp_ty(a) + "`")
+                    c.label + ": `" + name + "` 的参数：期望 `浮点数`，得到 `" + disp_ty_c(c, a) + "`")
             }
         }
         return "f64"
@@ -2173,9 +2535,10 @@ fn map_method(c: Ctx, name: string, mk: string, mv: string, args: Vec<string>, l
         if args.len() != 1 {
             push_diag(c.out, "E-ARITY", line, c.label + ": `" + name + "` 需要 1 个参数")
         } else {
-            if !unify(mk, args[0]) {
+            let pr = unify_pair(c, mk, args[0])
+            if pr.len() > 0 {
                 push_diag(c.out, "E-ARG-TYPE", line,
-                    c.label + ": `" + name + "` 的键：期望 `" + disp_ty(mk) + "`，得到 `" + disp_ty(args[0]) + "`")
+                    c.label + ": `" + name + "` 的键：期望 `" + disp_ty(pr[0]) + "`，得到 `" + disp_ty(pr[1]) + "`")
             }
         }
         return "bool"
@@ -2184,13 +2547,15 @@ fn map_method(c: Ctx, name: string, mk: string, mv: string, args: Vec<string>, l
         if args.len() != 2 {
             push_diag(c.out, "E-ARITY", line, c.label + ": `insert` 需要 2 个参数")
         } else {
-            if !unify(mk, args[0]) {
+            let pr = unify_pair(c, mk, args[0])
+            if pr.len() > 0 {
                 push_diag(c.out, "E-ARG-TYPE", line,
-                    c.label + ": `insert` 的键：期望 `" + disp_ty(mk) + "`，得到 `" + disp_ty(args[0]) + "`")
+                    c.label + ": `insert` 的键：期望 `" + disp_ty(pr[0]) + "`，得到 `" + disp_ty(pr[1]) + "`")
             }
-            if !unify(mv, args[1]) {
+            let pr = unify_pair(c, mv, args[1])
+            if pr.len() > 0 {
                 push_diag(c.out, "E-ARG-TYPE", line,
-                    c.label + ": `insert` 的值：期望 `" + disp_ty(mv) + "`，得到 `" + disp_ty(args[1]) + "`")
+                    c.label + ": `insert` 的值：期望 `" + disp_ty(pr[0]) + "`，得到 `" + disp_ty(pr[1]) + "`")
             }
         }
         return "unit"
@@ -2199,9 +2564,10 @@ fn map_method(c: Ctx, name: string, mk: string, mv: string, args: Vec<string>, l
         if args.len() != 1 {
             push_diag(c.out, "E-ARITY", line, c.label + ": `get` 需要 1 个参数")
         } else {
-            if !unify(mk, args[0]) {
+            let pr = unify_pair(c, mk, args[0])
+            if pr.len() > 0 {
                 push_diag(c.out, "E-ARG-TYPE", line,
-                    c.label + ": `get` 的键：期望 `" + disp_ty(mk) + "`，得到 `" + disp_ty(args[0]) + "`")
+                    c.label + ": `get` 的键：期望 `" + disp_ty(pr[0]) + "`，得到 `" + disp_ty(pr[1]) + "`")
             }
         }
         return "Option<" + mv + ">"
@@ -2210,9 +2576,10 @@ fn map_method(c: Ctx, name: string, mk: string, mv: string, args: Vec<string>, l
         if args.len() != 1 {
             push_diag(c.out, "E-ARITY", line, c.label + ": `remove` 需要 1 个参数")
         } else {
-            if !unify(mk, args[0]) {
+            let pr = unify_pair(c, mk, args[0])
+            if pr.len() > 0 {
                 push_diag(c.out, "E-ARG-TYPE", line,
-                    c.label + ": `remove` 的键：期望 `" + disp_ty(mk) + "`，得到 `" + disp_ty(args[0]) + "`")
+                    c.label + ": `remove` 的键：期望 `" + disp_ty(pr[0]) + "`，得到 `" + disp_ty(pr[1]) + "`")
             }
         }
         return "unit"
@@ -2258,9 +2625,10 @@ fn set_method(c: Ctx, name: string, elem: string, args: Vec<string>, line: i64) 
         if args.len() != 1 {
             push_diag(c.out, "E-ARITY", line, c.label + ": `" + name + "` 需要 1 个参数")
         } else {
-            if !unify(elem, args[0]) {
+            let pr = unify_pair(c, elem, args[0])
+            if pr.len() > 0 {
                 push_diag(c.out, "E-ARG-TYPE", line,
-                    c.label + ": `" + name + "` 的参数：期望 `" + disp_ty(elem) + "`，得到 `" + disp_ty(args[0]) + "`")
+                    c.label + ": `" + name + "` 的参数：期望 `" + disp_ty(pr[0]) + "`，得到 `" + disp_ty(pr[1]) + "`")
             }
         }
         if name == "contains" {
@@ -2280,7 +2648,10 @@ fn set_method(c: Ctx, name: string, elem: string, args: Vec<string>, line: i64) 
 }
 
 fn check_method(c: Ctx, recv_ty: string, name: string, args: Vec<string>, line: i64) -> string {
-    let base = recv_ty.trim()
+    let base = resolve_ty(c, recv_ty).trim()
+    if var_id(base) >= 0 {
+        return "any"
+    }
     let gt = split_ty(base)
     let mi = find_method(c.methods, gt.base, name)
     if mi >= 0 {
@@ -2370,7 +2741,7 @@ fn check_method(c: Ctx, recv_ty: string, name: string, args: Vec<string>, line: 
         return "any"
     }
     push_diag(c.out, "E-NO-METHOD", line,
-        c.label + ": 类型 `" + disp_ty(base) + "` 没有方法 `" + name + "`")
+        c.label + ": 类型 `" + disp_ty_c(c, base) + "` 没有方法 `" + name + "`")
     return "any"
 }
 
@@ -2426,9 +2797,10 @@ fn parse_struct_lit(c: Ctx, sname: string, i: i64, lim: i64, line: i64) -> ER {
                     c.label + ": 结构体 `" + sname + "` 没有字段 `" + fname + "`")
             } else {
                 let fty = sd.fields[fi].ty
-                if !unify(fty, vt) {
+                let pr = unify_pair(c, fty, vt)
+                if pr.len() > 0 {
                     push_diag(c.out, "E-TYPE-MISMATCH", line,
-                        c.label + ": 字段 `" + fname + "`：期望 `" + disp_ty(fty) + "`，得到 `" + disp_ty(vt) + "`")
+                        c.label + ": 字段 `" + fname + "`：期望 `" + disp_ty(pr[0]) + "`，得到 `" + disp_ty(pr[1]) + "`")
                 }
             }
         }
@@ -2484,7 +2856,7 @@ fn pat_starts(c: Ctx, a: i64, b: i64) -> Vec<i64> {
     return out
 }
 
-fn bind_pat_list(c: Ctx, start: i64, close: i64, expects: Vec<string>, fallback: string, line: i64) -> BR {
+fn bind_pat_list(c: Ctx, start: i64, close: i64, expects: Vec<string>, fallback: string, line: i64, mutb: bool) -> BR {
     var pos = start
     var idx = 0
     while pos < close {
@@ -2496,7 +2868,7 @@ fn bind_pat_list(c: Ctx, start: i64, close: i64, expects: Vec<string>, fallback:
         if idx < expects.len() {
             ety = expects[idx]
         }
-        let r = bind_pat(c, pos, close, ety, line)
+        let r = bind_pat(c, pos, close, ety, line, mutb)
         if !r.ok {
             return br_err(pos)
         }
@@ -2513,7 +2885,7 @@ fn bind_pat_list(c: Ctx, start: i64, close: i64, expects: Vec<string>, fallback:
     return BR { pos: close + 1, ok: true, ty: "" }
 }
 
-fn bind_struct_pat_any(c: Ctx, start: i64, close: i64, line: i64) -> BR {
+fn bind_struct_pat_any(c: Ctx, start: i64, close: i64, line: i64, mutb: bool) -> BR {
     var k = start
     while k < close {
         if c.toks[k].text == "," {
@@ -2527,13 +2899,13 @@ fn bind_struct_pat_any(c: Ctx, start: i64, close: i64, line: i64) -> BR {
         k = k + 1
         if k < close && c.toks[k].text == ":" {
             k = k + 1
-            let sr = bind_pat(c, k, close, "any", line)
+            let sr = bind_pat(c, k, close, "any", line, mutb)
             if !sr.ok {
                 return br_err(k)
             }
             k = sr.pos
         } else {
-            c.locals.push(Local { name: fname, ty: "any", mutable: false })
+            c.locals.push(Local { name: fname, ty: "any", mutable: mutb })
         }
         if k < close {
             if c.toks[k].text == "," {
@@ -2546,59 +2918,66 @@ fn bind_struct_pat_any(c: Ctx, start: i64, close: i64, line: i64) -> BR {
     return BR { pos: close + 1, ok: true, ty: "" }
 }
 
-fn bind_pat(c: Ctx, pos: i64, lim: i64, ty: string, line: i64) -> BR {
+fn bind_pat(c: Ctx, pos: i64, lim: i64, ty: string, line: i64, mutb: bool) -> BR {
     if pos >= lim {
         return br_err(pos)
     }
     let tk = c.toks[pos]
     if tk.kind == "num" {
-        if !unify(ty, "i64") {
+        let pr = unify_pair(c, ty, "i64")
+        if pr.len() > 0 {
             push_diag(c.out, "E-PATTERN-TYPE", line,
-                c.label + ": 模式字面量：期望 `" + disp_ty(ty) + "`，得到 `整数`")
+                c.label + ": 模式字面量：期望 `" + disp_ty(pr[0]) + "`，得到 `整数`")
         }
         return BR { pos: pos + 1, ok: true, ty: ty }
     }
     if tk.kind == "str" {
-        if !unify(ty, "string") {
+        let pr = unify_pair(c, ty, "string")
+        if pr.len() > 0 {
             push_diag(c.out, "E-PATTERN-TYPE", line,
-                c.label + ": 模式字面量：期望 `" + disp_ty(ty) + "`，得到 `string`")
+                c.label + ": 模式字面量：期望 `" + disp_ty(pr[0]) + "`，得到 `string`")
         }
         return BR { pos: pos + 1, ok: true, ty: ty }
     }
     if tk.kind == "float" {
-        if !unify(ty, "f64") {
+        let pr = unify_pair(c, ty, "f64")
+        if pr.len() > 0 {
             push_diag(c.out, "E-PATTERN-TYPE", line,
-                c.label + ": 模式字面量：期望 `" + disp_ty(ty) + "`，得到 `浮点数`")
+                c.label + ": 模式字面量：期望 `" + disp_ty(pr[0]) + "`，得到 `浮点数`")
         }
         return BR { pos: pos + 1, ok: true, ty: ty }
     }
     if tk.kind == "chr" {
-        if !unify(ty, "char") {
+        let pr = unify_pair(c, ty, "char")
+        if pr.len() > 0 {
             push_diag(c.out, "E-PATTERN-TYPE", line,
-                c.label + ": 模式字面量：期望 `" + disp_ty(ty) + "`，得到 `char`")
+                c.label + ": 模式字面量：期望 `" + disp_ty(pr[0]) + "`，得到 `char`")
         }
         return BR { pos: pos + 1, ok: true, ty: ty }
     }
     if tk.text == "true" || tk.text == "false" {
-        if !unify(ty, "bool") {
+        let pr = unify_pair(c, ty, "bool")
+        if pr.len() > 0 {
             push_diag(c.out, "E-PATTERN-TYPE", line,
-                c.label + ": 模式字面量：期望 `" + disp_ty(ty) + "`，得到 `bool`")
+                c.label + ": 模式字面量：期望 `" + disp_ty(pr[0]) + "`，得到 `bool`")
         }
         return BR { pos: pos + 1, ok: true, ty: ty }
     }
     if tk.text == "-" && pos + 1 < lim {
         let nx = c.toks[pos + 1]
         if nx.kind == "num" {
-            if !unify(ty, "i64") {
+            let pr = unify_pair(c, ty, "i64")
+            if pr.len() > 0 {
                 push_diag(c.out, "E-PATTERN-TYPE", line,
-                    c.label + ": 模式字面量：期望 `" + disp_ty(ty) + "`，得到 `整数`")
+                    c.label + ": 模式字面量：期望 `" + disp_ty(pr[0]) + "`，得到 `整数`")
             }
             return BR { pos: pos + 2, ok: true, ty: ty }
         }
         if nx.kind == "float" {
-            if !unify(ty, "f64") {
+            let pr = unify_pair(c, ty, "f64")
+            if pr.len() > 0 {
                 push_diag(c.out, "E-PATTERN-TYPE", line,
-                    c.label + ": 模式字面量：期望 `" + disp_ty(ty) + "`，得到 `浮点数`")
+                    c.label + ": 模式字面量：期望 `" + disp_ty(pr[0]) + "`，得到 `浮点数`")
             }
             return BR { pos: pos + 2, ok: true, ty: ty }
         }
@@ -2626,14 +3005,14 @@ fn bind_pat(c: Ctx, pos: i64, lim: i64, ty: string, line: i64) -> BR {
             // 宽松：全部 any
         } else if is_tup {
             push_diag(c.out, "E-PATTERN-TYPE", line,
-                c.label + ": 元组模式需要元组类型，得到 `" + disp_ty(ty) + "`")
+                c.label + ": 元组模式需要元组类型，得到 `" + disp_ty_c(c, ty) + "`")
         } else if ty == "unit" && starts.len() == 0 {
             // 单元元组模式 ()
         } else {
             push_diag(c.out, "E-PATTERN-TYPE", line,
-                c.label + ": 元组模式需要元组类型，得到 `" + disp_ty(ty) + "`")
+                c.label + ": 元组模式需要元组类型，得到 `" + disp_ty_c(c, ty) + "`")
         }
-        return bind_pat_list(c, pos + 1, close, expects, "any", line)
+        return bind_pat_list(c, pos + 1, close, expects, "any", line, mutb)
     }
     if tk.kind == "id" {
         let first = tk.text
@@ -2649,7 +3028,7 @@ fn bind_pat(c: Ctx, pos: i64, lim: i64, ty: string, line: i64) -> BR {
             q = q + 2
         }
         if !is_path && !upper_start(first) {
-            c.locals.push(Local { name: first, ty: ty, mutable: false })
+            c.locals.push(Local { name: first, ty: ty, mutable: mutb })
             return BR { pos: q, ok: true, ty: ty }
         }
         // 括号载荷模式：`Some(x)` / `Ok(v)` / `E::V(a, b)`
@@ -2666,7 +3045,7 @@ fn bind_pat(c: Ctx, pos: i64, lim: i64, ty: string, line: i64) -> BR {
                     inner = g1.args[0]
                 } else if ty != "any" && ty != "never" {
                     push_diag(c.out, "E-PATTERN-TYPE", line,
-                        c.label + ": `Some` 模式：期望 `Option<_>`，得到 `" + disp_ty(ty) + "`")
+                        c.label + ": `Some` 模式：期望 `Option<_>`，得到 `" + disp_ty_c(c, ty) + "`")
                 }
                 if starts.len() != 1 {
                     push_diag(c.out, "E-PATTERN-TYPE", line,
@@ -2674,7 +3053,7 @@ fn bind_pat(c: Ctx, pos: i64, lim: i64, ty: string, line: i64) -> BR {
                 }
                 var ex_one: Vec<string> = Vec::new()
                 ex_one.push(inner)
-                return bind_pat_list(c, q + 1, close, ex_one, inner, line)
+                return bind_pat_list(c, q + 1, close, ex_one, inner, line, mutb)
             }
             if !is_path && (first == "Ok" || first == "Err") {
                 var inner2 = "any"
@@ -2687,7 +3066,7 @@ fn bind_pat(c: Ctx, pos: i64, lim: i64, ty: string, line: i64) -> BR {
                     }
                 } else if ty != "any" && ty != "never" {
                     push_diag(c.out, "E-PATTERN-TYPE", line,
-                        c.label + ": `" + first + "` 模式：期望 `Result<_, _>`，得到 `" + disp_ty(ty) + "`")
+                        c.label + ": `" + first + "` 模式：期望 `Result<_, _>`，得到 `" + disp_ty_c(c, ty) + "`")
                 }
                 if starts.len() != 1 {
                     push_diag(c.out, "E-PATTERN-TYPE", line,
@@ -2695,13 +3074,13 @@ fn bind_pat(c: Ctx, pos: i64, lim: i64, ty: string, line: i64) -> BR {
                 }
                 var ex_one2: Vec<string> = Vec::new()
                 ex_one2.push(inner2)
-                return bind_pat_list(c, q + 1, close, ex_one2, inner2, line)
+                return bind_pat_list(c, q + 1, close, ex_one2, inner2, line, mutb)
             }
             if is_path {
                 let ei = find_enum(c.enums, first)
                 if ei < 0 {
                     let e0: Vec<string> = Vec::new()
-                    return bind_pat_list(c, q + 1, close, e0, "any", line)
+                    return bind_pat_list(c, q + 1, close, e0, "any", line, mutb)
                 }
                 let e = c.enums[ei]
                 let vpath = first + "::" + vname
@@ -2710,7 +3089,7 @@ fn bind_pat(c: Ctx, pos: i64, lim: i64, ty: string, line: i64) -> BR {
                     push_diag(c.out, "E-ENUM-VARIANT", line,
                         c.label + ": 枚举 `" + first + "` 没有变体 `" + vname + "`")
                     let e1: Vec<string> = Vec::new()
-                    return bind_pat_list(c, q + 1, close, e1, "any", line)
+                    return bind_pat_list(c, q + 1, close, e1, "any", line, mutb)
                 }
                 let v = e.variants[vi]
                 if v.kind == "unit" {
@@ -2726,7 +3105,7 @@ fn bind_pat(c: Ctx, pos: i64, lim: i64, ty: string, line: i64) -> BR {
                             c.label + ": 变体 `" + vpath + "` 需要 " + i64_str(v.tys.len())
                             + " 个字段，模式给了 " + i64_str(starts.len()) + " 个")
                     }
-                    return bind_pat_list(c, q + 1, close, v.tys, "any", line)
+                    return bind_pat_list(c, q + 1, close, v.tys, "any", line, mutb)
                 }
                 var fexp: Vec<string> = Vec::new()
                 var fi = 0
@@ -2734,19 +3113,63 @@ fn bind_pat(c: Ctx, pos: i64, lim: i64, ty: string, line: i64) -> BR {
                     fexp.push(v.fields[fi].ty)
                     fi = fi + 1
                 }
-                return bind_pat_list(c, q + 1, close, fexp, "any", line)
+                return bind_pat_list(c, q + 1, close, fexp, "any", line, mutb)
             }
             let e2: Vec<string> = Vec::new()
-            return bind_pat_list(c, q + 1, close, e2, "any", line)
+            return bind_pat_list(c, q + 1, close, e2, "any", line, mutb)
         }
-        // 结构体字段模式：`E::C { x, y }`
+        // 结构体字段模式：`E::C { x, y }` 或用户结构体 `P { x, y }`
         if q < lim && c.toks[q].text == "{{" {
             let close = skip_pair(c.toks, q, "{{", "}}")
             if close < 0 || close > lim {
                 return br_err(q)
             }
             if !is_path {
-                return br_err(q)
+                let si = find_struct(c.structs, first)
+                if si < 0 {
+                    push_diag(c.out, "E-STRUCT-UNKNOWN", line,
+                        c.label + ": 未知结构体 `" + first + "`")
+                    return BR { pos: close + 1, ok: true, ty: ty }
+                }
+                let sd = c.structs[si]
+                var k3 = q + 1
+                while k3 < close {
+                    if c.toks[k3].text == "," {
+                        k3 = k3 + 1
+                        continue
+                    }
+                    if c.toks[k3].kind != "id" {
+                        return br_err(k3)
+                    }
+                    let fname3 = c.toks[k3].text
+                    k3 = k3 + 1
+                    let fi3 = find_vfield(sd.fields, fname3)
+                    var fty3 = "any"
+                    if fi3 < 0 {
+                        push_diag(c.out, "E-STRUCT-FIELD", line,
+                            c.label + ": 结构体 `" + first + "` 没有字段 `" + fname3 + "`")
+                    } else {
+                        fty3 = sd.fields[fi3].ty
+                    }
+                    if k3 < close && c.toks[k3].text == ":" {
+                        k3 = k3 + 1
+                        let sr3 = bind_pat(c, k3, close, fty3, line, mutb)
+                        if !sr3.ok {
+                            return br_err(k3)
+                        }
+                        k3 = sr3.pos
+                    } else {
+                        c.locals.push(Local { name: fname3, ty: fty3, mutable: mutb })
+                    }
+                    if k3 < close {
+                        if c.toks[k3].text == "," {
+                            k3 = k3 + 1
+                        } else {
+                            return br_err(k3)
+                        }
+                    }
+                }
+                return BR { pos: close + 1, ok: true, ty: ty }
             }
             let ei = find_enum(c.enums, first)
             if ei < 0 {
@@ -2758,7 +3181,7 @@ fn bind_pat(c: Ctx, pos: i64, lim: i64, ty: string, line: i64) -> BR {
             if vi < 0 {
                 push_diag(c.out, "E-ENUM-VARIANT", line,
                     c.label + ": 枚举 `" + first + "` 没有变体 `" + vname + "`")
-                return bind_struct_pat_any(c, q + 1, close, line)
+                return bind_struct_pat_any(c, q + 1, close, line, mutb)
             }
             let v = e.variants[vi]
             if v.kind != "struct" {
@@ -2787,13 +3210,13 @@ fn bind_pat(c: Ctx, pos: i64, lim: i64, ty: string, line: i64) -> BR {
                 }
                 if k2 < close && c.toks[k2].text == ":" {
                     k2 = k2 + 1
-                    let sr = bind_pat(c, k2, close, fty, line)
+                    let sr = bind_pat(c, k2, close, fty, line, mutb)
                     if !sr.ok {
                         return br_err(k2)
                     }
                     k2 = sr.pos
                 } else {
-                    c.locals.push(Local { name: fname, ty: fty, mutable: false })
+                    c.locals.push(Local { name: fname, ty: fty, mutable: mutb })
                 }
                 if k2 < close {
                     if c.toks[k2].text == "," {
@@ -2830,7 +3253,7 @@ fn bind_pat(c: Ctx, pos: i64, lim: i64, ty: string, line: i64) -> BR {
             let g3 = split_ty(ty.trim())
             if g3.base != "Option" && ty != "any" && ty != "never" {
                 push_diag(c.out, "E-PATTERN-TYPE", line,
-                    c.label + ": `None` 模式：期望 `" + disp_ty(ty) + "`，得到 `Option<?>`")
+                    c.label + ": `None` 模式：期望 `" + disp_ty_c(c, ty) + "`，得到 `Option<?>`")
             }
             return BR { pos: q, ok: true, ty: ty }
         }
@@ -2858,8 +3281,14 @@ fn parse_match(c: Ctx, i: i64, lim: i64, line: i64) -> ER {
     var result = "unit"
     var k = pos + 1
     while k < bclose {
+        while k < bclose && (c.toks[k].text == "," || c.toks[k].text == ";") {
+            k = k + 1
+        }
+        if k >= bclose {
+            break
+        }
         let pbase = c.locals.len()
-        let pb = bind_pat(c, k, bclose, st, line)
+        let pb = bind_pat(c, k, bclose, st, line, false)
         if !pb.ok {
             c.locals.truncate(pbase)
             return er_err(k)
@@ -2873,9 +3302,10 @@ fn parse_match(c: Ctx, i: i64, lim: i64, line: i64) -> ER {
                 c.locals.truncate(pbase)
                 return er_err(k)
             }
-            if !unify("bool", g.ty) {
+            let pr = unify_pair(c, "bool", g.ty)
+            if pr.len() > 0 {
                 push_diag(c.out, "E-COND-NOT-BOOL", line,
-                    c.label + ": match 守卫：期望 `bool`，得到 `" + disp_ty(g.ty) + "`")
+                    c.label + ": match 守卫：期望 `bool`，得到 `" + disp_ty(pr[1]) + "`")
             }
             k = g.pos
         }
@@ -2894,18 +3324,15 @@ fn parse_match(c: Ctx, i: i64, lim: i64, line: i64) -> ER {
             result = body.ty
             have = true
         } else {
-            if !unify(result, body.ty) {
+            let pr = unify_pair(c, result, body.ty)
+            if pr.len() > 0 {
                 push_diag(c.out, "E-MATCH-ARM", line,
-                    c.label + ": match 分支类型不一致：期望 `" + disp_ty(result) + "`，得到 `" + disp_ty(body.ty) + "`")
+                    c.label + ": match 分支类型不一致：期望 `" + disp_ty(pr[0]) + "`，得到 `" + disp_ty(pr[1]) + "`")
             }
         }
         c.locals.truncate(pbase)
-        if k < bclose {
-            if c.toks[k].text == "," {
-                k = k + 1
-            } else {
-                return er_err(k)
-            }
+        if k < bclose && (c.toks[k].text == "," || c.toks[k].text == ";") {
+            k = k + 1
         }
     }
     if !have {
@@ -2920,6 +3347,7 @@ fn ns_ctx(c: Ctx) -> Ctx {
         toks: c.toks,
         label: c.label,
         ret: c.ret,
+        tvars: c.tvars,
         locals: c.locals,
         fns: c.fns,
         decls: c.decls,
@@ -3031,7 +3459,7 @@ fn parse_postfix(c: Ctx, i: i64, lim: i64, line: i64) -> ER {
             continue
         }
         if t == "?" {
-            let gt = split_ty(ty.trim())
+            let gt = split_ty(resolve_ty(c, ty).trim())
             if gt.base == "Result" && gt.args.len() == 2 {
                 ty = gt.args[0]
             } else if gt.base == "Option" && gt.args.len() == 1 {
@@ -3040,7 +3468,7 @@ fn parse_postfix(c: Ctx, i: i64, lim: i64, line: i64) -> ER {
                 ty = "any"
             } else {
                 push_diag(c.out, "E-TRY-NON-RESULT", line,
-                    c.label + ": `?` 只能用于 `Result` 或 `Option`，得到 `" + disp_ty(ty) + "`")
+                    c.label + ": `?` 只能用于 `Result` 或 `Option`，得到 `" + disp_ty_c(c, ty) + "`")
                 ty = "any"
             }
             pos = pos + 1
@@ -3051,11 +3479,18 @@ fn parse_postfix(c: Ctx, i: i64, lim: i64, line: i64) -> ER {
             if !ar2.ok {
                 return er_err(ar2.pos)
             }
-            if ty != "any" && ty != "never" {
+            let rt = resolve_ty(c, ty)
+            let ft = split_fn_ty(rt)
+            if ft.ok {
+                check_args(c, "函数值", ft.params, ar2.types, line)
+                ty = resolve_ty(c, ft.ret)
+            } else if rt == "any" || rt == "never" || var_id(rt) >= 0 {
+                ty = "any"
+            } else {
                 push_diag(c.out, "E-NOT-CALLABLE", line,
-                    c.label + ": 类型 `" + disp_ty(ty) + "` 不能被调用")
+                    c.label + ": 类型 `" + disp_ty(rt) + "` 不能被调用")
+                ty = "any"
             }
-            ty = "any"
             pos = ar2.pos
             continue
         }
@@ -3262,10 +3697,11 @@ fn parse_enum_struct_lit(c: Ctx, ename: string, vname: string, open: i64, lim: i
                 c.label + ": 变体 `" + clean + "` 没有字段 `" + fname + "`")
         } else {
             let fty = v.fields[fi].ty
-            if !unify(fty, vt) {
+            let pr = unify_pair(c, fty, vt)
+            if pr.len() > 0 {
                 push_diag(c.out, "E-TYPE-MISMATCH", line,
-                    c.label + ": 字段 `" + fname + "`：期望 `" + disp_ty(fty)
-                    + "`，得到 `" + disp_ty(vt) + "`")
+                    c.label + ": 字段 `" + fname + "`：期望 `" + disp_ty(pr[0])
+                    + "`，得到 `" + disp_ty(pr[1]) + "`")
             }
         }
         provided.push(fname)
@@ -3303,9 +3739,10 @@ fn parse_array_lit(c: Ctx, i: i64, lim: i64, line: i64) -> ER {
         if !ln.ok {
             return er_err(pos)
         }
-        if !unify("i64", ln.ty) {
+        let pr = unify_pair(c, "i64", ln.ty)
+        if pr.len() > 0 {
             push_diag(c.out, "E-ARRAY-LEN", line,
-                c.label + ": 数组重复长度：期望 `整数`，得到 `" + disp_ty(ln.ty) + "`")
+                c.label + ": 数组重复长度：期望 `整数`，得到 `" + disp_ty(pr[1]) + "`")
         }
         pos = ln.pos
         if pos >= lim || c.toks[pos].text != "]" {
@@ -3322,10 +3759,11 @@ fn parse_array_lit(c: Ctx, i: i64, lim: i64, line: i64) -> ER {
         if !el.ok {
             return er_err(pos)
         }
-        if !unify(first.ty, el.ty) {
+        let pr = unify_pair(c, first.ty, el.ty)
+        if pr.len() > 0 {
             push_diag(c.out, "E-ARRAY-ELEM", line,
-                c.label + ": 数组元素类型不一致：期望 `" + disp_ty(first.ty)
-                + "`，得到 `" + disp_ty(el.ty) + "`")
+                c.label + ": 数组元素类型不一致：期望 `" + disp_ty(pr[0])
+                + "`，得到 `" + disp_ty(pr[1]) + "`")
         }
         pos = el.pos
     }
@@ -3340,6 +3778,79 @@ fn parse_primary(c: Ctx, i: i64, lim: i64, line: i64) -> ER {
         return er_err(i)
     }
     let t = c.toks[i]
+    if t.text == "||" {
+        let body = parse_expr(c, i + 1, lim, line)
+        if !body.ok {
+            return body
+        }
+        var no_ps: Vec<string> = Vec::new()
+        return er(make_fn_ty(no_ps, body.ty), body.pos)
+    }
+    if t.text == "|" {
+        var ptypes: Vec<string> = Vec::new()
+        var pnames: Vec<string> = Vec::new()
+        var pp = i + 1
+        if pp < lim && c.toks[pp].text == "|" {
+            pp = pp + 1
+        } else {
+            while pp < lim && c.toks[pp].text != "|" {
+                if c.toks[pp].kind != "id" {
+                    return er_err(pp)
+                }
+                let pn = c.toks[pp].text
+                pp = pp + 1
+                var pt = ""
+                if pp < lim && c.toks[pp].text == ":" {
+                    pp = pp + 1
+                    let ts = pp
+                    var dep = 0
+                    while pp < lim {
+                        let tt = c.toks[pp].text
+                        if tt == "(" || tt == "[" || tt == "<" {
+                            dep = dep + 1
+                        }
+                        if tt == ")" || tt == "]" || tt == ">" {
+                            dep = dep - 1
+                        }
+                        if (tt == "," || tt == "|") && dep == 0 {
+                            break
+                        }
+                        pp = pp + 1
+                    }
+                    pt = map_ty(join_toks(c.toks, ts, pp), c.aliases)
+                }
+                pnames.push(pn)
+                ptypes.push(pt)
+                if pp < lim && c.toks[pp].text == "," {
+                    pp = pp + 1
+                    continue
+                }
+                if pp < lim && c.toks[pp].text == "|" {
+                    break
+                }
+                return er_err(pp)
+            }
+            if pp >= lim || c.toks[pp].text != "|" {
+                return er_err(pp)
+            }
+            pp = pp + 1
+        }
+        let base = c.locals.len()
+        var pj = 0
+        while pj < ptypes.len() {
+            if ptypes[pj] == "" {
+                ptypes[pj] = fresh_tvar(c)
+            }
+            c.locals.push(Local { name: pnames[pj], ty: ptypes[pj], mutable: false })
+            pj = pj + 1
+        }
+        let body = parse_expr(c, pp, lim, line)
+        c.locals.truncate(base)
+        if !body.ok {
+            return body
+        }
+        return er(make_fn_ty(ptypes, body.ty), body.pos)
+    }
     if t.kind == "float" {
         return er("f64", i + 1)
     }
@@ -3367,9 +3878,10 @@ fn parse_primary(c: Ctx, i: i64, lim: i64, line: i64) -> ER {
             vt = rx.ty
             rp = rx.pos
         }
-        if !unify(c.ret, vt) {
+        let pr = unify_pair(c, c.ret, vt)
+        if pr.len() > 0 {
             push_diag(c.out, "E-RETURN-TYPE", line,
-                c.label + ": return 表达式：期望 `" + disp_ty(c.ret) + "`，得到 `" + disp_ty(vt) + "`")
+                c.label + ": return 表达式：期望 `" + disp_ty(pr[0]) + "`，得到 `" + disp_ty(pr[1]) + "`")
         }
         return er("never", rp)
     }
@@ -3529,7 +4041,7 @@ fn parse_unary(c: Ctx, i: i64, lim: i64, line: i64) -> ER {
                 return er("any", e.pos)
             }
             push_diag(c.out, "E-UNOP", line,
-                c.label + ": `-` 不能用于 `" + disp_ty(e.ty) + "`")
+                c.label + ": `-` 不能用于 `" + disp_ty_c(c, e.ty) + "`")
             return er("any", e.pos)
         }
         if t == "+" {
@@ -3557,7 +4069,7 @@ fn parse_unary(c: Ctx, i: i64, lim: i64, line: i64) -> ER {
                 return er("any", e2.pos)
             }
             push_diag(c.out, "E-UNOP", line,
-                c.label + ": `!` 不能用于 `" + disp_ty(e2.ty) + "`")
+                c.label + ": `!` 不能用于 `" + disp_ty_c(c, e2.ty) + "`")
             return er("any", e2.pos)
         }
         if t == "&" {
@@ -3580,7 +4092,7 @@ fn parse_unary(c: Ctx, i: i64, lim: i64, line: i64) -> ER {
                 return er("any", e4.pos)
             }
             push_diag(c.out, "E-UNOP", line,
-                c.label + ": `*` 不能解引用 `" + disp_ty(e4.ty) + "`")
+                c.label + ": `*` 不能解引用 `" + disp_ty_c(c, e4.ty) + "`")
             return er("any", e4.pos)
         }
     }
@@ -3590,71 +4102,81 @@ fn parse_unary(c: Ctx, i: i64, lim: i64, line: i64) -> ER {
 // 与 Stage 0 `binop_type` 对齐的二元运算类型与诊断。
 fn binop_ty(c: Ctx, op: string, l: string, r: string, line: i64) -> string {
     if op == "+" || op == "-" || op == "*" || op == "/" || op == "%" {
-        let lu = l == "any" || l == "never"
-        let ru = r == "any" || r == "never"
+        let lr = resolve_ty(c, l)
+        let rr = resolve_ty(c, r)
+        let lu = lr == "any" || lr == "never" || var_id(lr) >= 0
+        let ru = rr == "any" || rr == "never" || var_id(rr) >= 0
         if lu && ru {
             return "any"
         }
         if lu {
-            if r == "i64" || r == "f64" {
-                return r
+            if rr == "i64" || rr == "f64" {
+                unify_v(c, lr, rr)
+                return rr
             }
             return "any"
         }
         if ru {
-            if l == "i64" || l == "f64" {
-                return l
+            if lr == "i64" || lr == "f64" {
+                unify_v(c, lr, rr)
+                return lr
             }
             return "any"
         }
-        if l == r && (l == "i64" || l == "f64") {
-            return l
+        if lr == rr && (lr == "i64" || lr == "f64") {
+            return lr
         }
-        if l == "string" && r == "string" && op == "+" {
+        if lr == "string" && rr == "string" && op == "+" {
             return "string"
         }
         push_diag(c.out, "E-BINOP", line,
-            c.label + ": `" + op + "` 的操作数类型不匹配：`" + disp_ty(l)
-            + "` 与 `" + disp_ty(r) + "`")
+            c.label + ": `" + op + "` 的操作数类型不匹配：`" + disp_ty(lr)
+            + "` 与 `" + disp_ty(rr) + "`")
         return "any"
     }
     if op == "&" || op == "|" || op == "^" || op == "<<" || op == ">>" {
-        if l != "any" && l != "never" && l != "i64" {
+        let lr = resolve_ty(c, l)
+        let rr = resolve_ty(c, r)
+        if lr != "any" && lr != "never" && var_id(lr) < 0 && lr != "i64" {
             push_diag(c.out, "E-BINOP", line,
-                c.label + ": `" + op + "` 需要整数操作数，得到 `" + disp_ty(l) + "`")
+                c.label + ": `" + op + "` 需要整数操作数，得到 `" + disp_ty(lr) + "`")
         }
-        if r != "any" && r != "never" && r != "i64" {
+        if rr != "any" && rr != "never" && var_id(rr) < 0 && rr != "i64" {
             push_diag(c.out, "E-BINOP", line,
-                c.label + ": `" + op + "` 需要整数操作数，得到 `" + disp_ty(r) + "`")
+                c.label + ": `" + op + "` 需要整数操作数，得到 `" + disp_ty(rr) + "`")
         }
         return "i64"
     }
     if op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=" {
-        if !unify(l, r) {
+        let pr = unify_pair(c, l, r)
+        if pr.len() > 0 {
             push_diag(c.out, "E-BINOP", line,
-                c.label + ": `" + op + "` 两侧类型不一致：`" + disp_ty(l)
-                + "` 与 `" + disp_ty(r) + "`")
+                c.label + ": `" + op + "` 两侧类型不一致：`" + disp_ty(pr[0])
+                + "` 与 `" + disp_ty(pr[1]) + "`")
         }
         return "bool"
     }
     if op == "&&" || op == "||" {
-        if l != "any" && l != "never" && l != "bool" {
+        let lr = resolve_ty(c, l)
+        let rr = resolve_ty(c, r)
+        if lr != "any" && lr != "never" && var_id(lr) < 0 && lr != "bool" {
             push_diag(c.out, "E-BINOP", line,
-                c.label + ": `" + op + "` 需要 bool 操作数，得到 `" + disp_ty(l) + "`")
+                c.label + ": `" + op + "` 需要 bool 操作数，得到 `" + disp_ty(lr) + "`")
         }
-        if r != "any" && r != "never" && r != "bool" {
+        if rr != "any" && rr != "never" && var_id(rr) < 0 && rr != "bool" {
             push_diag(c.out, "E-BINOP", line,
-                c.label + ": `" + op + "` 需要 bool 操作数，得到 `" + disp_ty(r) + "`")
+                c.label + ": `" + op + "` 需要 bool 操作数，得到 `" + disp_ty(rr) + "`")
         }
         return "bool"
     }
     if op == ".." || op == "..=" {
-        if !unify(l, r) {
+        let pr = unify_pair(c, l, r)
+        if pr.len() > 0 {
             push_diag(c.out, "E-BINOP", line,
-                c.label + ": 范围 `" + op + "` 两端类型不一致：`" + disp_ty(l)
-                + "` 与 `" + disp_ty(r) + "`")
+                c.label + ": 范围 `" + op + "` 两端类型不一致：`" + disp_ty(pr[0])
+                + "` 与 `" + disp_ty(pr[1]) + "`")
         }
-        return "Range<" + l + ">"
+        return "Range<" + resolve_ty(c, l) + ">"
     }
     return "any"
 }
@@ -3856,6 +4378,97 @@ fn parse_expr(c: Ctx, i: i64, lim: i64, line: i64) -> ER {
 }
 
 fn parse_if_expr(c: Ctx, i: i64, lim: i64, line: i64) -> ER {
+    if i + 1 < lim && c.toks[i + 1].text == "let" {
+        var ip = i + 2
+        var idep = 0
+        var ieq = -1
+        while ip < lim {
+            let tx = c.toks[ip].text
+            if tx == "(" || tx == "[" || tx == "{{" {
+                idep = idep + 1
+            }
+            if tx == ")" || tx == "]" || tx == "}}" {
+                idep = idep - 1
+            }
+            if idep == 0 && tx == "=" {
+                ieq = ip
+                break
+            }
+            if idep == 0 && c.toks[ip].line != line {
+                break
+            }
+            ip = ip + 1
+        }
+        if ieq < 0 || ieq <= i + 2 {
+            return er_err(i)
+        }
+        let ival = parse_expr(ns_ctx(c), ieq + 1, lim, line)
+        if !ival.ok {
+            return ival
+        }
+        let ibase = c.locals.len()
+        let ipb = bind_pat(c, i + 2, ieq, ival.ty, line, false)
+        if !ipb.ok || ipb.pos != ieq {
+            c.locals.truncate(ibase)
+            return er_err(ieq)
+        }
+        var iq = ival.pos
+        if iq >= lim || c.toks[iq].text != "{{" {
+            c.locals.truncate(ibase)
+            return er_err(iq)
+        }
+        let ibc = skip_pair(c.toks, iq, "{{", "}}")
+        if ibc < 0 || ibc > lim {
+            c.locals.truncate(ibase)
+            return er_err(iq)
+        }
+        let ithen = check_block(c, iq + 1, ibc, "")
+        c.locals.truncate(ibase)
+        if !ithen.ok {
+            return er_err(iq)
+        }
+        let ithen_ty = ithen.ty
+        iq = ibc + 1
+        if iq < lim && c.toks[iq].text == "else" {
+            if iq + 1 < lim && c.toks[iq + 1].text == "if" {
+                let ielse = parse_if_expr(c, iq + 1, lim, line)
+                if !ielse.ok {
+                    return er_err(iq)
+                }
+                let ipr = unify_pair(c, ithen_ty, ielse.ty)
+                if ipr.len() > 0 {
+                    push_diag(c.out, "E-IF-BRANCH", line,
+                        c.label + ": if let/else 分支类型不一致：期望 `" + disp_ty(ipr[0])
+                        + "`，得到 `" + disp_ty(ipr[1]) + "`")
+                }
+                return er(ithen_ty, ielse.pos)
+            }
+            if iq + 1 < lim && c.toks[iq + 1].text == "{{" {
+                let ibc2 = skip_pair(c.toks, iq + 1, "{{", "}}")
+                if ibc2 < 0 || ibc2 > lim {
+                    return er_err(iq)
+                }
+                let ielse2 = check_block(c, iq + 2, ibc2, "")
+                if !ielse2.ok {
+                    return er_err(iq)
+                }
+                let ipr2 = unify_pair(c, ithen_ty, ielse2.ty)
+                if ipr2.len() > 0 {
+                    push_diag(c.out, "E-IF-BRANCH", line,
+                        c.label + ": if let/else 分支类型不一致：期望 `" + disp_ty(ipr2[0])
+                        + "`，得到 `" + disp_ty(ipr2[1]) + "`")
+                }
+                return er(ithen_ty, ibc2 + 1)
+            }
+            return er_err(iq)
+        }
+        let ipr3 = unify_pair(c, "unit", ithen_ty)
+        if ipr3.len() > 0 {
+            push_diag(c.out, "E-IF-BRANCH", line,
+                c.label + ": 无 else 的 if let 分支应为 `()`：期望 `()`，得到 `" + disp_ty(ipr3[1]) + "`")
+        }
+        return er("unit", iq)
+    }
     let cond = parse_expr(ns_ctx(c), i + 1, lim, line)
     if !cond.ok {
         return er_err(i)
@@ -3881,10 +4494,11 @@ fn parse_if_expr(c: Ctx, i: i64, lim: i64, line: i64) -> ER {
             if !r2.ok {
                 return er_err(q2)
             }
-            if !unify(then_ty, r2.ty) {
+            let pr = unify_pair(c, then_ty, r2.ty)
+            if pr.len() > 0 {
                 push_diag(c.out, "E-IF-BRANCH", line,
-                    c.label + ": if/else 分支类型不一致：期望 `" + disp_ty(then_ty)
-                    + "`，得到 `" + disp_ty(r2.ty) + "`")
+                    c.label + ": if/else 分支类型不一致：期望 `" + disp_ty(pr[0])
+                    + "`，得到 `" + disp_ty(pr[1]) + "`")
             }
             return er(then_ty, r2.pos)
         }
@@ -3897,18 +4511,20 @@ fn parse_if_expr(c: Ctx, i: i64, lim: i64, line: i64) -> ER {
             if !r3.ok {
                 return er_err(q2)
             }
-            if !unify(then_ty, r3.ty) {
+            let pr = unify_pair(c, then_ty, r3.ty)
+            if pr.len() > 0 {
                 push_diag(c.out, "E-IF-BRANCH", line,
-                    c.label + ": if/else 分支类型不一致：期望 `" + disp_ty(then_ty)
-                    + "`，得到 `" + disp_ty(r3.ty) + "`")
+                    c.label + ": if/else 分支类型不一致：期望 `" + disp_ty(pr[0])
+                    + "`，得到 `" + disp_ty(pr[1]) + "`")
             }
             return er(then_ty, bc2 + 1)
         }
         return er_err(q2)
     }
-    if !unify("unit", then_ty) {
+    let pr = unify_pair(c, "unit", then_ty)
+    if pr.len() > 0 {
         push_diag(c.out, "E-IF-BRANCH", line,
-            c.label + ": 无 else 的 if 分支应为 `()`：期望 `()`，得到 `" + disp_ty(then_ty) + "`")
+            c.label + ": 无 else 的 if 分支应为 `()`：期望 `()`，得到 `" + disp_ty(pr[1]) + "`")
     }
     return er("unit", q2)
 }
@@ -3943,57 +4559,128 @@ fn check_block(c: Ctx, i: i64, e: i64, ret: string) -> BR {
         let stmt_line = c.toks[pos].line
         let wt = c.toks[pos]
         if wt.text == "let" || wt.text == "var" {
-            if pos + 1 >= e || c.toks[pos + 1].kind != "id" {
+            let is_var = wt.text == "var"
+            // 扫描模式范围：顶层 `:`（类型标注）或 `=`（初值）。
+            var scan = pos + 1
+            var sdep = 0
+            var pat_end = -1
+            var colon = -1
+            var eq = -1
+            while scan < e {
+                let tx = c.toks[scan].text
+                if tx == "(" || tx == "[" || tx == "{{" {
+                    sdep = sdep + 1
+                }
+                if tx == ")" || tx == "]" || tx == "}}" {
+                    sdep = sdep - 1
+                }
+                if sdep == 0 && tx == ":" {
+                    colon = scan
+                    pat_end = scan
+                    break
+                }
+                if sdep == 0 && tx == "=" {
+                    eq = scan
+                    pat_end = scan
+                    break
+                }
+                if sdep == 0 && tx == ";" {
+                    pat_end = scan
+                    break
+                }
+                if sdep == 0 && c.toks[scan].line != stmt_line {
+                    pat_end = scan
+                    break
+                }
+                scan = scan + 1
+            }
+            if pat_end < 0 || pat_end <= pos + 1 {
                 c.locals.truncate(base)
                 return br_err(pos)
             }
-            let vname = c.toks[pos + 1].text
-            var p2 = pos + 2
             var ann = ""
-            if p2 < e && c.toks[p2].text == ":" {
-                let astart = p2 + 1
-                var q = astart
-                var depth = 0
-                while q < e {
-                    let tx = c.toks[q].text
+            var eqpos = -1
+            if colon >= 0 {
+                let cline = c.toks[colon].line
+                var aq = colon + 1
+                var adep = 0
+                while aq < e {
+                    let tx = c.toks[aq].text
                     if tx == "(" || tx == "[" || tx == "<" {
-                        depth = depth + 1
+                        adep = adep + 1
                     }
                     if tx == ")" || tx == "]" || tx == ">" {
-                        depth = depth - 1
+                        adep = adep - 1
                     }
-                    if tx == "=" && depth == 0 {
+                    if adep == 0 && (tx == "=" || tx == ";") {
                         break
                     }
-                    q = q + 1
+                    if adep == 0 && c.toks[aq].line != cline {
+                        break
+                    }
+                    aq = aq + 1
                 }
-                if q >= e {
+                if aq <= colon + 1 {
                     c.locals.truncate(base)
                     return br_err(pos)
                 }
-                ann = map_ty(join_toks(c.toks, astart, q), c.aliases)
-                p2 = q
+                ann = map_ty(join_toks(c.toks, colon + 1, aq), c.aliases)
+                if aq < e && c.toks[aq].text == "=" {
+                    eqpos = aq
+                } else {
+                    if !is_var {
+                        c.locals.truncate(base)
+                        return br_err(pos)
+                    }
+                    let pbv = bind_pat(c, pos + 1, pat_end, ann, stmt_line, true)
+                    if !pbv.ok || pbv.pos != pat_end {
+                        c.locals.truncate(base)
+                        return br_err(pos)
+                    }
+                    pos = aq
+                    if pos < e && c.toks[pos].text == ";" {
+                        pos = pos + 1
+                    }
+                    continue
+                }
+            } else if eq >= 0 {
+                eqpos = eq
+            } else {
+                if !is_var {
+                    c.locals.truncate(base)
+                    return br_err(pos)
+                }
+                let pbv2 = bind_pat(c, pos + 1, pat_end, "any", stmt_line, true)
+                if !pbv2.ok || pbv2.pos != pat_end {
+                    c.locals.truncate(base)
+                    return br_err(pos)
+                }
+                pos = pat_end
+                if pos < e && c.toks[pos].text == ";" {
+                    pos = pos + 1
+                }
+                continue
             }
-            if p2 >= e || c.toks[p2].text != "=" {
-                c.locals.truncate(base)
-                return br_err(pos)
-            }
-            let ex = parse_expr(c, p2 + 1, e, stmt_line)
+            let ex = parse_expr(c, eqpos + 1, e, stmt_line)
             if !ex.ok {
                 c.locals.truncate(base)
                 return br_err(pos)
             }
             var bty = ex.ty
             if ann != "" && ann != "any" {
-                if !unify(ann, bty) {
+                let pr = unify_pair(c, ann, bty)
+                if pr.len() > 0 {
                     push_diag(c.out, "E-TYPE-MISMATCH", stmt_line,
-                        c.label + ": `" + wt.text + "` 绑定的初始值：期望 `" + disp_ty(ann)
-                        + "`，得到 `" + disp_ty(bty) + "`")
+                        c.label + ": `" + wt.text + "` 绑定的初始值：期望 `" + disp_ty(pr[0])
+                        + "`，得到 `" + disp_ty(pr[1]) + "`")
                 }
                 bty = ann
             }
-            let is_var = wt.text == "var"
-            c.locals.push(Local { name: vname, ty: bty, mutable: is_var })
+            let pb = bind_pat(c, pos + 1, pat_end, bty, stmt_line, is_var)
+            if !pb.ok || pb.pos != pat_end {
+                c.locals.truncate(base)
+                return br_err(pos)
+            }
             pos = ex.pos
             if pos < e && c.toks[pos].text == ";" {
                 pos = pos + 1
@@ -4014,10 +4701,11 @@ fn check_block(c: Ctx, i: i64, e: i64, ret: string) -> BR {
                     return br_err(pos)
                 }
             }
-            if !unify(c.ret, ex2.ty) {
+            let pr = unify_pair(c, c.ret, ex2.ty)
+            if pr.len() > 0 {
                 push_diag(c.out, "E-RETURN-TYPE", stmt_line,
-                    c.label + ": return 表达式：期望 `" + disp_ty(c.ret)
-                    + "`，得到 `" + disp_ty(ex2.ty) + "`")
+                    c.label + ": return 表达式：期望 `" + disp_ty(pr[0])
+                    + "`，得到 `" + disp_ty(pr[1]) + "`")
             }
             pos = ex2.pos
             if pos < e && c.toks[pos].text == ";" {
@@ -4048,15 +4736,79 @@ fn check_block(c: Ctx, i: i64, e: i64, ret: string) -> BR {
             }
             if pos >= e && !had_if_semi {
                 block_ty = ie.ty
-                if ret != "" && !unify(ret, ie.ty) {
-                    push_diag(c.out, "E-RETURN-TYPE", stmt_line,
-                        c.label + ": 函数体尾表达式：期望 `" + disp_ty(ret)
-                        + "`，得到 `" + disp_ty(ie.ty) + "`")
+                if ret != "" {
+                    let tpr = unify_pair(c, ret, ie.ty)
+                    if tpr.len() > 0 {
+                        push_diag(c.out, "E-RETURN-TYPE", stmt_line,
+                            c.label + ": 函数体尾表达式：期望 `" + disp_ty(tpr[0])
+                            + "`，得到 `" + disp_ty(tpr[1]) + "`")
+                    }
                 }
             }
             continue
         }
         if wt.text == "while" {
+            if pos + 1 < e && c.toks[pos + 1].text == "let" {
+                var wp = pos + 2
+                var wdep = 0
+                var weq = -1
+                while wp < e {
+                    let tx = c.toks[wp].text
+                    if tx == "(" || tx == "[" || tx == "{{" {
+                        wdep = wdep + 1
+                    }
+                    if tx == ")" || tx == "]" || tx == "}}" {
+                        wdep = wdep - 1
+                    }
+                    if wdep == 0 && tx == "=" {
+                        weq = wp
+                        break
+                    }
+                    if wdep == 0 && c.toks[wp].line != stmt_line {
+                        break
+                    }
+                    wp = wp + 1
+                }
+                if weq < 0 || weq <= pos + 2 {
+                    c.locals.truncate(base)
+                    return br_err(pos)
+                }
+                let wval = parse_expr(ns_ctx(c), weq + 1, e, stmt_line)
+                if !wval.ok {
+                    c.locals.truncate(base)
+                    return br_err(pos)
+                }
+                let wbase = c.locals.len()
+                let wpb = bind_pat(c, pos + 2, weq, wval.ty, stmt_line, false)
+                if !wpb.ok || wpb.pos != weq {
+                    c.locals.truncate(wbase)
+                    c.locals.truncate(base)
+                    return br_err(pos)
+                }
+                var q3w = wval.pos
+                if q3w >= e || c.toks[q3w].text != "{{" {
+                    c.locals.truncate(wbase)
+                    c.locals.truncate(base)
+                    return br_err(q3w)
+                }
+                let bc3w = skip_pair(c.toks, q3w, "{{", "}}")
+                if bc3w < 0 || bc3w > e {
+                    c.locals.truncate(wbase)
+                    c.locals.truncate(base)
+                    return br_err(q3w)
+                }
+                let rw2 = check_block(c, q3w + 1, bc3w, "")
+                c.locals.truncate(wbase)
+                if !rw2.ok {
+                    c.locals.truncate(base)
+                    return br_err(q3w)
+                }
+                pos = bc3w + 1
+                if pos < e && c.toks[pos].text == ";" {
+                    pos = pos + 1
+                }
+                continue
+            }
             let cond = parse_expr(ns_ctx(c), pos + 1, e, stmt_line)
             if !cond.ok {
                 c.locals.truncate(base)
@@ -4085,12 +4837,149 @@ fn check_block(c: Ctx, i: i64, e: i64, ret: string) -> BR {
             continue
         }
         if wt.text == "for" {
-            if pos + 2 >= e || c.toks[pos + 1].kind != "id" || c.toks[pos + 2].text != "in" {
+            if pos + 3 < e && c.toks[pos + 1].kind == "id" && c.toks[pos + 2].text == ":"
+                && c.toks[pos + 3].text == "=" {
+                // C 风格 `for i := init; cond; step { ... }`
+                let init_name = c.toks[pos + 1].text
+                var ci1 = pos + 4
+                var cd1 = 0
+                var semi1 = -1
+                while ci1 < e {
+                    let tx = c.toks[ci1].text
+                    if tx == "(" || tx == "[" || tx == "{{" {
+                        cd1 = cd1 + 1
+                    }
+                    if tx == ")" || tx == "]" || tx == "}}" {
+                        cd1 = cd1 - 1
+                    }
+                    if cd1 == 0 && tx == ";" {
+                        semi1 = ci1
+                        break
+                    }
+                    ci1 = ci1 + 1
+                }
+                if semi1 < 0 {
+                    c.locals.truncate(base)
+                    return br_err(pos)
+                }
+                let init_e = parse_expr(c, pos + 4, semi1, stmt_line)
+                if !init_e.ok {
+                    c.locals.truncate(base)
+                    return br_err(pos)
+                }
+                var ci2 = semi1 + 1
+                var cd2 = 0
+                var semi2 = -1
+                while ci2 < e {
+                    let tx = c.toks[ci2].text
+                    if tx == "(" || tx == "[" || tx == "{{" {
+                        cd2 = cd2 + 1
+                    }
+                    if tx == ")" || tx == "]" || tx == "}}" {
+                        cd2 = cd2 - 1
+                    }
+                    if cd2 == 0 && tx == ";" {
+                        semi2 = ci2
+                        break
+                    }
+                    ci2 = ci2 + 1
+                }
+                if semi2 < 0 {
+                    c.locals.truncate(base)
+                    return br_err(pos)
+                }
+                let lbase = c.locals.len()
+                if init_name != "_" {
+                    c.locals.push(Local { name: init_name, ty: init_e.ty, mutable: true })
+                }
+                let cond_e = parse_expr(ns_ctx(c), semi1 + 1, semi2, stmt_line)
+                if !cond_e.ok {
+                    c.locals.truncate(lbase)
+                    c.locals.truncate(base)
+                    return br_err(pos)
+                }
+                check_cond(c, "for", cond_e.ty, stmt_line)
+                var sp = semi2 + 1
+                if sp >= e || c.toks[sp].kind != "id" {
+                    c.locals.truncate(lbase)
+                    c.locals.truncate(base)
+                    return br_err(pos)
+                }
+                sp = sp + 1
+                if sp >= e || !is_assign_op(c.toks[sp].text) {
+                    c.locals.truncate(lbase)
+                    c.locals.truncate(base)
+                    return br_err(pos)
+                }
+                sp = sp + 1
+                var cj = sp
+                var cdep = 0
+                var cbrace = -1
+                while cj < e {
+                    let tx = c.toks[cj].text
+                    if tx == "(" || tx == "[" {
+                        cdep = cdep + 1
+                    }
+                    if tx == ")" || tx == "]" {
+                        cdep = cdep - 1
+                    }
+                    if tx == "{{" && cdep == 0 {
+                        cbrace = cj
+                        break
+                    }
+                    cj = cj + 1
+                }
+                if cbrace < 0 {
+                    c.locals.truncate(lbase)
+                    c.locals.truncate(base)
+                    return br_err(pos)
+                }
+                let step_e = parse_expr(c, sp, cbrace, stmt_line)
+                if !step_e.ok {
+                    c.locals.truncate(lbase)
+                    c.locals.truncate(base)
+                    return br_err(pos)
+                }
+                let cbc = skip_pair(c.toks, cbrace, "{{", "}}")
+                if cbc < 0 || cbc > e {
+                    c.locals.truncate(lbase)
+                    c.locals.truncate(base)
+                    return br_err(cbrace)
+                }
+                let rcf = check_block(c, cbrace + 1, cbc, "")
+                c.locals.truncate(lbase)
+                if !rcf.ok {
+                    c.locals.truncate(base)
+                    return br_err(cbrace)
+                }
+                pos = cbc + 1
+                if pos < e && c.toks[pos].text == ";" {
+                    pos = pos + 1
+                }
+                continue
+            }
+            var fi = pos + 1
+            var fdep = 0
+            var inpos = -1
+            while fi < e {
+                let tx = c.toks[fi].text
+                if tx == "(" || tx == "[" || tx == "{{" {
+                    fdep = fdep + 1
+                }
+                if tx == ")" || tx == "]" || tx == "}}" {
+                    fdep = fdep - 1
+                }
+                if fdep == 0 && tx == "in" {
+                    inpos = fi
+                    break
+                }
+                fi = fi + 1
+            }
+            if inpos < 0 || inpos <= pos + 1 {
                 c.locals.truncate(base)
                 return br_err(pos)
             }
-            let pname = c.toks[pos + 1].text
-            let it = parse_expr(ns_ctx(c), pos + 3, e, stmt_line)
+            let it = parse_expr(ns_ctx(c), inpos + 1, e, stmt_line)
             if !it.ok {
                 c.locals.truncate(base)
                 return br_err(pos)
@@ -4107,8 +4996,11 @@ fn check_block(c: Ctx, i: i64, e: i64, ret: string) -> BR {
                 return br_err(q4)
             }
             let nbase = c.locals.len()
-            if pname != "_" {
-                c.locals.push(Local { name: pname, ty: elem, mutable: false })
+            let fpb = bind_pat(c, pos + 1, inpos, elem, stmt_line, false)
+            if !fpb.ok || fpb.pos != inpos {
+                c.locals.truncate(nbase)
+                c.locals.truncate(base)
+                return br_err(pos)
             }
             let rf = check_block(c, q4 + 1, bc4, "")
             c.locals.truncate(nbase)
@@ -4159,10 +5051,13 @@ fn check_block(c: Ctx, i: i64, e: i64, ret: string) -> BR {
                         push_diag(c.out, "E-ASSIGN-IMMUTABLE", stmt_line,
                             c.label + ": `" + vname + "` 是不可变绑定（`let`）；需要修改请改用 `var`")
                     }
-                    if op == "=" && !unify(loc.ty, rhs.ty) {
-                        push_diag(c.out, "E-ASSIGN-TYPE", stmt_line,
-                            c.label + ": 对 `" + vname + "` 的赋值：期望 `" + disp_ty(loc.ty)
-                            + "`，得到 `" + disp_ty(rhs.ty) + "`")
+                    if op == "=" {
+                        let apr = unify_pair(c, loc.ty, rhs.ty)
+                        if apr.len() > 0 {
+                            push_diag(c.out, "E-ASSIGN-TYPE", stmt_line,
+                                c.label + ": 对 `" + vname + "` 的赋值：期望 `" + disp_ty(apr[0])
+                                + "`，得到 `" + disp_ty(apr[1]) + "`")
+                        }
                     }
                 }
             } else if pos + 3 == apos && c.toks[pos].kind == "id" && c.toks[pos + 1].text == "."
@@ -4174,15 +5069,21 @@ fn check_block(c: Ctx, i: i64, e: i64, ret: string) -> BR {
                     push_diag(c.out, "E-ASSIGN-IMMUTABLE", stmt_line,
                         c.label + ": `" + base_name + "` 是不可变绑定，不能修改其字段 `" + fname + "`")
                 }
-                if op == "=" && !unify(tgt.ty, rhs.ty) {
-                    push_diag(c.out, "E-ASSIGN-TYPE", stmt_line,
-                        c.label + ": 字段 `" + fname + "` 的赋值：期望 `" + disp_ty(tgt.ty)
-                        + "`，得到 `" + disp_ty(rhs.ty) + "`")
+                if op == "=" {
+                    let apr = unify_pair(c, tgt.ty, rhs.ty)
+                    if apr.len() > 0 {
+                        push_diag(c.out, "E-ASSIGN-TYPE", stmt_line,
+                            c.label + ": 字段 `" + fname + "` 的赋值：期望 `" + disp_ty(apr[0])
+                            + "`，得到 `" + disp_ty(apr[1]) + "`")
+                    }
                 }
             } else {
-                if op == "=" && !unify(tgt.ty, rhs.ty) {
-                    push_diag(c.out, "E-ASSIGN-TYPE", stmt_line,
-                        c.label + ": 赋值：期望 `" + disp_ty(tgt.ty) + "`，得到 `" + disp_ty(rhs.ty) + "`")
+                if op == "=" {
+                    let apr = unify_pair(c, tgt.ty, rhs.ty)
+                    if apr.len() > 0 {
+                        push_diag(c.out, "E-ASSIGN-TYPE", stmt_line,
+                            c.label + ": 赋值：期望 `" + disp_ty(apr[0]) + "`，得到 `" + disp_ty(apr[1]) + "`")
+                    }
                 }
             }
             // 复合赋值类型不匹配在 Stage 0 报 E-BINOP（不在本批覆盖范围），这里不报以免码不一致。
@@ -4210,10 +5111,13 @@ fn check_block(c: Ctx, i: i64, e: i64, ret: string) -> BR {
         }
         if pos >= e {
             block_ty = ex4.ty
-            if ret != "" && !unify(ret, ex4.ty) {
-                push_diag(c.out, "E-RETURN-TYPE", stmt_line,
-                    c.label + ": 函数体尾表达式：期望 `" + disp_ty(ret)
-                    + "`，得到 `" + disp_ty(ex4.ty) + "`")
+            if ret != "" {
+                let tpr = unify_pair(c, ret, ex4.ty)
+                if tpr.len() > 0 {
+                    push_diag(c.out, "E-RETURN-TYPE", stmt_line,
+                        c.label + ": 函数体尾表达式：期望 `" + disp_ty(tpr[0])
+                        + "`，得到 `" + disp_ty(tpr[1]) + "`")
+                }
             }
             continue
         }
@@ -4236,6 +5140,7 @@ fn run_check(toks: Vec<Tok>, fns: Vec<FnSig>, decls: Vec<string>, deps: Vec<Dep>
         toks: toks,
         label: label,
         ret: ret,
+        tvars: Vec::new(),
         locals: locals,
         fns: fns,
         decls: decls,
@@ -4307,6 +5212,7 @@ fn check_const(toks: Vec<Tok>, fns: Vec<FnSig>, decls: Vec<string>, deps: Vec<De
         toks: toks,
         label: "const " + k.name,
         ret: "unit",
+        tvars: Vec::new(),
         locals: Vec::new(),
         fns: fns,
         decls: decls,
@@ -4321,10 +5227,11 @@ fn check_const(toks: Vec<Tok>, fns: Vec<FnSig>, decls: Vec<string>, deps: Vec<De
     }
     let ex = parse_expr(c, k.vstart, k.vend, 0)
     if ex.ok {
-        if !unify(k.ty, ex.ty) {
+        let pr = unify_pair(c, k.ty, ex.ty)
+        if pr.len() > 0 {
             push_diag(c.out, "E-CONST-TYPE", 0,
-                c.label + ": 常量 `" + k.name + "` 的初始值：期望 `" + disp_ty(k.ty)
-                + "`，得到 `" + disp_ty(ex.ty) + "`")
+                c.label + ": 常量 `" + k.name + "` 的初始值：期望 `" + disp_ty(pr[0])
+                + "`，得到 `" + disp_ty(pr[1]) + "`")
         }
     }
     for d in out {

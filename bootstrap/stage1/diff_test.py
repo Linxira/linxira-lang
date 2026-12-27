@@ -21,6 +21,11 @@ Stage 1 输出格式为 "<line> <CODE> <message>"。
 第五批覆盖：用户枚举与模式类型/常量初值 3 个错误码（E-ENUM-VARIANT、
   E-PATTERN-TYPE、E-CONST-TYPE），含单元/元组/结构体变体的构造与 match 模式、
   枚举结构体字段字面量、元组/Some/Ok/Err 模式、const/static 初值类型。
+第六批（无新增错误码，扩充 5 个夹具深化既有码覆盖面）：类型变量统一与最内层
+  不匹配类型对显示、函数类型 `fn(...) -> ...` 与闭包（`|x| ...` / `||`）、
+  `let`/`var` 解构（含元组/结构体/枚举/字面量模式与可变解构）、`if let`/`while let`、
+  C 风格 `for i := ...` 与 for-in 模式解构、`Some`/`Ok`/`Err`/`Vec::new` 等构造类型、
+  match 分支逗号可省略、结构体模式字段检查。
 
 用法：
     python bootstrap/stage1/diff_test.py
@@ -307,6 +312,91 @@ BAD_FIXTURES = {
         '    let j: Vec<i64> = s.to_vec()\n'
         '}\n'
     ),
+    # 第六批：闭包 / 函数类型 / 类型变量统一与最内层不匹配对。
+    "closures6.linx": (
+        'module closures6\n'
+        'fn take(f: fn(i64) -> i64) -> i64 {\n    return f(1)\n}\n'
+        'fn main() {\n'
+        '    let cap = 10\n'
+        '    let add = |x| x + cap\n'
+        '    let a = add(1)\n'
+        '    let b = add("s")\n'
+        '    let c = add(1, 2)\n'
+        '    let zero = || 42\n'
+        '    let d = zero(1)\n'
+        '    let e = take(|y: i64| y * 2)\n'
+        '    let g = take(|y: string| y)\n'
+        '    let h = take(|y| y)\n'
+        '    let i = h(1)\n'
+        '    let j = h("s")\n'
+        '    let k = take(5)\n'
+        '    let m: fn(i64) -> string = add\n'
+        '    let n = add(2)(3)\n'
+        '    let p = 1(2)\n'
+        '    let q = |x: i64| x + true\n'
+        '    println("{a} {b} {c} {d} {e} {g} {i} {j} {k} {m} {n} {p} {q}")\n}\n'
+    ),
+    # 第六批：C 风格 for 循环、循环变量作用域与类型、步进表达式。
+    "forc6.linx": (
+        'module forc6\n'
+        'fn main() {\n'
+        '    for i := 0; i < 3; i += 1 {\n        let a = i + 1\n'
+        '        i = 4\n        i = "s"\n    }\n'
+        '    for j := "s"; j; j += 1 {\n        break\n    }\n'
+        '    for k := 0; k < 3; k += 1 {\n        let b = zz\n    }\n'
+        '    let c = i\n'
+        '    for m := 0; q < 3; m += 1 {\n        break\n    }\n'
+        '    for n in 0..3 {\n        let d = n + 1\n    }\n'
+        '    let e = n\n'
+        '}\n'
+    ),
+    # 第六批：if let / while let 的模式绑定与分支类型。
+    "ifwhilelet6.linx": (
+        'module ifwhilelet6\n'
+        'fn main() {\n'
+        '    let o: Option<i64> = Some(1)\n'
+        '    if let Some(x) = o {\n        let a = x + 1\n    }\n'
+        '    if let Some(x, y) = o {\n        let q1 = x\n    }\n'
+        '    if let Some(x) = 5 {\n        let q2 = x\n    }\n'
+        '    let r1 = if let Some(v) = o { v } else { "s" }\n'
+        '    let r2 = if let Some(v) = o { v }\n'
+        '    while let Some(x) = o {\n        let q3 = x + 1\n    }\n'
+        '    while let (a, b) = 1 {\n        let q4 = a\n    }\n'
+        '    while let Some(x, y) = o {\n        let q5 = x\n    }\n'
+        '    let w = x\n'
+        '    let z = q1\n'
+        '    let r = if let Some(v) = o { v } else if let Some(v2) = o { v2 } else { 0 }\n'
+        '    println("{r1} {r2} {w} {z} {r}")\n}\n'
+    ),
+    # 第六批：let / var 解构绑定、结构体与枚举及字面量模式、for-in 模式解构。
+    "patterns6.linx": (
+        'module patterns6\n'
+        'struct P {\n    x: i64,\n    y: string,\n}\n'
+        'enum E {\n    A,\n    B(i64),\n    C { x: i64, y: string },\n}\n'
+        'fn main() {\n'
+        '    let p = P { x: 1, y: "s" }\n'
+        '    let P { x, y } = p\n'
+        '    let P { x: q1, z } = p\n'
+        '    let Q { x } = p\n'
+        '    let (a, b) = (1, "s")\n'
+        '    let (c, d) = 1\n'
+        '    let (e, f, g) = (1, 2)\n'
+        '    let 1 = "s"\n'
+        '    let Some(v) = 5\n'
+        '    let Ok(v2) = Some(1)\n'
+        '    let Err(e2) = Some(1)\n'
+        '    var (m, n) = (1, "s")\n'
+        '    m = 2\n    n = 3\n'
+        '    let (i1, j1) = (1, "s")\n'
+        '    i1 = 4\n'
+        '    let P { x: 2, y: 3 } = p\n'
+        '    let P { x: 1, y: "s" } = p\n'
+        '    for (u, w) in [(1, "a")] {\n        let k = u\n    }\n'
+        '    for (u2, w2) in [(1, "a")] {\n        let k2 = u2 + "s"\n    }\n'
+        '    let z2 = z\n'
+        '    println("{x} {y} {a} {b} {k} {k2} {z2}")\n'
+        '}\n'
+    ),
 }
 
 # 正向样例：合法代码必须零诊断（验证新前端不会误报）。
@@ -456,6 +546,36 @@ GOOD_FIXTURES = {
         '    println("{x} {b} {n} {ks[0]} {vs[0]} {e} {c} {v[0]} {m.len()} {s.len()}")\n'
         '}\n'
     ),
+    # 第六批：闭包/函数类型、let/var 解构、if let/while let、C 风格 for、结构体模式。
+    "good_closures_patterns.linx": (
+        'module good_closures_patterns\n'
+        'struct P {\n    x: i64,\n    y: string,\n}\n'
+        'enum E {\n    A,\n    B(i64),\n    C { x: i64, y: string },\n}\n'
+        'fn apply(f: fn(i64) -> i64, v: i64) -> i64 {\n    return f(v)\n}\n'
+        'fn main() {\n'
+        '    let p = P { x: 1, y: "s" }\n'
+        '    let P { x, y } = p\n'
+        '    let (a, b) = (1, "s")\n'
+        '    let add = |n: i64| n + x\n'
+        '    let m = apply(add, 2)\n'
+        '    let make = || |v: i64| v + 1\n'
+        '    let inc = make()\n'
+        '    let r = inc(3)\n'
+        '    let o: Option<i64> = Some(4)\n'
+        '    if let Some(v) = o {\n        let k = v + 1\n    }\n'
+        '    while let Some(v) = o {\n        break\n    }\n'
+        '    let sh = E::C { x: 1, y: "s" }\n'
+        '    match sh {\n'
+        '        E::C { x: cx, y: cy } => { let z = cx }\n'
+        '        E::B(n) => { let z2 = n }\n'
+        '        E::A => {}\n'
+        '        _ => {}\n'
+        '    }\n'
+        '    for i := 0; i < 3; i += 1 {\n        let t = i + m\n    }\n'
+        '    for (u, v2) in [(1, "a")] {\n        let t2 = u\n    }\n'
+        '    let _ = (a, b, y, r)\n'
+        '}\n'
+    ),
 }
 
 HELPER_SRC = (
@@ -552,7 +672,7 @@ def main():
         f"（示例 {n_ex} / 负向 {n_bad} / 正向 {n_good}）；"
         f"覆盖码 {len(COVERED)} 个（规则层 {len(RULE_CODES)} + 类型层 {len(TYPE_CODES)}"
         f" + 第三批 {len(THIRD_CODES)} + 第四批 {len(FOURTH_CODES)}"
-        f" + 第五批 {len(FIFTH_CODES)}）；"
+        f" + 第五批 {len(FIFTH_CODES)}；第六批扩充 5 个夹具）；"
         f"比对三元组 (line, code, message) 共 {diag_total} 条"
     )
     return 0 if failed == 0 else 1

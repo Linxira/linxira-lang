@@ -38,7 +38,7 @@ Stage 2（M4）     Stage 1 编译自身源码 → stage1 二进制编译 stage2
 
 - `bootstrap/stage0/tiny_compiler.linx` 已从"整数表达式 + `let`/`print`"扩展到：完整优先级表达式（一元/乘除模/加减/关系/相等/逻辑）、`let`/`var`/赋值与复合赋值、`if/else if/else`/`while`/`for..in`/`loop`/`break`/`continue`/`return`、顶层 `fn`（`i64`/`string` 参数、`i64`/`void`/字符串返回）与函数调用、`print`/`println`（整数）与字符串字面量打印；输出 C 并自动前置原型。
 - `compiler/crates/linx-cli/tests/bootstrap.rs`（3 个测试）与 `tests/build.rs`（7 个测试，含结构体聚合的 C 后端与本机 gcc 可选实测）覆盖；`bootstrap/README.md` 记录范围与局限。
-- 尚未覆盖：闭包/泛型/完整字符串插值的 stage0 编译；Stage 1 前端已实现规则层、类型与调用、结构体/别名/impl 方法、字段/索引/方法/`for in`/`match`、表达式与构造、用户枚举与模式/常量初值（42 个错误码，差分 95/95），仍未覆盖借用/生命周期、泛型函数与泛型 impl 方法体、`let` 解构/`if let`/`while let`、`as` 转换、C 风格 `for`、trait 对象分发、`proved` 契约以及整个 B 子集的编译与代码生成。
+- 尚未覆盖：闭包/泛型/完整字符串插值的 stage0 编译；Stage 1 前端已实现规则层、类型与调用、结构体/别名/impl 方法、字段/索引/方法/`for in`/`match`、表达式与构造、用户枚举与模式/常量初值、类型变量统一/函数类型与闭包/`let` 与 `var` 解构/`if let`/`while let`/C 风格 `for`/结构体模式（42 个错误码，差分 100/100、162 条诊断），仍未覆盖借用/生命周期、泛型函数与泛型 impl 方法体、trait 对象分发、`proved` 契约以及整个 B 子集的编译与代码生成。
 
 **`proved` 最小验证进度**：新增独立 crate `linx-prove`（无量词线性整数算术 LIA：DNF + 带整数收紧的 Fourier–Motzkin 消元）与 `linx verify [--format=text|json]`；验证 `requires`/`ensures`/`lemma`/`assert`/`have`/调用点前置条件，以及 `forall`/`exists` 实例化、`spec fn` 内联、序列 `.len()`、非线性单项式同余抽象与直线循环不变式归纳证明（归纳基 + 归纳步，超出片段时退回信任账本），`admit` 与假设的循环不变式进入信任账本（不伪装为已证明）；超出 LIA 片段报 `E-PROVE-UNSUPPORTED`。`examples/proved_arith.lin`（7 义务）与 `examples/proved_quant.lin`（5 义务）全证明、零信任条目；全仓 161 测试全绿；`compiler/crates/linx-cli/tests/pre_bootstrap.rs` 9 项自动化断言覆盖 RFC 0004 §4 Stage 0 全部验收条款（全部示例 check、双档运行、并发背压、增量 GC、LSP CST、proved 零信任、C 后端泛型/Map/GC、stage0 试验编译器 gcc 实测）。仍待：多重集置换与 SMT 对接（量词实例化/序列长度/非线性同余/直线循环归纳已实现）。
 

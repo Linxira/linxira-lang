@@ -186,7 +186,7 @@ continue
 | [`examples/`](examples/) | 全部示例；`forms/` 是双档基本形式（11 对 `.linx`/`.lin`），`ownership.lin` 是合法移动/借用，`tour/` 是语法巡览，`mixed/` 是单向依赖，`interop/` 是 C ABI，`std/` 是标准库占位 |
 | [`docs/`](docs/README.md) | 设计文档 00–10（入口：[docs/README.md](docs/README.md)） |
 | [`rfcs/`](rfcs/) | 规范草案：层级与契约（0001）、扩展名与导入（0002）、双档单向依赖（0003）、自举子集与内核档硬指标（0004，review 冻结候选）、双档内存检查与摘要增量编译（0005，draft） |
-| [`bench/`](bench/README.md) | 长期性能基准：四项纯计算负载、C/Rust/Go/Java/Python 对照、解释器与 C 后端双路径、GC 策略对照与 Go→Java→C 分档判据 |
+| [`bench/`](bench/README.md) | 长期性能基准：四项纯计算负载 + `bench/algo/` 真实算法子套件（算 π/素数筛/快排/矩阵乘/Mandelbrot，含无 GC `.lin` 对照）、C/Rust/Go/Java/Python 对照、解释器与 C 后端双路径、GC 策略对照与 Go→Java→C 分档判据 |
 
 ## 关键设计文档
 

@@ -1,0 +1,229 @@
+{
+  "meta": {
+    "timestamp": "2026-12-27T17:21:37+08:00",
+    "stage": "algo-baseline",
+    "git": {
+      "commit": "726c663c760523d50d14d74631d3b534c221c623",
+      "short": "726c663c7605",
+      "branch": "main",
+      "dirty": false
+    }
+  },
+  "linx": "F:\\CODE\\lan\\compiler\\target\\release\\linx.exe",
+  "repeats": 3,
+  "cases": [
+    "pi_machin",
+    "pi_spigot",
+    "sieve",
+    "quicksort",
+    "matmul",
+    "mandelbrot"
+  ],
+  "expected": {
+    "pi_machin": "3.141592653589794",
+    "pi_spigot": "26257547",
+    "sieve": "78498",
+    "quicksort": "1 842197877",
+    "matmul": "127099788",
+    "mandelbrot": "6272070828"
+  },
+  "results": {
+    "pi_machin": {
+      "Python": {
+        "ms": 435.74,
+        "out": "3.141592653589794",
+        "ok": true
+      },
+      "C -O2": {
+        "ms": 40.63,
+        "out": "3.141592653589794",
+        "ok": true
+      },
+      "Linx→C": {
+        "ms": null,
+        "unsupported": "error[E-BUILD-UNSUPPORTED] F:\\CODE\\lan\\bench\\algo\\cases\\pi_machin.linx: C 后端暂不支持类型 `f64`（仅 i64/string/struct/enum）"
+      },
+      "Linx 解释(mark-sweep)": {
+        "ms": 7487.0,
+        "out": "3.141592653589794",
+        "ok": true
+      },
+      "Linx 解释(off)": {
+        "ms": 7112.76,
+        "out": "3.141592653589794",
+        "ok": true
+      },
+      "Linx 无GC(.lin)": {
+        "ms": 7414.15,
+        "out": "3.141592653589794",
+        "ok": true
+      }
+    },
+    "pi_spigot": {
+      "Python": {
+        "ms": 365.09,
+        "out": "26257547",
+        "ok": true
+      },
+      "C -O2": {
+        "ms": 28.11,
+        "out": "26257547",
+        "ok": true
+      },
+      "Linx→C": {
+        "ms": null,
+        "unsupported": "error[E-BUILD-UNSUPPORTED] F:\\CODE\\lan\\bench\\algo\\cases\\pi_spigot.linx: C 后端不支持赋值运算符 `/=`"
+      },
+      "Linx 解释(mark-sweep)": {
+        "ms": 2485.1,
+        "out": "26257547",
+        "ok": true
+      },
+      "Linx 解释(off)": {
+        "ms": 2841.72,
+        "out": "26257547",
+        "ok": true
+      }
+    },
+    "sieve": {
+      "Python": {
+        "ms": 338.43,
+        "out": "78498",
+        "ok": true
+      },
+      "C -O2": {
+        "ms": 29.05,
+        "out": "78498",
+        "ok": true
+      },
+      "Linx→C": {
+        "ms": 52.83,
+        "out": "78498",
+        "ok": true
+      },
+      "Linx 解释(mark-sweep)": {
+        "ms": 5044.98,
+        "out": "78498",
+        "ok": true
+      },
+      "Linx 解释(off)": {
+        "ms": 4111.78,
+        "out": "78498",
+        "ok": true
+      },
+      "Linx 无GC(.lin)": {
+        "ms": 4381.29,
+        "out": "78498",
+        "ok": true
+      }
+    },
+    "quicksort": {
+      "Python": {
+        "ms": 540.23,
+        "out": "1 842197877",
+        "ok": true
+      },
+      "C -O2": {
+        "ms": 43.27,
+        "out": "1 842197877",
+        "ok": true
+      },
+      "Linx→C": {
+        "ms": 49.89,
+        "out": "1 842197877",
+        "ok": true
+      },
+      "Linx 解释(mark-sweep)": {
+        "ms": 12147.08,
+        "out": "1 842197877",
+        "ok": true
+      },
+      "Linx 解释(off)": {
+        "ms": 13316.82,
+        "out": "1 842197877",
+        "ok": true
+      },
+      "Linx 无GC(.lin)": {
+        "ms": 12029.02,
+        "out": "1 842197877",
+        "ok": true
+      }
+    },
+    "matmul": {
+      "Python": {
+        "ms": 447.53,
+        "out": "127099788",
+        "ok": true
+      },
+      "C -O2": {
+        "ms": 36.31,
+        "out": "127099788",
+        "ok": true
+      },
+      "Linx→C": {
+        "ms": 38.9,
+        "out": "127099788",
+        "ok": true
+      },
+      "Linx 解释(mark-sweep)": {
+        "ms": 8128.55,
+        "out": "127099788",
+        "ok": true
+      },
+      "Linx 解释(off)": {
+        "ms": 7329.39,
+        "out": "127099788",
+        "ok": true
+      }
+    },
+    "mandelbrot": {
+      "Python": {
+        "ms": 363.57,
+        "out": "6272070828",
+        "ok": true
+      },
+      "C -O2": {
+        "ms": 43.04,
+        "out": "6272070828",
+        "ok": true
+      },
+      "Linx→C": {
+        "ms": null,
+        "unsupported": "error[E-BUILD-UNSUPPORTED] F:\\CODE\\lan\\bench\\algo\\cases\\mandelbrot.linx: C 后端暂不支持类型 `f64`（仅 i64/string/struct/enum）"
+      },
+      "Linx 解释(mark-sweep)": {
+        "ms": 6586.16,
+        "out": "6272070828",
+        "ok": true
+      },
+      "Linx 解释(off)": {
+        "ms": 7474.1,
+        "out": "6272070828",
+        "ok": true
+      }
+    }
+  },
+  "summary": {
+    "Linx→C": {
+      "vs_C -O2": 1.31,
+      "vs_Python": 0.11
+    },
+    "Linx 解释(mark-sweep)": {
+      "vs_C -O2": 173.43,
+      "vs_Python": 15.31
+    },
+    "Linx 解释(off)": {
+      "vs_C -O2": 173.23,
+      "vs_Python": 15.3
+    },
+    "Linx 无GC(.lin)": {
+      "vs_C -O2": 197.05,
+      "vs_Python": 16.99
+    }
+  },
+  "unsupported": {
+    "pi_machin": "error[E-BUILD-UNSUPPORTED] F:\\CODE\\lan\\bench\\algo\\cases\\pi_machin.linx: C 后端暂不支持类型 `f64`（仅 i64/string/struct/enum）",
+    "pi_spigot": "error[E-BUILD-UNSUPPORTED] F:\\CODE\\lan\\bench\\algo\\cases\\pi_spigot.linx: C 后端不支持赋值运算符 `/=`",
+    "mandelbrot": "error[E-BUILD-UNSUPPORTED] F:\\CODE\\lan\\bench\\algo\\cases\\mandelbrot.linx: C 后端暂不支持类型 `f64`（仅 i64/string/struct/enum）"
+  }
+}

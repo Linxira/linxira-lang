@@ -6,7 +6,7 @@
 2. **Java 档**：达到 HotSpot JVM 的同一档位（含 JVM 启动时间）。
 3. **C / Rust 档**：接近 C -O2 / Rust -O 的原生性能，同时 GC 暂停满足增量预算。
 
-> 当前自举阶段：RFC 0004 §4 的 **Stage 0（自举前基线）已完成，Stage 1（第一次自举编译器尝试）尚未开始**；`bootstrap/stage0/tiny_compiler.linx` 只是可行性试验，不是自举编译器。本基线在自举前建立，用于自举前后以及每轮 GC / 后端改动后的回归对照。
+> 当前自举阶段：RFC 0004 §4 的 **Stage 0（自举前基线）已完成**；**Stage 1（第一次自举编译器尝试）进行中**（`bootstrap/stage1/front.linx` 已覆盖四批 39 个错误码 / 84 项差分）；`bootstrap/stage0/tiny_compiler.linx` 只是可行性试验，不是自举编译器。本基线在自举前建立，用于自举前后以及每轮 GC / 后端 / 解释器改动后的回归对照。
 
 ## 目录结构
 
@@ -15,6 +15,7 @@
 | `cases/*.linx` | Linxira 基准源码（模块名与文件名主干一致，可直接 `linx check` / `linx run` / `linx build --emit=c`） |
 | `refs/bench.c` / `bench.rs` / `bench.go` / `Bench.java` / `bench.py` | C / Rust / Go / Java / Python 等价手写参考实现 |
 | `run.py` | 统一驱动：自动发现工具链、编译、结果校验、预热与计时、分档判定、JSON 导出（零第三方依赖） |
+| `algo/` | **真实算法子套件**：6 道日常算法（`pi_machin`/`pi_spigot`/`sieve`/`quicksort`/`matmul`/`mandelbrot`），`algo/cases/nogc/` 为无 GC `.lin` 对照，`algo/refs/` 为同算法 C / Python 参考，`algo/run.py` 独立驱动并归档 `results/algo_*.json` |
 | `results/*.json` | 历次基线记录，按日期命名 |
 
 ## 负载设计
@@ -93,6 +94,44 @@ python bench/run.py --cases fib,lcg --c-gcs=off
 - 无改动时每月执行一次，结果写入 `bench/results/YYYY-MM-DD.json`，并更新下方基线摘要；
 - 判据回退（任一负载相对倍率恶化 > 20%）视为性能回归，需定位后再合并。
 
+## 真实算法子套件（bench/algo）
+
+`bench/cases/` 的四道题都落在「标量 `while` 循环」上——正好是字节码 VM 的快通道覆盖的形态，不能代表真实程序。`bench/algo/` 补一组日常工程里真正会写的算法，用来同时衡量**功能覆盖面**与**各执行路径吞吐**：
+
+| 负载 | 文件 | 考察点 |
+|---|---|---|
+| 算 π（浮点） | `algo/cases/pi_machin.linx` | Machin 公式，200 万项 arctan 级数；浮点热循环 |
+| 算 π 小数 | `algo/cases/pi_spigot.linx` | Rabinowitz–Wagon spigot，600 位十进制；整数 `Vec` 下标读写 |
+| 素数筛 | `algo/cases/sieve.linx` | 埃拉托斯特尼筛 `1e6`；数组下标 + 嵌套 `while` + 分支 |
+| 原地快排 | `algo/cases/quicksort.linx` | 20 万 LCG 整数；递归 + 交换 + 下标 |
+| 矩阵乘 | `algo/cases/matmul.linx` | 150×150 扁平 `Vec<i64>` 三重循环 |
+| Mandelbrot | `algo/cases/mandelbrot.linx` | 240×240 复数逃逸迭代；浮点分支 |
+
+- 参考实现同源同算法：`algo/refs/refs.c`（`gcc -O2`）与 `algo/refs/refs.py`（CPython）。
+- 无 GC 档对照在 `algo/cases/nogc/`：`pi_machin.lin`、`sieve.lin`、`quicksort.lin`（`@tier(checked)`；快排用 `&mut Vec<i64>` 递归借用，验证 checked 借用规则可写真实算法）。
+- 驱动会先用 `linx build --emit=c` 尝试生成并 `gcc -O2` 编译每道题，不支持的构造记为 `UNSUPPORTED` 并写入归档的 `unsupported` 字段——**覆盖缺口与耗时同样重要**。
+
+```bash
+python bench/algo/run.py                       # 3 次中位数，归档 bench/results/algo_*.json
+python bench/algo/run.py --repeats 1 --no-archive
+python bench/algo/run.py --cases sieve,matmul --gc-stats
+python bench/algo/run.py --interp-gcs mark-sweep --no-c-backend
+```
+
+判读口径：解释器路径同时给出 vs C 与 vs Python 倍率；`Linx→C` 按 C 档标准（≤1.5× C）单列，不拿来替解释器达标。
+
+### 实测发现（2026-12-27，linx `add6a80`，release）
+
+- **解释器（AST/VM 双路径）**：6 道算法解释执行全部正确，但几何平均 **173.43× C / 15.31× Python**（`mark-sweep`；`off` 为 173.23× C，几乎无差）。原因是热路径 VM（`vm.rs`）只接受标量 `i64`/`bool`/简单字符串字面量、局部槽位、`while`、算术比较、同模块直接调用；浮点字面量、`Vec`/数组、下标、`for`、结构体/枚举、闭包任一出现，**整个函数**回退 AST 解释器。这六道题无一命中 VM：`pi_machin`/`mandelbrot` 因浮点，`pi_spigot`/`sieve`/`quicksort`/`matmul` 因 `Vec` 构造或下标。对照 `bench/cases` 四道纯标量题（VM 命中，22.99× C ≈ 1.8× Python）：**真实算法在解释器上的落点是 Python 之下 6.8–22.5 倍**。
+- **GC 不是瓶颈**：`--gc-stats` 显示 6 道题 `collections=0`、`allocs` 0–3（`Vec<i64>`/`Vec<f64>` 的元素是内联 `Value`，整只 Vec 只占 1 个堆对象）。`.linx` 的 `mark-sweep`/`off` 与无 GC 的 `.lin` 版本耗时同级（无 GC 版几何平均 197.05× C / 16.99× Python，差异在机器噪声与 checked 路径内）。继续调 GC 策略对这类负载没有收益。
+- **`Linx→C` 原生路径**：3 道可编译题（`sieve`/`quicksort`/`matmul`）几何平均 **1.31× C**（单题 1.07–1.82×，C 参考耗时里进程启动占比大），与手写 C 同档；**另外 3 道被覆盖缺口挡住**：`f64` 不支持（`pi_machin`、`mandelbrot`），复合赋值 `/=` 不支持（`pi_spigot` 只差这一处）。
+- **无 GC `.lin`（checked 档）**：`pi_machin.lin`、`sieve.lin`、含递归 `&mut Vec<i64>` 借用的 `quicksort.lin` 全部通过 `linx check` 与借用检查并给出正确结果——双档语义在真实算法上成立。
+- **顺带暴露的功能缺口**（均以 `linx run` 实测）：
+  - `let i = 3.7 as i64` 类型检查通过，但运行期 `i` 仍是 `3.7`（`i + 1 == 4.7`）——解释器的 `as` 只实现了整数位宽掩码，浮点→整数截断是空操作；
+  - `f64` 无 `sqrt`/`floor`/`ceil`/`abs` 等方法，`abs(x)` 也未定义，浮点只有 `to_string`；
+  - `Map<i64, i64>` / `Set<i64>` 能通过 `linx check`，但 `Map::new()` / `Set::new()` 运行时报 `E-RUNTIME 未定义的函数`（类型层接受、运行时缺失）。
+- **Stage 1 自举前端**：`bootstrap/stage1/front.linx` 对这 6 个 `.linx` 与 3 个 `.lin` 全部零诊断（在其当前覆盖子集内），说明语言前缀在自举侧没有落后于运行时。
+
 ## 基线记录
 
 <!-- BASELINE_START -->
@@ -152,4 +191,21 @@ python bench/run.py --cases fib,lcg --c-gcs=off
 - 分档判定：`Linx 解释(mark-sweep)` 16.06×Go / 6.19×Java（未达 Go 档，已优于 Python 的 12.95×C）；`Linx→C(mark-sweep)` 0.84×Go / 0.32×Java / 1.20×C（**C 档达标**）。
 - 已证伪的两条微调路线（未入库）：仅把 `Env` 的 HashMap 换成槽位数组、仅给整数二元运算加快路径，均因每次变量访问的锁与名字哈希仍在而无收益（~110×C）。架构级改造（静态槽位字节码）才是有效路径。
 - 下一阶段目标：继续压缩解释器的指令分派与 `Vec` 方法热路径以逼近 Java 档；Go/C 档由原生后端与 C 后端承担，自举 Stage 1 在此稳定执行模型之上启动。
+### 2026-12-27 · 真实算法基线 `algo-baseline`（linx `726c663`，release，3 次中位数，单位 ms）
+
+归档：`results/algo_2026-12-27T172137_0800_algo-baseline_726c663c7605.json`（子套件说明与发现见上节）。
+
+| 负载 | C -O2 | Python | Linx→C | Linx 解释(mark-sweep) | Linx 解释(off) | Linx 无GC(.lin) |
+|---|---:|---:|---:|---:|---:|---:|
+| pi_machin | 40.63 | 435.74 | 不支持(`f64`) | 7487.00 | 7112.76 | 7414.15 |
+| pi_spigot | 28.11 | 365.09 | 不支持(`/=`) | 2485.10 | 2841.72 | — |
+| sieve | 29.05 | 338.43 | 52.83 | 5044.98 | 4111.78 | 4381.29 |
+| quicksort | 43.27 | 540.23 | 49.89 | 12147.08 | 13316.82 | 12029.02 |
+| matmul | 36.31 | 447.53 | 38.90 | 8128.55 | 7329.39 | — |
+| mandelbrot | 43.04 | 363.57 | 不支持(`f64`) | 6586.16 | 7474.10 | — |
+
+- 几何平均相对 C：Python **11.32×**；`Linx→C` **1.31×**（支持的 3 题，单题 1.07–1.82×，C 档达标）；解释器 `mark-sweep` **173.43×**、`off` **173.23×**；无 GC `.lin` **197.05×**（3 题）。
+- 几何平均相对 Python：解释器 `mark-sweep` **15.31×**；`Linx→C` **0.11×**。
+- 与 `perf-vm` 四道纯标量题（解释器 22.99× C ≈ 1.8× Python）对照：真实算法的解释器落点差一个数量级，瓶颈是 VM 覆盖而非 GC（`collections=0`）。
+
 <!-- BASELINE_END -->

@@ -1,0 +1,228 @@
+{
+  "meta": {
+    "timestamp": "2026-12-27T17:46:57+08:00",
+    "stage": "perf-float",
+    "git": {
+      "commit": "5856b016951e496eab637f4bf46ea11d7be11cc9",
+      "short": "5856b016951e",
+      "branch": "main",
+      "dirty": false
+    }
+  },
+  "linx": "F:\\CODE\\lan\\compiler\\target\\release\\linx.exe",
+  "repeats": 3,
+  "cases": [
+    "pi_machin",
+    "pi_spigot",
+    "sieve",
+    "quicksort",
+    "matmul",
+    "mandelbrot"
+  ],
+  "expected": {
+    "pi_machin": "3141592653",
+    "pi_spigot": "26257547",
+    "sieve": "78498",
+    "quicksort": "1 842197877",
+    "matmul": "127099788",
+    "mandelbrot": "6272070828"
+  },
+  "results": {
+    "pi_machin": {
+      "Python": {
+        "ms": 562.94,
+        "out": "3141592653",
+        "ok": true
+      },
+      "C -O2": {
+        "ms": 28.62,
+        "out": "3141592653",
+        "ok": true
+      },
+      "Linx→C": {
+        "ms": 25.18,
+        "out": "3141592653",
+        "ok": true
+      },
+      "Linx 解释(mark-sweep)": {
+        "ms": 1030.09,
+        "out": "3141592653",
+        "ok": true
+      },
+      "Linx 解释(off)": {
+        "ms": 950.67,
+        "out": "3141592653",
+        "ok": true
+      },
+      "Linx 无GC(.lin)": {
+        "ms": 1057.7,
+        "out": "3141592653",
+        "ok": true
+      }
+    },
+    "pi_spigot": {
+      "Python": {
+        "ms": 453.42,
+        "out": "26257547",
+        "ok": true
+      },
+      "C -O2": {
+        "ms": 48.13,
+        "out": "26257547",
+        "ok": true
+      },
+      "Linx→C": {
+        "ms": 49.35,
+        "out": "26257547",
+        "ok": true
+      },
+      "Linx 解释(mark-sweep)": {
+        "ms": 2806.57,
+        "out": "26257547",
+        "ok": true
+      },
+      "Linx 解释(off)": {
+        "ms": 3086.23,
+        "out": "26257547",
+        "ok": true
+      }
+    },
+    "sieve": {
+      "Python": {
+        "ms": 372.52,
+        "out": "78498",
+        "ok": true
+      },
+      "C -O2": {
+        "ms": 30.42,
+        "out": "78498",
+        "ok": true
+      },
+      "Linx→C": {
+        "ms": 32.51,
+        "out": "78498",
+        "ok": true
+      },
+      "Linx 解释(mark-sweep)": {
+        "ms": 5578.04,
+        "out": "78498",
+        "ok": true
+      },
+      "Linx 解释(off)": {
+        "ms": 4923.21,
+        "out": "78498",
+        "ok": true
+      },
+      "Linx 无GC(.lin)": {
+        "ms": 4912.09,
+        "out": "78498",
+        "ok": true
+      }
+    },
+    "quicksort": {
+      "Python": {
+        "ms": 485.67,
+        "out": "1 842197877",
+        "ok": true
+      },
+      "C -O2": {
+        "ms": 38.58,
+        "out": "1 842197877",
+        "ok": true
+      },
+      "Linx→C": {
+        "ms": 47.64,
+        "out": "1 842197877",
+        "ok": true
+      },
+      "Linx 解释(mark-sweep)": {
+        "ms": 12548.4,
+        "out": "1 842197877",
+        "ok": true
+      },
+      "Linx 解释(off)": {
+        "ms": 10654.88,
+        "out": "1 842197877",
+        "ok": true
+      },
+      "Linx 无GC(.lin)": {
+        "ms": 13371.63,
+        "out": "1 842197877",
+        "ok": true
+      }
+    },
+    "matmul": {
+      "Python": {
+        "ms": 403.32,
+        "out": "127099788",
+        "ok": true
+      },
+      "C -O2": {
+        "ms": 29.94,
+        "out": "127099788",
+        "ok": true
+      },
+      "Linx→C": {
+        "ms": 36.4,
+        "out": "127099788",
+        "ok": true
+      },
+      "Linx 解释(mark-sweep)": {
+        "ms": 7046.39,
+        "out": "127099788",
+        "ok": true
+      },
+      "Linx 解释(off)": {
+        "ms": 8110.19,
+        "out": "127099788",
+        "ok": true
+      }
+    },
+    "mandelbrot": {
+      "Python": {
+        "ms": 438.34,
+        "out": "6272070828",
+        "ok": true
+      },
+      "C -O2": {
+        "ms": 24.66,
+        "out": "6272070828",
+        "ok": true
+      },
+      "Linx→C": {
+        "ms": 29.31,
+        "out": "6272070828",
+        "ok": true
+      },
+      "Linx 解释(mark-sweep)": {
+        "ms": 752.27,
+        "out": "6272070828",
+        "ok": true
+      },
+      "Linx 解释(off)": {
+        "ms": 914.5,
+        "out": "6272070828",
+        "ok": true
+      }
+    }
+  },
+  "summary": {
+    "Linx→C": {
+      "vs_C -O2": 1.09,
+      "vs_Python": 0.08
+    },
+    "Linx 解释(mark-sweep)": {
+      "vs_C -O2": 98.24,
+      "vs_Python": 7.13
+    },
+    "Linx 解释(off)": {
+      "vs_C -O2": 99.26,
+      "vs_Python": 7.2
+    },
+    "Linx 无GC(.lin)": {
+      "vs_C -O2": 127.41,
+      "vs_Python": 8.8
+    }
+  },
+  "unsupported": {}
+}

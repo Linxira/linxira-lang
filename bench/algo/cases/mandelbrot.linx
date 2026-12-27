@@ -1,0 +1,42 @@
+// Mandelbrot 逃逸迭代：浮点复数运算 + 分支，统计集合内点数与迭代总数。
+module mandelbrot
+
+fn mandelbrot(w: i64, h: i64, max_iter: i64) -> i64 {
+    var inside = 0
+    var total = 0
+    var y = 0
+    while y < h {
+        let cy = (y as f64) * 4.0 / (h as f64) - 2.0
+        var x = 0
+        while x < w {
+            let cx = (x as f64) * 3.5 / (w as f64) - 2.5
+            var zr = 0.0
+            var zi = 0.0
+            var i = 0
+            var escaped = 0
+            while i < max_iter {
+                let zr2 = zr * zr
+                let zi2 = zi * zi
+                if zr2 + zi2 > 4.0 {
+                    escaped = 1
+                    break
+                }
+                zi = 2.0 * zr * zi + cy
+                zr = zr2 - zi2 + cx
+                i += 1
+            }
+            if escaped == 0 {
+                inside += 1
+            }
+            total += i
+            x += 1
+        }
+        y += 1
+    }
+    return inside * 1000000 + total % 1000000
+}
+
+fn main() {
+    let r = mandelbrot(240, 240, 300)
+    println("{r}")
+}

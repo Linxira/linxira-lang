@@ -1,0 +1,36 @@
+// 埃拉托斯特尼筛（无 GC 档 .lin，@tier(checked)）：局部 Vec<i64>，验证 checked 借用规则下的数组算法。
+module sieve @tier(checked)
+
+fn count_primes(limit: i64) -> i64 {
+    var composite: Vec<i64> = Vec::new()
+    var i = 0
+    while i <= limit {
+        composite.push(0)
+        i += 1
+    }
+    var p = 2
+    while p * p <= limit {
+        if composite[p] == 0 {
+            var m = p * p
+            while m <= limit {
+                composite[m] = 1
+                m += p
+            }
+        }
+        p += 1
+    }
+    var count = 0
+    var k = 2
+    while k <= limit {
+        if composite[k] == 0 {
+            count += 1
+        }
+        k += 1
+    }
+    return count
+}
+
+fn main() {
+    let r = count_primes(1000000)
+    println("{r}")
+}

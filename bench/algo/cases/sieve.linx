@@ -1,0 +1,36 @@
+// 埃拉托斯特尼筛：统计 2..limit 素数个数，检验数组下标与嵌套循环。
+module sieve
+
+fn count_primes(limit: i64) -> i64 {
+    var composite: Vec<i64> = Vec::new()
+    var i = 0
+    while i <= limit {
+        composite.push(0)
+        i += 1
+    }
+    var p = 2
+    while p * p <= limit {
+        if composite[p] == 0 {
+            var m = p * p
+            while m <= limit {
+                composite[m] = 1
+                m += p
+            }
+        }
+        p += 1
+    }
+    var count = 0
+    var k = 2
+    while k <= limit {
+        if composite[k] == 0 {
+            count += 1
+        }
+        k += 1
+    }
+    return count
+}
+
+fn main() {
+    let r = count_primes(1000000)
+    println("{r}")
+}

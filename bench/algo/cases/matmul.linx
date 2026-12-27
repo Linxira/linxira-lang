@@ -1,0 +1,43 @@
+// 矩阵乘法：n×n 扁平 Vec<i64> 三重循环，最后对结果做滚动校验和。
+module matmul
+
+fn matmul(n: i64) -> i64 {
+    let size = n * n
+    var a: Vec<i64> = Vec::new()
+    var b: Vec<i64> = Vec::new()
+    var c: Vec<i64> = Vec::new()
+    var i = 0
+    while i < size {
+        a.push((i * 37 + 11) % 1009)
+        b.push((i * 53 + 7) % 1013)
+        c.push(0)
+        i += 1
+    }
+    var r = 0
+    while r < n {
+        var col = 0
+        while col < n {
+            var s = 0
+            var k = 0
+            while k < n {
+                s += a[r * n + k] * b[k * n + col]
+                k += 1
+            }
+            c[r * n + col] = s
+            col += 1
+        }
+        r += 1
+    }
+    var hash = 0
+    var t = 0
+    while t < size {
+        hash = (hash * 31 + c[t]) % 1000000007
+        t += 1
+    }
+    return hash
+}
+
+fn main() {
+    let r = matmul(150)
+    println("{r}")
+}

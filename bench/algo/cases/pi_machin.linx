@@ -1,0 +1,25 @@
+// 算 π：Machin 公式 π = 16·atan(1/5) − 4·atan(1/239)，每个级数取 n 项；浮点热循环。
+module pi_machin
+
+fn atan_inv(k: i64, n: i64) -> f64 {
+    let inv = 1.0 / k as f64
+    let sq = inv * inv
+    var term = inv
+    var sum = inv
+    var i = 1
+    var denominator = 3.0
+    var sign = -1.0
+    while i < n {
+        term = term * sq
+        sum += sign * term / denominator
+        denominator += 2.0
+        sign = -sign
+        i += 1
+    }
+    return sum
+}
+
+fn main() {
+    let pi = 16.0 * atan_inv(5, 2000000) - 4.0 * atan_inv(239, 2000000)
+    println("{pi}")
+}

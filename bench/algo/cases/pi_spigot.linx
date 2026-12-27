@@ -1,0 +1,60 @@
+// 算 π 小数：Rabinowitz–Wagon spigot 算法，用整数数组逐位吐出十进制位。
+module pi_spigot
+
+fn pi_checksum(digits: i64) -> i64 {
+    let len = 10 * digits / 3
+    var a: Vec<i64> = Vec::new()
+    var z = 0
+    while z < len {
+        a.push(2)
+        z += 1
+    }
+    var acc = 0
+    var nines = 0
+    var predigit = 0
+    var j = 0
+    while j < digits {
+        var q = 0
+        var k = len - 1
+        while k >= 0 {
+            let x = 10 * a[k] + q * (k + 1)
+            let d = 2 * k + 1
+            a[k] = x % d
+            q = x / d
+            k -= 1
+        }
+        a[0] = q % 10
+        q /= 10
+        if q == 9 {
+            nines += 1
+        } else if q == 10 {
+            acc = (acc * 10 + predigit + 1) % 1000000007
+            var z0 = 0
+            while z0 < nines {
+                acc = (acc * 10) % 1000000007
+                z0 += 1
+            }
+            nines = 0
+            predigit = 0
+        } else {
+            if j > 0 || predigit != 0 {
+                acc = (acc * 10 + predigit) % 1000000007
+            }
+            var t = 0
+            while t < nines {
+                acc = (acc * 10 + 9) % 1000000007
+                t += 1
+            }
+            nines = 0
+            predigit = q
+        }
+        j += 1
+    }
+    acc = (acc * 10 + predigit) % 1000000007
+    return acc
+}
+
+fn main() {
+    let r = pi_checksum(600)
+    println("{r}")
+}

@@ -1,0 +1,60 @@
+// 原地快速排序：200000 个 LCG 整数，递归 + 下标读写 + 交换，校验有序与校验和。
+module quicksort
+
+fn quicksort(a: Vec<i64>, lo: i64, hi: i64) {
+    if lo >= hi {
+        return
+    }
+    let pivot = a[(lo + hi) / 2]
+    var i = lo
+    var j = hi
+    while i <= j {
+        while a[i] < pivot {
+            i += 1
+        }
+        while a[j] > pivot {
+            j -= 1
+        }
+        if i <= j {
+            let t = a[i]
+            a[i] = a[j]
+            a[j] = t
+            i += 1
+            j -= 1
+        }
+    }
+    if lo < j {
+        quicksort(a, lo, j)
+    }
+    if i < hi {
+        quicksort(a, i, hi)
+    }
+}
+
+fn main() {
+    let n = 200000
+    var a: Vec<i64> = Vec::new()
+    var x = 1234567
+    var i = 0
+    while i < n {
+        x = (x * 1103515245 + 12345) % 2147483647
+        a.push(x)
+        i += 1
+    }
+    quicksort(a, 0, n - 1)
+    var sorted = 1
+    var hash = 0
+    var k = 1
+    while k < n {
+        if a[k - 1] > a[k] {
+            sorted = 0
+        }
+        k += 1
+    }
+    var t = 0
+    while t < n {
+        hash = (hash * 31 + a[t]) % 1000000007
+        t += 1
+    }
+    println("{sorted} {hash}")
+}

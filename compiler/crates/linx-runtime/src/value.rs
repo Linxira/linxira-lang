@@ -20,6 +20,10 @@ pub enum Value {
     /// 与 `Vec` 共用同一堆对象种类（`Obj::Array`）。
     Array(ObjId),
     Vec(ObjId),
+    /// 键值表（`Obj::Map`，插入有序）。
+    Map(ObjId),
+    /// 去重集合（`Obj::Set`，插入有序）。
+    Set(ObjId),
     Tuple(Vec<Value>),
     Range {
         start: i64,
@@ -65,6 +69,8 @@ impl Value {
             Value::Str(_) => "string",
             Value::Array(_) => "array",
             Value::Vec(_) => "Vec",
+            Value::Map(_) => "Map",
+            Value::Set(_) => "Set",
             Value::Tuple(_) => "tuple",
             Value::Range { .. } => "range",
             Value::Struct { name, .. } => name,
@@ -104,6 +110,22 @@ pub fn debug_value(heap: &Heap, v: &Value) -> String {
             let items = heap.seq_items(*id);
             let parts: Vec<String> = items.iter().map(|v| debug_value(heap, v)).collect();
             format!("[{}]", parts.join(", "))
+        }
+        Value::Map(id) => {
+            let parts: Vec<String> = heap
+                .map_entries(*id)
+                .iter()
+                .map(|(k, v)| format!("{}: {}", debug_value(heap, k), debug_value(heap, v)))
+                .collect();
+            format!("{{{}}}", parts.join(", "))
+        }
+        Value::Set(id) => {
+            let parts: Vec<String> = heap
+                .set_items(*id)
+                .iter()
+                .map(|v| debug_value(heap, v))
+                .collect();
+            format!("{{{}}}", parts.join(", "))
         }
         Value::Tuple(items) => {
             let parts: Vec<String> = items.iter().map(|v| debug_value(heap, v)).collect();
@@ -196,6 +218,23 @@ pub fn values_equal(heap: &Heap, a: &Value, b: &Value) -> bool {
                 && x.iter()
                     .zip(y.iter())
                     .all(|(a, b)| values_equal(heap, a, b))
+        }
+        (Value::Map(x), Value::Map(y)) => {
+            let x = heap.map_entries(*x);
+            let y = heap.map_entries(*y);
+            x.len() == y.len()
+                && x.iter().all(|(k, v)| {
+                    y.iter()
+                        .find(|(bk, _)| values_equal(heap, k, bk))
+                        .map_or(false, |(_, bv)| values_equal(heap, v, bv))
+                })
+        }
+        (Value::Set(x), Value::Set(y)) => {
+            let x = heap.set_items(*x);
+            let y = heap.set_items(*y);
+            x.len() == y.len()
+                && x.iter()
+                    .all(|v| y.iter().any(|w| values_equal(heap, v, w)))
         }
         (Value::Tuple(x), Value::Tuple(y)) => {
             x.len() == y.len()

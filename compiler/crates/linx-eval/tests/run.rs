@@ -530,3 +530,50 @@ fn main() {
     assert_eq!(out.stdout, "9223372036854775807 -9223372036854775808 0 -126 44 9223372036854775807\n");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn map_and_set_collections_work() {
+    assert_eq!(
+        run("map_set.linx"),
+        "map len=2 alice=95 carol=-1 bob=true after_remove=1\nkeys=alice vals=95\nset len=3 has1=true after_remove=2 first=1 second=2\ngroup odd len=2 first=1\n"
+    );
+}
+
+#[test]
+fn map_and_set_survive_all_gc_policies() {
+    let dir = std::env::temp_dir().join(format!("linx_map_gc_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("map_gc.linx");
+    std::fs::write(
+        &path,
+        r#"module map_gc
+
+fn main() {
+    var m: Map<i64, Vec<i64>> = Map::new()
+    var i = 0
+    while i < 800 {
+        var v: Vec<i64> = Vec::new()
+        v.push(i)
+        v.push(i * 2)
+        m.insert(i, v)
+        i += 1
+    }
+    var s: Set<i64> = Set::new()
+    var j = 0
+    while j < 800 {
+        s.insert(j % 200)
+        j += 1
+    }
+    let first = m.get(0).unwrap_or(Vec::new())
+    println("{m.len()} {s.len()} {first[0]} {first[1]}")
+}
+"#,
+    )
+    .unwrap();
+    for gc in ["mark-sweep", "generational", "incremental"] {
+        let out = Interp::run_file_with(&path, gc)
+            .unwrap_or_else(|e| panic!("Map/Set 压力在 gc={gc} 下失败: {e}"));
+        assert_eq!(out.stdout, "800 200 0 0\n", "gc={gc}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

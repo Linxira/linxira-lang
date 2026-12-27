@@ -29,6 +29,7 @@
 | `insert_sort.lin` | `.lin` · `proved` | Lean/Verus 态：`spec fn`、`requires/ensures`、循环 `invariant`、`proof` 块 |
 | `gc_stress.linx` | `.linx` · `base` | 运行时 GC 压力：循环分配临时数组（嵌套数组/切片/插值字符串），同时让 `kept` 跨多轮回收存活；配合 `--gc-stats`、`--gc=generational` 与 `--gc=off` 对照 |
 | `ownership.lin` | `.lin` · `checked` · `@safe` | 所有权/借用：`&mut [i64]` 写入、`&string` 共享借用、移动后不再使用、块作用域借用结束后继续修改 |
+| `map_set.linx` | `.linx` · `base`（默认） | 集合容器：`Map<K, V>` / `Set<T>` 的 `insert/get/remove/contains/keys/values/to_vec`、插入有序与去重、嵌套 `Vec` 值 |
 
 ## 混合工程 `mixed/`（双档 · 单向依赖）
 

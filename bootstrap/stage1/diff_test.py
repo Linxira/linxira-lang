@@ -217,6 +217,26 @@ BAD_FIXTURES = {
         '    let e = x.is_nan()\n'
         '}\n'
     ),
+    # Map/Set 内建方法（第五批补充）：未知方法 / 参数类型 / 参数个数，双端逐条一致。
+    "mapmethod5.linx": (
+        'module mapmethod5\n'
+        'fn main() {\n'
+        '    var m: Map<string, i64> = Map::new()\n'
+        '    m.insert("a", 1)\n'
+        '    let a = m.get("a").unwrap_or(0)\n'
+        '    let b = m.foo()\n'
+        '    let c = m.insert("a")\n'
+        '    let d = m.insert(1, 2)\n'
+        '    let e = m.get(1)\n'
+        '    let f = m.contains(2)\n'
+        '    var s: Set<i64> = Set::new()\n'
+        '    s.insert(1)\n'
+        '    let g = s.push(2)\n'
+        '    let h = s.insert("x")\n'
+        '    let i = s.contains("x")\n'
+        '    let j: Vec<i64> = s.to_vec()\n'
+        '}\n'
+    ),
 }
 
 # 正向样例：合法代码必须零诊断（验证新前端不会误报）。
@@ -309,6 +329,29 @@ GOOD_FIXTURES = {
         '    let i = 3.7 as i64\n    let y = (2.5) as f64\n'
         '    let pi = 16.0 * atan_inv(5, 50) - 4.0 * atan_inv(239, 50)\n'
         '    println("{g} {p} {f} {c} {r} {a} {mn} {nan} {fin} {i} {y} {pi}")\n}\n'
+    ),
+    "good_map_set.linx": (
+        'module good_map_set\n'
+        'fn main() {\n'
+        '    var m: Map<string, i64> = Map::new()\n'
+        '    m.insert("a", 1)\n'
+        '    m.insert("b", 2)\n'
+        '    let x = m.get("a").unwrap_or(0)\n'
+        '    let b = m.contains_key("b")\n'
+        '    let n = m.len()\n'
+        '    let ks: Vec<string> = m.keys()\n'
+        '    let vs: Vec<i64> = m.values()\n'
+        '    m.remove("a")\n'
+        '    let e = m.is_empty()\n'
+        '    var s: Set<i64> = Set::new()\n'
+        '    s.insert(1)\n'
+        '    s.insert(2)\n'
+        '    let c = s.contains(1)\n'
+        '    s.remove(2)\n'
+        '    let v: Vec<i64> = s.to_vec()\n'
+        '    s.clear()\n'
+        '    println("{x} {b} {n} {ks[0]} {vs[0]} {e} {c} {v[0]} {m.len()} {s.len()}")\n'
+        '}\n'
     ),
 }
 

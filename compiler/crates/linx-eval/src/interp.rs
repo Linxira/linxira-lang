@@ -380,6 +380,22 @@ impl Interp {
         Value::Vec(id)
     }
 
+    fn mk_map(&mut self, entries: Vec<(Value, Value)>) -> Value {
+        let mut roots = Vec::with_capacity(entries.len() * 2);
+        for (k, v) in &entries {
+            roots.push(k.clone());
+            roots.push(v.clone());
+        }
+        let id = self.alloc_obj(Obj::Map(entries), &roots);
+        Value::Map(id)
+    }
+
+    fn mk_set(&mut self, items: Vec<Value>) -> Value {
+        let roots = items.clone();
+        let id = self.alloc_obj(Obj::Set(items), &roots);
+        Value::Set(id)
+    }
+
     fn mk_struct(&mut self, name: &str, fields: Vec<(String, Value)>) -> Value {
         let roots: Vec<Value> = fields.iter().map(|(_, v)| v.clone()).collect();
         let id = self.alloc_obj(Obj::Fields(fields), &roots);
@@ -1635,6 +1651,18 @@ impl Interp {
                 return Ok(self.mk_chan(cap));
             }
             "Vec::new" => return Ok(self.mk_vec(Vec::new())),
+            "Map::new" => {
+                if !args.is_empty() {
+                    return err("Map::new 不接受参数");
+                }
+                return Ok(self.mk_map(Vec::new()));
+            }
+            "Set::new" => {
+                if !args.is_empty() {
+                    return err("Set::new 不接受参数");
+                }
+                return Ok(self.mk_set(Vec::new()));
+            }
             "Vec::with_capacity" => {
                 if let Some(cap) = args.first() {
                     let n = as_int(cap).map_err(Signal::Error)?;
@@ -2282,6 +2310,160 @@ impl Interp {
                             *item = val.clone();
                         }
                         return Ok(Value::Unit);
+                    }
+                    _ => {}
+                }
+            }
+            Value::Map(id) => {
+                let id = *id;
+                match name {
+                    "len" => return Ok(Value::Int(self.heap.map_entries(id).len() as i64)),
+                    "is_empty" => return Ok(Value::Bool(self.heap.map_entries(id).is_empty())),
+                    "clear" => {
+                        self.heap.map_entries_mut(id).clear();
+                        return Ok(Value::Unit);
+                    }
+                    "insert" => {
+                        let key = args
+                            .first()
+                            .cloned()
+                            .ok_or_else(|| Signal::Error("insert 缺少键".to_string()))?;
+                        let val = args
+                            .get(1)
+                            .cloned()
+                            .ok_or_else(|| Signal::Error("insert 缺少值".to_string()))?;
+                        let pos = {
+                            let entries = self.heap.map_entries(id);
+                            entries
+                                .iter()
+                                .position(|(k, _)| values_equal(&self.heap, k, &key))
+                        };
+                        match pos {
+                            Some(i) => self.heap.map_entries_mut(id)[i].1 = val,
+                            None => self.heap.map_entries_mut(id).push((key, val)),
+                        }
+                        return Ok(Value::Unit);
+                    }
+                    "get" => {
+                        let key = args
+                            .first()
+                            .cloned()
+                            .ok_or_else(|| Signal::Error("get 缺少键".to_string()))?;
+                        let found = {
+                            let entries = self.heap.map_entries(id);
+                            entries
+                                .iter()
+                                .find(|(k, _)| values_equal(&self.heap, k, &key))
+                                .map(|(_, v)| v.clone())
+                        };
+                        return Ok(match found {
+                            Some(v) => self.mk_some(v),
+                            None => self.mk_none(),
+                        });
+                    }
+                    "contains" | "contains_key" => {
+                        let key = args
+                            .first()
+                            .cloned()
+                            .ok_or_else(|| Signal::Error(format!("{name} 缺少键")))?;
+                        let found = {
+                            let entries = self.heap.map_entries(id);
+                            entries
+                                .iter()
+                                .any(|(k, _)| values_equal(&self.heap, k, &key))
+                        };
+                        return Ok(Value::Bool(found));
+                    }
+                    "remove" => {
+                        let key = args
+                            .first()
+                            .cloned()
+                            .ok_or_else(|| Signal::Error("remove 缺少键".to_string()))?;
+                        let pos = {
+                            let entries = self.heap.map_entries(id);
+                            entries
+                                .iter()
+                                .position(|(k, _)| values_equal(&self.heap, k, &key))
+                        };
+                        if let Some(i) = pos {
+                            self.heap.map_entries_mut(id).remove(i);
+                        }
+                        return Ok(Value::Unit);
+                    }
+                    "keys" => {
+                        let keys: Vec<Value> = self
+                            .heap
+                            .map_entries(id)
+                            .iter()
+                            .map(|(k, _)| k.clone())
+                            .collect();
+                        return Ok(self.mk_vec(keys));
+                    }
+                    "values" => {
+                        let vals: Vec<Value> = self
+                            .heap
+                            .map_entries(id)
+                            .iter()
+                            .map(|(_, v)| v.clone())
+                            .collect();
+                        return Ok(self.mk_vec(vals));
+                    }
+                    _ => {}
+                }
+            }
+            Value::Set(id) => {
+                let id = *id;
+                match name {
+                    "len" => return Ok(Value::Int(self.heap.set_items(id).len() as i64)),
+                    "is_empty" => return Ok(Value::Bool(self.heap.set_items(id).is_empty())),
+                    "clear" => {
+                        self.heap.set_items_mut(id).clear();
+                        return Ok(Value::Unit);
+                    }
+                    "insert" => {
+                        let val = args
+                            .first()
+                            .cloned()
+                            .ok_or_else(|| Signal::Error("insert 缺少元素".to_string()))?;
+                        let exists = {
+                            let items = self.heap.set_items(id);
+                            items.iter().any(|v| values_equal(&self.heap, v, &val))
+                        };
+                        if !exists {
+                            self.heap.set_items_mut(id).push(val);
+                        }
+                        return Ok(Value::Unit);
+                    }
+                    "contains" => {
+                        let val = args
+                            .first()
+                            .cloned()
+                            .ok_or_else(|| Signal::Error("contains 缺少元素".to_string()))?;
+                        let found = {
+                            let items = self.heap.set_items(id);
+                            items.iter().any(|v| values_equal(&self.heap, v, &val))
+                        };
+                        return Ok(Value::Bool(found));
+                    }
+                    "remove" => {
+                        let val = args
+                            .first()
+                            .cloned()
+                            .ok_or_else(|| Signal::Error("remove 缺少元素".to_string()))?;
+                        let pos = {
+                            let items = self.heap.set_items(id);
+                            items
+                                .iter()
+                                .position(|v| values_equal(&self.heap, v, &val))
+                        };
+                        if let Some(i) = pos {
+                            self.heap.set_items_mut(id).remove(i);
+                        }
+                        return Ok(Value::Unit);
+                    }
+                    "to_vec" => {
+                        let items = self.heap.set_items(id).clone();
+                        return Ok(self.mk_vec(items));
                     }
                     _ => {}
                 }

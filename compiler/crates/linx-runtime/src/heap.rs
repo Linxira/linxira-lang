@@ -22,6 +22,10 @@ pub type ObjId = usize;
 /// 堆对象种类。
 pub enum Obj {
     Array(Vec<Value>),
+    /// 插入有序的键值表（`Map`；键值比较用值相等语义）。
+    Map(Vec<(Value, Value)>),
+    /// 插入有序的去重集合（`Set`）。
+    Set(Vec<Value>),
     Fields(Vec<(String, Value)>),
     Payload(Payload),
     Closure(ClosureObj),
@@ -171,6 +175,11 @@ impl Heap {
             self.gray.push(false);
             self.slots.len() - 1
         };
+        // 增量三色标记采用「分配即黑」：标记/清扫进行期间新分配的对象会被后续清扫
+        // 扫到，若不预先标记就会被误回收（根集合只在开启一轮时着色一次）。
+        if self.incremental_active {
+            self.marks[id] = true;
+        }
         self.live += 1;
         self.bytes_live += size;
         self.bytes_since_gc += size;
@@ -394,6 +403,36 @@ impl Heap {
         }
     }
 
+    pub fn map_entries(&self, id: ObjId) -> &Vec<(Value, Value)> {
+        match self.get(id) {
+            Obj::Map(entries) => entries,
+            other => panic!("GC: 对象 {id} 不是 Map（实际 {}）", obj_kind(other)),
+        }
+    }
+
+    pub fn map_entries_mut(&mut self, id: ObjId) -> &mut Vec<(Value, Value)> {
+        let kind = obj_kind(self.get(id));
+        match self.get_mut(id) {
+            Obj::Map(entries) => entries,
+            _ => panic!("GC: 对象 {id} 不是 Map（实际 {kind}）"),
+        }
+    }
+
+    pub fn set_items(&self, id: ObjId) -> &Vec<Value> {
+        match self.get(id) {
+            Obj::Set(items) => items,
+            other => panic!("GC: 对象 {id} 不是 Set（实际 {}）", obj_kind(other)),
+        }
+    }
+
+    pub fn set_items_mut(&mut self, id: ObjId) -> &mut Vec<Value> {
+        let kind = obj_kind(self.get(id));
+        match self.get_mut(id) {
+            Obj::Set(items) => items,
+            _ => panic!("GC: 对象 {id} 不是 Set（实际 {kind}）"),
+        }
+    }
+
     pub fn closure(&self, id: ObjId) -> &ClosureObj {
         match self.get(id) {
             Obj::Closure(c) => c,
@@ -405,6 +444,8 @@ impl Heap {
 fn obj_kind(obj: &Obj) -> &'static str {
     match obj {
         Obj::Array(_) => "Array",
+        Obj::Map(_) => "Map",
+        Obj::Set(_) => "Set",
         Obj::Fields(_) => "Fields",
         Obj::Payload(_) => "Payload",
         Obj::Closure(_) => "Closure",
@@ -423,6 +464,8 @@ fn obj_size(obj: &Obj) -> usize {
     let base = std::mem::size_of::<Obj>();
     base + match obj {
         Obj::Array(items) => items.capacity() * std::mem::size_of::<Value>(),
+        Obj::Map(entries) => entries.capacity() * std::mem::size_of::<(Value, Value)>(),
+        Obj::Set(items) => items.capacity() * std::mem::size_of::<Value>(),
         Obj::Fields(fs) => fs.capacity() * (std::mem::size_of::<Value>() + 24),
         Obj::Payload(p) => payload_size(p),
         Obj::Closure(_) => 64,
@@ -619,6 +662,7 @@ fn mark_value(v: &Value, marks: &mut [bool], work: &mut Vec<ObjId>) {
         Value::Array(id) | Value::Vec(id) | Value::Closure(id) => {
             mark_id(*id, marks, work)
         }
+        Value::Map(id) | Value::Set(id) => mark_id(*id, marks, work),
         Value::Struct { fields, .. } => mark_id(*fields, marks, work),
         Value::Enum { payload, .. } => mark_id(*payload, marks, work),
         Value::Tuple(items) => {
@@ -673,6 +717,17 @@ fn mark_and_sweep(
         let Some(obj) = &slots[id] else { continue };
         match obj {
             Obj::Array(items) => {
+                for v in items {
+                    mark_value(v, marks, &mut work);
+                }
+            }
+            Obj::Map(entries) => {
+                for (k, v) in entries {
+                    mark_value(k, marks, &mut work);
+                    mark_value(v, marks, &mut work);
+                }
+            }
+            Obj::Set(items) => {
                 for v in items {
                     mark_value(v, marks, &mut work);
                 }
@@ -761,6 +816,17 @@ fn each_child(obj: &Obj, f: &mut dyn FnMut(&Value)) {
                 f(v);
             }
         }
+        Obj::Map(entries) => {
+            for (k, v) in entries {
+                f(k);
+                f(v);
+            }
+        }
+        Obj::Set(items) => {
+            for v in items {
+                f(v);
+            }
+        }
         Obj::Fields(fs) => {
             for (_, v) in fs {
                 f(v);
@@ -787,6 +853,17 @@ fn each_child(obj: &Obj, f: &mut dyn FnMut(&Value)) {
 fn for_each_child_id(obj: &Obj, out: &mut Vec<ObjId>) {
     match obj {
         Obj::Array(items) => {
+            for v in items {
+                collect_child_ids(v, out);
+            }
+        }
+        Obj::Map(entries) => {
+            for (k, v) in entries {
+                collect_child_ids(k, out);
+                collect_child_ids(v, out);
+            }
+        }
+        Obj::Set(items) => {
             for v in items {
                 collect_child_ids(v, out);
             }
@@ -821,6 +898,7 @@ fn collect_child_ids(v: &Value, out: &mut Vec<ObjId>) {
         | Value::Closure(id)
         | Value::Struct { fields: id, .. }
         | Value::Enum { payload: id, .. } => out.push(*id),
+        Value::Map(id) | Value::Set(id) => out.push(*id),
         Value::Tuple(items) => {
             for x in items {
                 collect_child_ids(x, out);
@@ -847,6 +925,7 @@ impl<'a> TraceCtx<'a> {
             | Value::Closure(id)
             | Value::Struct { fields: id, .. }
             | Value::Enum { payload: id, .. } => self.touch(*id),
+            Value::Map(id) | Value::Set(id) => self.touch(*id),
             Value::Tuple(items) => {
                 for x in items {
                     self.touch_value(x);
@@ -1002,6 +1081,55 @@ mod tests {
         heap.finish_incremental();
         assert!(heap.is_live(root) && heap.is_live(child), "可达对象必须存活");
         assert!(!heap.is_live(fresh), "不可达对象应被回收");
+    }
+
+    #[test]
+    fn incremental_keeps_objects_allocated_during_cycle() {
+        let mut heap = Heap::new();
+        let root = heap.alloc(Obj::Array(vec![Value::Int(1)]));
+        let roots = Roots {
+            envs: &[],
+            values: &[Value::Array(root)],
+        };
+        heap.begin_incremental(&roots);
+        while !heap.gray_queue_is_empty() {
+            heap.incremental_mark_step(16, Duration::from_millis(10));
+        }
+        // 标记完成、清扫尚未开始时新分配的对象采用「分配即黑」，不能被同轮清扫误回收。
+        let late = heap.alloc(array_of(8, 5));
+        assert!(heap.marks[late], "增量周期内新分配对象应直接置黑");
+        for _ in 0..10 {
+            heap.incremental_sweep_step(64, Duration::from_millis(10));
+        }
+        heap.finish_incremental();
+        assert!(
+            heap.is_live(root) && heap.is_live(late),
+            "周期内新分配对象必须存活"
+        );
+    }
+
+    #[test]
+    fn map_and_set_children_are_traced_by_gc() {
+        let mut heap = Heap::new();
+        let mut gc = MarkSweep;
+        let val = heap.alloc(array_of(8, 3));
+        let mp = heap.alloc(Obj::Map(vec![(
+            Value::Str("k".to_string()),
+            Value::Array(val),
+        )]));
+        let st = heap.alloc(Obj::Set(vec![Value::Array(val)]));
+        let garbage = heap.alloc(array_of(8, 4));
+        let roots = Roots {
+            envs: &[],
+            values: &[Value::Map(mp), Value::Set(st)],
+        };
+        let stats = gc.collect(&mut heap, &roots);
+        assert!(
+            heap.is_live(mp) && heap.is_live(st) && heap.is_live(val),
+            "Map 键值 / Set 元素必须被 GC 追踪"
+        );
+        assert!(!heap.is_live(garbage), "不可达对象应被回收");
+        assert_eq!(stats.collected, 1);
     }
 
     #[test]

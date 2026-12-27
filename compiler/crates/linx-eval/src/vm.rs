@@ -375,6 +375,8 @@ fn needs_gc_root(v: &Value) -> bool {
         v,
         Value::Array(_)
             | Value::Vec(_)
+            | Value::Map(_)
+            | Value::Set(_)
             | Value::Tuple(_)
             | Value::Struct { .. }
             | Value::Enum { .. }

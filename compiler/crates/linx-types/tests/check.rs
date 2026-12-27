@@ -181,3 +181,34 @@ fn option_result_flow_checks() {
         "E-RETURN-TYPE",
     );
 }
+
+#[test]
+fn map_and_set_methods_are_checked() {
+    assert_ok(
+        "module m\nfn main() {\n    var m: Map<string, i64> = Map::new()\n    m.insert(\"a\", 1)\n    let x = m.get(\"a\").unwrap_or(0)\n    let b = m.contains_key(\"a\")\n    let ks: Vec<string> = m.keys()\n    let vs: Vec<i64> = m.values()\n    var s: Set<i64> = Set::new()\n    s.insert(1)\n    let c = s.contains(1)\n    let v: Vec<i64> = s.to_vec()\n}\n",
+    );
+    assert_has(
+        "module m\nfn main() {\n    var m: Map<string, i64> = Map::new()\n    m.insert(1, 1)\n}\n",
+        "E-ARG-TYPE",
+    );
+    assert_has(
+        "module m\nfn main() {\n    var m: Map<string, i64> = Map::new()\n    m.insert(\"a\")\n}\n",
+        "E-ARITY",
+    );
+    assert_has(
+        "module m\nfn main() {\n    var m: Map<string, i64> = Map::new()\n    let g: Option<string> = m.get(\"a\")\n}\n",
+        "E-TYPE-MISMATCH",
+    );
+    assert_has(
+        "module m\nfn main() {\n    var s: Set<i64> = Set::new()\n    s.push(1)\n}\n",
+        "E-NO-METHOD",
+    );
+    assert_has(
+        "module m\nfn main() {\n    var s: Set<i64> = Set::new()\n    s.contains(\"x\")\n}\n",
+        "E-ARG-TYPE",
+    );
+    assert_has(
+        "module m\nfn main() {\n    let m = Map::new(1)\n}\n",
+        "E-ARITY",
+    );
+}

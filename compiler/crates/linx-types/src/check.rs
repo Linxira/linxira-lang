@@ -1925,6 +1925,20 @@ impl Checker {
                 }
                 return Ty::named("Vec", vec![self.infer.fresh()]);
             }
+            "Map::new" => {
+                if !args.is_empty() {
+                    self.diag("E-ARITY", "`Map::new` 不接受参数");
+                }
+                let k = self.infer.fresh();
+                let v = self.infer.fresh();
+                return Ty::named("Map", vec![k, v]);
+            }
+            "Set::new" => {
+                if !args.is_empty() {
+                    self.diag("E-ARITY", "`Set::new` 不接受参数");
+                }
+                return Ty::named("Set", vec![self.infer.fresh()]);
+            }
             "Vec::with_capacity" => {
                 let ts = self.infer_args(args, env);
                 if let Some(t) = ts.first() {
@@ -2189,6 +2203,15 @@ impl Checker {
                 let elem = args.first().cloned().unwrap_or(Ty::Any);
                 self.seq_method(name, &elem, arg_tys)
             }
+            Ty::Named(n, args) if n == "Map" => {
+                let k = args.first().cloned().unwrap_or(Ty::Any);
+                let v = args.get(1).cloned().unwrap_or(Ty::Any);
+                self.map_method(name, &k, &v, arg_tys)
+            }
+            Ty::Named(n, args) if n == "Set" => {
+                let elem = args.first().cloned().unwrap_or(Ty::Any);
+                self.set_method(name, &elem, arg_tys)
+            }
             Ty::Array(e) | Ty::Slice(e) => self.seq_method(name, e, arg_tys),
             Ty::Str => self.str_method(name, arg_tys),
             Ty::Named(n, args) if n == "Chan" => {
@@ -2217,7 +2240,7 @@ impl Checker {
             // 裸指针运算（`add`/`sub`/`read`/`write` 等）留到 unsafe 契约阶段细化
             Ty::Ptr { .. } => Ty::Any,
             Ty::Any | Ty::Var(_) => Ty::Any,
-            Ty::Named(n, _) if matches!(n.as_str(), "Range" | "Seq" | "Map" | "Set") => Ty::Any,
+            Ty::Named(n, _) if matches!(n.as_str(), "Range" | "Seq") => Ty::Any,
             other => {
                 self.diag("E-NO-METHOD", format!("类型 `{other}` 没有方法 `{name}`"));
                 Ty::Any
@@ -2249,6 +2272,129 @@ impl Checker {
             "to_string" => Ty::Str,
             _ => {
                 self.diag("E-NO-METHOD", format!("类型 `浮点数` 没有方法 `{name}`"));
+                Ty::Any
+            }
+        }
+    }
+
+    /// 固定参数个数的内建方法：不匹配时报告 `E-ARITY` 并返回 `false`。
+    fn expect_arity(&mut self, name: &str, want: usize, arg_tys: &[Ty]) -> bool {
+        if arg_tys.len() == want {
+            return true;
+        }
+        let msg = if want == 0 {
+            format!("`{name}` 不接受参数")
+        } else {
+            format!("`{name}` 需要 {want} 个参数")
+        };
+        self.diag("E-ARITY", msg);
+        false
+    }
+
+    /// `Map<K, V>` 内建方法：`len`/`is_empty`/`clear`/`insert`/`get`/`remove`/`contains`/`keys`/`values`。
+    fn map_method(&mut self, name: &str, key: &Ty, val: &Ty, arg_tys: &[Ty]) -> Ty {
+        match name {
+            "len" => {
+                self.expect_arity(name, 0, arg_tys);
+                Ty::Int
+            }
+            "is_empty" => {
+                self.expect_arity(name, 0, arg_tys);
+                Ty::Bool
+            }
+            "clear" => {
+                self.expect_arity(name, 0, arg_tys);
+                Ty::Unit
+            }
+            "contains" | "contains_key" => {
+                if self.expect_arity(name, 1, arg_tys) {
+                    self.expect(key, &arg_tys[0], "E-ARG-TYPE", &format!("`{name}` 的键"));
+                }
+                Ty::Bool
+            }
+            "insert" => {
+                if self.expect_arity(name, 2, arg_tys) {
+                    self.expect(key, &arg_tys[0], "E-ARG-TYPE", "`insert` 的键");
+                    self.expect(val, &arg_tys[1], "E-ARG-TYPE", "`insert` 的值");
+                }
+                Ty::Unit
+            }
+            "get" => {
+                if self.expect_arity(name, 1, arg_tys) {
+                    self.expect(key, &arg_tys[0], "E-ARG-TYPE", "`get` 的键");
+                }
+                Ty::named("Option", vec![val.clone()])
+            }
+            "remove" => {
+                if self.expect_arity(name, 1, arg_tys) {
+                    self.expect(key, &arg_tys[0], "E-ARG-TYPE", "`remove` 的键");
+                }
+                Ty::Unit
+            }
+            "keys" => {
+                self.expect_arity(name, 0, arg_tys);
+                Ty::named("Vec", vec![key.clone()])
+            }
+            "values" => {
+                self.expect_arity(name, 0, arg_tys);
+                Ty::named("Vec", vec![val.clone()])
+            }
+            _ => {
+                let disp = match (self.infer.resolve(key), self.infer.resolve(val)) {
+                    (Ty::Var(_), _) | (_, Ty::Var(_)) | (Ty::Any, _) | (_, Ty::Any) => {
+                        "Map".to_string()
+                    }
+                    _ => Ty::named("Map", vec![key.clone(), val.clone()]).to_string(),
+                };
+                self.diag("E-NO-METHOD", format!("类型 `{disp}` 没有方法 `{name}`"));
+                Ty::Any
+            }
+        }
+    }
+
+    /// `Set<T>` 内建方法：`len`/`is_empty`/`clear`/`insert`/`remove`/`contains`/`to_vec`。
+    fn set_method(&mut self, name: &str, elem: &Ty, arg_tys: &[Ty]) -> Ty {
+        match name {
+            "len" => {
+                self.expect_arity(name, 0, arg_tys);
+                Ty::Int
+            }
+            "is_empty" => {
+                self.expect_arity(name, 0, arg_tys);
+                Ty::Bool
+            }
+            "clear" => {
+                self.expect_arity(name, 0, arg_tys);
+                Ty::Unit
+            }
+            "contains" => {
+                if self.expect_arity(name, 1, arg_tys) {
+                    self.expect(elem, &arg_tys[0], "E-ARG-TYPE", "`contains` 的参数");
+                }
+                Ty::Bool
+            }
+            "insert" => {
+                if self.expect_arity(name, 1, arg_tys) {
+                    self.expect(elem, &arg_tys[0], "E-ARG-TYPE", "`insert` 的参数");
+                }
+                Ty::Unit
+            }
+            "remove" => {
+                if self.expect_arity(name, 1, arg_tys) {
+                    self.expect(elem, &arg_tys[0], "E-ARG-TYPE", "`remove` 的参数");
+                }
+                Ty::Unit
+            }
+            "to_vec" => {
+                self.expect_arity(name, 0, arg_tys);
+                Ty::named("Vec", vec![elem.clone()])
+            }
+            _ => {
+                let disp = match self.infer.resolve(elem) {
+                    Ty::Var(_) | Ty::Any => "Set".to_string(),
+                    _ => Ty::named("Set", vec![elem.clone()]).to_string(),
+                };
+                self.diag("E-NO-METHOD", format!("类型 `{disp}` 没有方法 `{name}`"));
                 Ty::Any
             }
         }

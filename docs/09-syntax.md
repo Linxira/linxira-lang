@@ -257,6 +257,7 @@ as 类型
 - **字符串插值**：`"ratio {num}/{den} = {bytes:?}"`；`{...}` 内允许表达式（如 `{buf[0..n]}`），字符串字面量在插值内写作 `\"...\"`（运行时先还原外层转义再解析表达式）。字符串支持 `len/is_empty/trim/trim_start/trim_end/to_lowercase/to_uppercase/split/split_whitespace/lines/chars/as_bytes/find/replace/slice/char_at/contains/starts_with/ends_with/repeat/parse_i64/parse_f64/to_string`。
 - **序列（数组 / Vec）内建方法**：`len/capacity/is_empty/push/pop/first/last/get/contains/clone/to_vec/join/sort/reverse/clear/copy_from_slice/insert/remove/swap/truncate/resize/extend/fill`。
 - **浮点方法与数值内建**：`f64` 支持 `abs/sqrt/floor/ceil/round/trunc/fract/signum/sin/cos/tan/asin/acos/atan/atan2/exp/ln/log2/log10/pow/min/max/hypot/is_nan/is_infinite/is_finite/to_string`；全局内建 `abs/sqrt/floor/ceil/round/trunc/min/max`（`abs` 保持参数类型，其余返回 `f64`）。`as` 数值转换：整数宽窄按截断/符号扩展、整数↔浮点、浮点→整数向零截断并饱和（对齐 Rust `as`）。完整示例见 `examples/float_math.linx`。
+- **映射与集合（`Map<K, V>` / `Set<T>`）**：`Map::new()` / `Set::new()` 构造，插入有序。`Map` 内建方法：`insert(key, value)`（键已存在则覆盖）、`get(key)` → `Option<V>`、`remove(key)`、`contains(key)` / `contains_key(key)` → `bool`、`len`、`is_empty`、`clear`、`keys` → `Vec<K>`、`values` → `Vec<V>`；`Set` 内建方法：`insert(value)`（自动去重）、`contains(value)` → `bool`、`remove(value)`、`len`、`is_empty`、`clear`、`to_vec` → `Vec<T>`。键/元素按值相等比较（`i64`、`string`、`bool`、`char` 及组合类型均可）。完整示例见 `examples/map_set.linx`。
 - **结构体字面量限制**：`if` / `while` / `match` / `for` 的条件位置禁止把 `{` 解析为结构体字面量（与 Rust 相同；`if cond { ... }` 里的 `{` 一定是块）。
 - **空参数调用与具名参数**：不支持具名实参。`Chan::new(16)` 而不是 `Chan::new(cap = 16)`。
 

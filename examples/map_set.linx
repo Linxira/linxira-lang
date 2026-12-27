@@ -1,0 +1,41 @@
+module map_set
+
+fn main() {
+    // Map<K, V>：插入有序，重复键覆盖旧值
+    var scores: Map<string, i64> = Map::new()
+    scores.insert("alice", 90)
+    scores.insert("bob", 75)
+    scores.insert("alice", 95)
+    let n = scores.len()
+    let best = scores.get("alice").unwrap_or(0)
+    let missing = scores.get("carol").unwrap_or(-1)
+    let has_bob = scores.contains_key("bob")
+    scores.remove("bob")
+    println("map len={n} alice={best} carol={missing} bob={has_bob} after_remove={scores.len()}")
+
+    let keys = scores.keys()
+    let vals = scores.values()
+    println("keys={keys[0]} vals={vals[0]}")
+
+    // Set<T>：插入有序，自动去重
+    var seen: Set<i64> = Set::new()
+    seen.insert(3)
+    seen.insert(1)
+    seen.insert(3)
+    seen.insert(2)
+    let sn = seen.len()
+    let has1 = seen.contains(1)
+    seen.remove(3)
+    let uniq = seen.to_vec()
+    println("set len={sn} has1={has1} after_remove={seen.len()} first={uniq[0]} second={uniq[1]}")
+
+    // 容器套容器：Map 的值是 Vec<i64>（GC 需穿过 Map 追踪嵌套引用）
+    var groups: Map<string, Vec<i64>> = Map::new()
+    var odd: Vec<i64> = Vec::new()
+    odd.push(1)
+    odd.push(3)
+    groups.insert("odd", odd)
+    let g = groups.get("odd").unwrap_or(Vec::new())
+    let gl = g.len()
+    println("group odd len={gl} first={g[0]}")
+}

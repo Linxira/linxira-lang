@@ -31,6 +31,12 @@ Stage 1 输出格式为 "<line> <CODE> <message>"。
   实例化泛型参数、泛型结构体字面量与字段访问及结构体模式替换、泛型枚举构造与
   枚举模式替换、泛型 impl（含具体实例 impl、`impl Trait for T`、方法自身泛型）
   方法体检查与方法调用实例化。
+第八批（14 个新增错误码，扩充 6 个夹具）：`.lin` checked 档的最小所有权/借用与
+  生命周期检查，含非 Copy 移动与复用（E-MOVE-USE）、循环内移动（E-MOVE-LOOP）、
+  借用冲突与不可变借用可变借（E-BORROW-CONFLICT / E-BORROW-MUT-IMMUTABLE）、
+  借用期间移动/赋值/使用（E-MOVE-BORROWED / E-MOVE-BORROW / E-ASSIGN-BORROWED /
+  E-USE-BORROWED-MUT）、可变接收者方法（E-METHOD-IMMUTABLE）、局部引用逃逸
+  （E-BORROW-ESCAPE）与生命周期声明/绑定/来源一致性（E-LIFETIME-*）。
 
 用法：
     python bootstrap/stage1/diff_test.py
@@ -69,7 +75,14 @@ FOURTH_CODES = {
 FIFTH_CODES = {
     "E-ENUM-VARIANT", "E-PATTERN-TYPE", "E-CONST-TYPE",
 }
-COVERED = RULE_CODES | TYPE_CODES | THIRD_CODES | FOURTH_CODES | FIFTH_CODES
+BORROW_CODES = {
+    "E-MOVE-USE", "E-MOVE-BORROW", "E-MOVE-BORROWED", "E-MOVE-LOOP",
+    "E-BORROW-CONFLICT", "E-BORROW-MUT-IMMUTABLE", "E-USE-BORROWED-MUT",
+    "E-ASSIGN-BORROWED", "E-ASSIGN-IMMUTABLE", "E-METHOD-IMMUTABLE",
+    "E-BORROW-ESCAPE", "E-LIFETIME-UNDECLARED", "E-LIFETIME-UNBOUND",
+    "E-LIFETIME-MISMATCH",
+}
+COVERED = RULE_CODES | TYPE_CODES | THIRD_CODES | FOURTH_CODES | FIFTH_CODES | BORROW_CODES
 
 # 负向样例：每条都期望 Stage 0 与 Stage 1 给出完全相同的诊断三元组。
 BAD_FIXTURES = {
@@ -539,6 +552,16 @@ BAD_FIXTURES = {
         '    let s2: i64 = s\n'
         '}\n'
     ),
+    # 第八批：借用/移动/生命周期
+    "borrow_move.lin": 'module bmove\nstruct P {\n    s: string,\n    n: i64,\n}\nfn use_owned(p: P) {\n    let _ = p\n}\nfn take_str(s: string) -> string {\n    return s\n}\nfn main() {\n    let s = "hello"\n    let t = s\n    let u = s.len()\n    println("{t} {u}")\n    let a = take_str(s)\n    println("{a}")\n    let v: Vec<i64> = Vec::new()\n    let w = v\n    let z = v.len()\n    println("{w:?} {z}")\n    let p = P { s: "x", n: 1 }\n    let q = p\n    let k = p.s\n    println("{q.s} {k}")\n}\n',
+    # 第八批：借用/移动/生命周期
+    "borrow_borrow.lin": 'module bborrow\nstruct P {\n    n: i64,\n}\nimpl P {\n    fn bump(&mut self) {\n        self.n += 1\n    }\n    fn get(self) -> i64 {\n        return self.n\n    }\n}\nfn by_ref(x: &i64) -> i64 {\n    return *x\n}\nfn main() {\n    var x = 1\n    let r = &x\n    let y = &mut x\n    println("{r} {y}")\n    var a = 1\n    let r2 = &a\n    a = 2\n    println("{r2} {a}")\n    var b = 1\n    let r3 = &mut b\n    let c = b\n    println("{r3} {c}")\n    let d = 1\n    let r4 = &mut d\n    println("{r4}")\n    var p = P { n: 1 }\n    p.bump()\n    println("{p.n}")\n    let q = P { n: 2 }\n    q.bump()\n    println("{q.n}")\n    var e = 1\n    let r5 = &mut e\n    let f = e + 1\n    println("{r5} {f}")\n    var g: Vec<i64> = Vec::new()\n    let r6 = &g\n    let h = g\n    println("{r6:?} {h:?}")\n    let m = g\n    println("{m:?}")\n}\n',
+    # 第八批：借用/移动/生命周期
+    "borrow_life.lin": 'module blife\nfn bad_ret<\'a>(x: &\'a i64) -> &\'b i64 {\n    return x\n}\nfn unbound(x: &i64) -> &\'a i64 {\n    return x\n}\nfn escape() -> &i64 {\n    var x = 1\n    return &x\n}\nfn escape_tmp() -> &i64 {\n    return &1\n}\nfn mismatch<\'a, \'b>(x: &\'a i64, y: &\'b i64) -> &\'b i64 {\n    return x\n}\nfn valid<\'a>(x: &\'a i64) -> &\'a i64 {\n    return x\n}\nfn main() {\n    var z = 5\n    let r = valid(&z)\n    println("{r}")\n}\n',
+    # 第八批：借用/移动/生命周期
+    "borrow_loop.lin": 'module bloop\nfn main() {\n    let v: Vec<i64> = Vec::new()\n    for i in 0..3 {\n        let w = v\n        println("{w:?} {i}")\n    }\n    var k = 1\n    let r = &k\n    r = &k\n    println("{r}")\n}\n',
+    # 第八批：借用/移动/生命周期
+    "borrow_more.lin": 'module bmore\nstruct P {\n    n: i64,\n}\nimpl P {\n    fn bump(&mut self) {\n        self.n += 1\n    }\n}\nfn unbound2<\'a>(x: &i64) -> &\'a i64 {\n    return x\n}\nfn param_undeclared(x: &\'a i64) -> i64 {\n    return *x\n}\nfn main() {\n    let s = "hello"\n    let t = s\n    let r = &s\n    println("{t} {r}")\n    var p = P { n: 1 }\n    let rp = &p\n    p.bump()\n    p.n = 2\n    println("{rp} {p.n}")\n}\n',
 }
 
 # 正向样例：合法代码必须零诊断（验证新前端不会误报）。
@@ -771,6 +794,8 @@ GOOD_FIXTURES = {
         '    let _ = (a, b, c, d, e, f, g, h, m, n, o, p, q, r, s, t, deep, bv, q2.a.v)\n'
         '}\n'
     ),
+    # 第八批：合法借用/移动/生命周期零诊断。
+    "good_borrows.lin": 'module good_borrows\nstruct P {\n    n: i64,\n}\nimpl P {\n    fn bump(&mut self) {\n        self.n += 1\n    }\n    fn get(self) -> i64 {\n        return self.n\n    }\n}\nfn borrow_mut(x: &mut i64) {\n    *x = *x + 1\n}\nfn pick<\'a>(x: &\'a i64, y: &\'a i64) -> &\'a i64 {\n    if *x > *y {\n        return x\n    }\n    return y\n}\nfn main() {\n    var a = 1\n    let r = &a\n    let v = *r + 2\n    var b = 3\n    borrow_mut(&mut b)\n    var p = P { n: 1 }\n    p.bump()\n    let q = P { n: 2 }\n    let n = q.get()\n    let s = "hello"\n    let t = s.len()\n    let u: Vec<i64> = Vec::new()\n    let mut_v = u.len()\n    let z = p.n + n + t + mut_v + v + b\n    println("{z}")\n}\n',
 }
 
 HELPER_SRC = (
@@ -867,7 +892,8 @@ def main():
         f"（示例 {n_ex} / 负向 {n_bad} / 正向 {n_good}）；"
         f"覆盖码 {len(COVERED)} 个（规则层 {len(RULE_CODES)} + 类型层 {len(TYPE_CODES)}"
         f" + 第三批 {len(THIRD_CODES)} + 第四批 {len(FOURTH_CODES)}"
-        f" + 第五批 {len(FIFTH_CODES)}；第六批扩充 5 个夹具；第七批扩充 6 个夹具）；"
+        f" + 第五批 {len(FIFTH_CODES)} + 第八批 {len(BORROW_CODES)}；"
+        f"第六批扩充 5 个夹具；第七批扩充 6 个夹具；第八批扩充 6 个夹具）；"
         f"比对三元组 (line, code, message) 共 {diag_total} 条"
     )
     return 0 if failed == 0 else 1

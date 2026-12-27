@@ -1,4 +1,7 @@
-// Stage 1 第一/二/三/四/五/六/七批：用 Linxira B 子集写的编译器前端子集。
+// Stage 1 第一/二/三/四/五/六/七/八批：用 Linxira B 子集写的编译器前端子集。
+// 第八批：对 .lin 且 tier != base 启用独立借用/移动/生命周期检查（check_borrow_module）：
+//         非 Copy 移动与复用、循环内移动、借用冲突与可变借不可变绑定、借用期间移动/赋值/使用、
+//         可变接收者方法、局部引用逃逸、生命周期参数声明/输入绑定/来源一致性（14 码）。
 // 第七批：泛型函数（签名保存类型参数列表，调用点以 fresh 推断变量实例化，函数体按刚性
 //         类型参数 T/U 检查）；泛型结构体字段映射与字面量/字段访问/模式替换；泛型枚举
 //         变体载荷映射与构造/结构体字面量/模式替换；泛型 impl（含具体实例 impl、trait
@@ -77,7 +80,12 @@ struct FnSig {
     bend: i64,
     has_self: bool,
     mut_self: bool,
+    val_self: bool,
     generics: Vec<string>,
+    lifetimes: Vec<string>,
+    raw_params: Vec<string>,
+    raw_ret: string,
+    line: i64,
 }
 
 // ---- 第三批：结构体/别名/impl 方法（供字段、索引、方法、for、match 检查） ----
@@ -132,6 +140,7 @@ struct MethodDef {
     self_ty: string,
     has_self: bool,
     mut_self: bool,
+    val_self: bool,
     bstart: i64,
     bend: i64,
 }
@@ -619,20 +628,35 @@ fn lex(src: string) -> Vec<Tok> {
             continue
         }
         if c == "'" {
-            // 字符字面量：跳过 'x' 或 '\n'；类型按 any 处理（本批不覆盖 char 检查）。
-            var j = i + 1
-            if j < n {
-                if ch(src, j) == "\\" {
-                    j = j + 2
-                } else {
+            // 区分字符字面量（'x' / '\n'）与生命周期标注（'a）。
+            var is_char = false
+            if i + 1 < n && ch(src, i + 1) == "\\" {
+                is_char = true
+            } else if i + 2 < n && is_alnum(ch(src, i + 1)) && ch(src, i + 2) == "'" {
+                is_char = true
+            }
+            if is_char {
+                var j = i + 1
+                if j < n {
+                    if ch(src, j) == "\\" {
+                        j = j + 2
+                    } else {
+                        j = j + 1
+                    }
+                }
+                if j < n && ch(src, j) == "'" {
                     j = j + 1
                 }
+                toks.push(Tok { kind: "chr", text: "''", line: line })
+                i = j
+                continue
             }
-            if j < n && ch(src, j) == "'" {
-                j = j + 1
+            var j2 = i + 1
+            while j2 < n && is_alnum(ch(src, j2)) {
+                j2 = j2 + 1
             }
-            toks.push(Tok { kind: "chr", text: "''", line: line })
-            i = j
+            toks.push(Tok { kind: "lt", text: src.slice(i, j2), line: line })
+            i = j2
             continue
         }
         if i + 2 < n && src.slice(i, i + 3) == "..=" {
@@ -679,6 +703,19 @@ fn join_toks(toks: Vec<Tok>, a: i64, b: i64) -> string {
     var i = a
     while i < b {
         s = s + toks[i].text
+        i = i + 1
+    }
+    return s
+}
+
+fn join_raw_toks(toks: Vec<Tok>, a: i64, b: i64) -> string {
+    var s = ""
+    var i = a
+    while i < b {
+        s = s + toks[i].text
+        if toks[i].kind == "lt" {
+            s = s + " "
+        }
         i = i + 1
     }
     return s
@@ -765,6 +802,18 @@ fn generic_names(toks: Vec<Tok>, a: i64, b: i64) -> Vec<string> {
                 q = q + 1
             }
             seg_start = i + 1
+        }
+        i = i + 1
+    }
+    return out
+}
+
+fn lifetime_names(toks: Vec<Tok>, a: i64, b: i64) -> Vec<string> {
+    var out: Vec<string> = Vec::new()
+    var i = a
+    while i <= b {
+        if toks[i].kind == "lt" {
+            out.push(toks[i].text.slice(1, toks[i].text.len()))
         }
         i = i + 1
     }
@@ -1356,7 +1405,12 @@ fn dummy_sig() -> FnSig {
         bend: 0,
         has_self: false,
         mut_self: false,
+        val_self: false,
+        line: 0,
         generics: Vec::new(),
+        lifetimes: Vec::new(),
+        raw_params: Vec::new(),
+        raw_ret: "unit",
     }
 }
 
@@ -1413,6 +1467,7 @@ fn parse_sig(toks: Vec<Tok>, fi: i64, aliases: Vec<AliasDef>) -> SigR {
     }
     let name = toks[k].text
     var gnames: Vec<string> = Vec::new()
+    var lts: Vec<string> = Vec::new()
     k = k + 1
     if k < n && toks[k].text == "<" {
         let gclose = skip_pair(toks, k, "<", ">")
@@ -1420,6 +1475,12 @@ fn parse_sig(toks: Vec<Tok>, fi: i64, aliases: Vec<AliasDef>) -> SigR {
             return SigR { ok: false, pos: fi + 1, sig: dummy_sig() }
         }
         gnames = generic_names(toks, k + 1, gclose)
+        lts = lifetime_names(toks, k + 1, gclose)
+        var li = 0
+        while li < lts.len() {
+            gnames.push(lts[li])
+            li = li + 1
+        }
         k = gclose + 1
     }
     if k >= n || toks[k].text != "(" {
@@ -1433,6 +1494,8 @@ fn parse_sig(toks: Vec<Tok>, fi: i64, aliases: Vec<AliasDef>) -> SigR {
     var pnames: Vec<string> = Vec::new()
     var has_self = false
     var mut_self = false
+    var val_self = false
+    var raw_params: Vec<string> = Vec::new()
     var j = k + 1
     var pstart = j
     var depth = 0
@@ -1450,10 +1513,14 @@ fn parse_sig(toks: Vec<Tok>, fi: i64, aliases: Vec<AliasDef>) -> SigR {
                 if seg_has_word(toks, pstart, j, "mut") {
                     mut_self = true
                 }
+                if !seg_has_word(toks, pstart, j, "&") {
+                    val_self = true
+                }
             } else {
                 let pi = parse_param(toks, pstart, j, aliases)
                 params.push(pi.ty)
                 pnames.push(pi.name)
+                raw_params.push(join_raw_toks(toks, pstart, j))
             }
             pstart = j + 1
         }
@@ -1465,15 +1532,20 @@ fn parse_sig(toks: Vec<Tok>, fi: i64, aliases: Vec<AliasDef>) -> SigR {
             if seg_has_word(toks, pstart, pclose, "mut") {
                 mut_self = true
             }
+            if !seg_has_word(toks, pstart, pclose, "&") {
+                val_self = true
+            }
         } else {
             let pi2 = parse_param(toks, pstart, pclose, aliases)
             params.push(pi2.ty)
             pnames.push(pi2.name)
+            raw_params.push(join_raw_toks(toks, pstart, pclose))
         }
     }
 
     k = pclose + 1
     var ret = "unit"
+    var raw_ret = "unit"
     if k < n && toks[k].text == "->" {
         k = k + 1
         let rstart = k
@@ -1491,7 +1563,8 @@ fn parse_sig(toks: Vec<Tok>, fi: i64, aliases: Vec<AliasDef>) -> SigR {
             }
             k = k + 1
         }
-        ret = map_ty(join_toks(toks, rstart, k), aliases)
+        raw_ret = join_raw_toks(toks, rstart, k)
+        ret = map_ty(raw_ret, aliases)
     }
     if k >= n || toks[k].text != "{{" {
         return SigR { ok: false, pos: fi + 1, sig: dummy_sig() }
@@ -1510,7 +1583,12 @@ fn parse_sig(toks: Vec<Tok>, fi: i64, aliases: Vec<AliasDef>) -> SigR {
         bend: bclose,
         has_self: has_self,
         mut_self: mut_self,
+        val_self: val_self,
         generics: gnames,
+        lifetimes: lts,
+        raw_params: raw_params,
+        raw_ret: raw_ret,
+        line: toks[fi].line,
     }
     return SigR { ok: true, pos: bclose + 1, sig: sig }
 }
@@ -1972,6 +2050,7 @@ fn collect_methods(toks: Vec<Tok>, aliases: Vec<AliasDef>) -> Vec<MethodDef> {
                             self_ty: self_ty,
                             has_self: sr.sig.has_self,
                             mut_self: sr.sig.mut_self,
+                            val_self: sr.sig.val_self,
                             bstart: sr.sig.bstart,
                             bend: sr.sig.bend,
                         })
@@ -5430,6 +5509,1631 @@ fn check_const(toks: Vec<Tok>, fns: Vec<FnSig>, decls: Vec<string>, deps: Vec<De
     }
 }
 
+// Stage 1 第八批：借用/移动/生命周期检查（独立第二遍，仅对 .lin 且 tier != base 启用）。
+struct BVar {
+    name: string,
+    ty: string,
+    mutable: bool,
+    local: bool,
+    moved: i64,
+    decl: i64,
+    lt: string,
+    origin: string,
+    orig_local: bool,
+    orig_lt: string,
+}
+
+struct BBor {
+    place: string,
+    mutable: bool,
+    borrower: string,
+    line: i64,
+}
+
+struct BRes {
+    name: string,
+    pos: i64,
+    ok: bool,
+}
+
+struct BCtx {
+    toks: Vec<Tok>,
+    structs: Vec<StructDef>,
+    aliases: Vec<AliasDef>,
+    enums: Vec<EnumDef>,
+    methods: Vec<MethodDef>,
+    fns: Vec<FnSig>,
+    consts: Vec<ConstDef>,
+    vars: Vec<BVar>,
+    bor: Vec<BBor>,
+    scopes: Vec<i64>,
+    bscopes: Vec<i64>,
+    uses: Vec<string>,
+    ulines: Vec<i64>,
+    lifetimes: Vec<string>,
+    ret: string,
+    line: i64,
+    label: string,
+    loop_depth: Vec<i64>,
+    loop_base: Vec<i64>,
+    closure_depth: i64,
+    out: Vec<Diag>,
+}
+
+fn b_clone_vars(src: Vec<BVar>) -> Vec<BVar> {
+    var out: Vec<BVar> = Vec::new()
+    var i = 0
+    while i < src.len() {
+        out.push(src[i])
+        i = i + 1
+    }
+    return out
+}
+
+fn b_lt_of(t: string) -> string {
+    let p = t.find("'")
+    if p.is_none() {
+        return ""
+    }
+    var k = p.unwrap() + 1
+    var out = ""
+    while k < t.len() && is_alnum(ch(t, k)) {
+        out = out + ch(t, k)
+        k = k + 1
+    }
+    return out
+}
+
+fn b_set_vars(bc: BCtx, src: Vec<BVar>) {
+    bc.vars.truncate(0)
+    var i = 0
+    while i < src.len() {
+        bc.vars.push(src[i])
+        i = i + 1
+    }
+}
+
+fn b_set_bor(bc: BCtx, src: Vec<BBor>) {
+    bc.bor.truncate(0)
+    var i = 0
+    while i < src.len() {
+        bc.bor.push(src[i])
+        i = i + 1
+    }
+}
+
+fn b_loop_depth(bc: BCtx) -> i64 {
+    if bc.loop_depth.len() == 0 {
+        return 0
+    }
+    return bc.loop_depth[bc.loop_depth.len() - 1]
+}
+
+fn b_loop_base(bc: BCtx) -> i64 {
+    if bc.loop_base.len() == 0 {
+        return -1
+    }
+    return bc.loop_base[bc.loop_base.len() - 1]
+}
+
+fn b_diag(bc: BCtx, code: string, line: i64, msg: string) {
+    push_diag(bc.out, code, line, bc.label + ": " + msg)
+}
+
+fn b_find_var(bc: BCtx, name: string) -> i64 {
+    var i = bc.vars.len() - 1
+    while i >= 0 {
+        if bc.vars[i].name == name {
+            return i
+        }
+        i = i - 1
+    }
+    return -1
+}
+
+fn b_find_const(bc: BCtx, name: string) -> i64 {
+    var i = 0
+    while i < bc.consts.len() {
+        if bc.consts[i].name == name {
+            return i
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+fn b_find_bor(bc: BCtx, place: string) -> i64 {
+    var i = 0
+    while i < bc.bor.len() {
+        if bc.bor[i].place == place {
+            return i
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+fn b_find_bor_mut(bc: BCtx, place: string) -> i64 {
+    var i = 0
+    while i < bc.bor.len() {
+        if bc.bor[i].place == place && bc.bor[i].mutable {
+            return i
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+fn b_last_use(bc: BCtx, name: string) -> i64 {
+    var last = -1
+    var i = 0
+    while i < bc.uses.len() {
+        if bc.uses[i] == name && bc.ulines[i] > last {
+            last = bc.ulines[i]
+        }
+        i = i + 1
+    }
+    return last
+}
+
+fn b_push_scope(bc: BCtx) {
+    bc.scopes.push(bc.vars.len())
+    bc.bscopes.push(bc.bor.len())
+}
+
+fn b_pop_scope(bc: BCtx) {
+    if bc.scopes.len() > 0 {
+        let vs = bc.scopes[bc.scopes.len() - 1]
+        bc.scopes.truncate(bc.scopes.len() - 1)
+        if vs < bc.vars.len() {
+            bc.vars.truncate(vs)
+        }
+    }
+    if bc.bscopes.len() > 0 {
+        let bs = bc.bscopes[bc.bscopes.len() - 1]
+        bc.bscopes.truncate(bc.bscopes.len() - 1)
+        if bs < bc.bor.len() {
+            bc.bor.truncate(bs)
+        }
+    }
+}
+
+fn b_end_stmt(bc: BCtx, cur: i64) {
+    var kept: Vec<BBor> = Vec::new()
+    var i = 0
+    while i < bc.bor.len() {
+        let br = bc.bor[i]
+        if br.borrower != "" {
+            let vi = b_find_var(bc, br.borrower)
+            if vi >= 0 && bc.vars[vi].moved < 0 {
+                let lu = b_last_use(bc, br.borrower)
+                if lu <= bc.vars[vi].decl || cur < lu {
+                    kept.push(br)
+                }
+            }
+        }
+        i = i + 1
+    }
+    b_set_bor(bc, kept)
+}
+
+fn b_drop_temp(bc: BCtx) {
+    var kept: Vec<BBor> = Vec::new()
+    var i = 0
+    while i < bc.bor.len() {
+        if bc.bor[i].borrower != "" {
+            kept.push(bc.bor[i])
+        }
+        i = i + 1
+    }
+    b_set_bor(bc, kept)
+}
+
+fn b_is_int_ty(t: string) -> bool {
+    return t == "i8" || t == "i16" || t == "i32" || t == "i64" || t == "i128"
+        || t == "isize" || t == "u8" || t == "u16" || t == "u32" || t == "u64"
+        || t == "u128" || t == "usize"
+}
+
+fn b_copy_ty(t: string, structs: Vec<StructDef>, aliases: Vec<AliasDef>,
+    enums: Vec<EnumDef>, depth: i64) -> bool {
+    if depth > 12 {
+        return false
+    }
+    if t.starts_with("&") || t.starts_with("*") || t.starts_with("fn(") {
+        return true
+    }
+    if t == "bool" || t == "char" || t == "f32" || t == "f64" || t == "unit" || t == "()" {
+        return true
+    }
+    if b_is_int_ty(t) {
+        return true
+    }
+    if t == "string" || t == "String" || t == "str" || t == "Vec" || t == "Chan"
+        || t.starts_with("Vec<") || t.starts_with("Chan<") || t.starts_with("[")
+    {
+        return false
+    }
+    let gt = split_ty(t)
+    if gt.base == "Option" || gt.base == "Result" || gt.base == "Range" {
+        var i = 0
+        while i < gt.args.len() {
+            if !b_copy_ty(gt.args[i], structs, aliases, enums, depth + 1) {
+                return false
+            }
+            i = i + 1
+        }
+        return true
+    }
+    if gt.base == "(" {
+        return true
+    }
+    let si = find_struct(structs, gt.base)
+    if si >= 0 {
+        var i = 0
+        while i < structs[si].fields.len() {
+            let ft = subst_ty(structs[si].fields[i].ty, structs[si].generics, gt.args)
+            if !b_copy_ty(ft, structs, aliases, enums, depth + 1) {
+                return false
+            }
+            i = i + 1
+        }
+        return true
+    }
+    let ei = find_enum(enums, gt.base)
+    if ei >= 0 {
+        var vi = 0
+        while vi < enums[ei].variants.len() {
+            let v = enums[ei].variants[vi]
+            var i = 0
+            while i < v.tys.len() {
+                if !b_copy_ty(subst_ty(v.tys[i], enums[ei].generics, gt.args),
+                    structs, aliases, enums, depth + 1) {
+                    return false
+                }
+                i = i + 1
+            }
+            while i < v.fields.len() {
+                if !b_copy_ty(subst_ty(v.fields[i].ty, enums[ei].generics, gt.args),
+                    structs, aliases, enums, depth + 1) {
+                    return false
+                }
+                i = i + 1
+            }
+            vi = vi + 1
+        }
+        return true
+    }
+    var ai = 0
+    while ai < aliases.len() {
+        if aliases[ai].name == gt.base {
+            return b_copy_ty(subst_ty(aliases[ai].ty, split_ty(aliases[ai].raw).args, gt.args),
+                structs, aliases, enums, depth + 1)
+        }
+        ai = ai + 1
+    }
+    return false
+}
+
+fn b_copy_expr(bc: BCtx, s: i64, e: i64) -> bool {
+    if s >= e {
+        return true
+    }
+    let t0 = bc.toks[s]
+    if t0.kind == "num" || t0.kind == "float" || t0.kind == "chr" {
+        return true
+    }
+    if t0.kind == "str" {
+        return false
+    }
+    if t0.text == "true" || t0.text == "false" {
+        return true
+    }
+    if t0.text == "&" || t0.text == "*" || t0.text == "-" || t0.text == "!" {
+        if t0.text == "&" {
+            return true
+        }
+        return b_copy_expr(bc, s + 1, e)
+    }
+    if t0.text == "Vec::new" || t0.text == "Vec::with_capacity" || t0.text == "String::new" {
+        return false
+    }
+    if t0.text == "Some" || t0.text == "Ok" || t0.text == "Err" {
+        let ar = b_args_range(bc.toks, s + 1, e)
+        if ar.1 > ar.0 {
+            return b_copy_expr(bc, ar.0, ar.1)
+        }
+        return true
+    }
+    if t0.kind == "id" {
+        if s + 1 < e && bc.toks[s + 1].text == "{{" {
+            return b_copy_ty(t0.text, bc.structs, bc.aliases, bc.enums, 0)
+        }
+        if s + 1 < e {
+            return true
+        }
+        let vi = b_find_var(bc, t0.text)
+        if vi >= 0 {
+            return b_copy_ty(bc.vars[vi].ty, bc.structs, bc.aliases, bc.enums, 0)
+        }
+        let ci = b_find_const(bc, t0.text)
+        if ci >= 0 {
+            return b_copy_ty(bc.consts[ci].ty, bc.structs, bc.aliases, bc.enums, 0)
+        }
+    }
+    return true
+}
+
+fn b_args_range(toks: Vec<Tok>, i: i64, lim: i64) -> (i64, i64) {
+    var j = i
+    let n = toks.len()
+    while j < n && j < lim && toks[j].text != "(" && toks[j].text != "{{" {
+        j = j + 1
+    }
+    if j >= n || j >= lim {
+        return (0, 0)
+    }
+    let close = skip_pair(toks, j, toks[j].text, ")")
+    if close < 0 {
+        return (0, 0)
+    }
+    return (j + 1, close)
+}
+
+fn b_add_borrow(bc: BCtx, place: string, mutable: bool, borrower: string, line: i64) {
+    let vi = b_find_var(bc, place)
+    if vi < 0 {
+        return
+    }
+    let ml = bc.vars[vi].moved
+    if ml >= 0 {
+        b_diag(bc, "E-MOVE-BORROW", line,
+            "变量 `" + place + "` 在第 " + i64_str(ml)
+            + " 行已被移动，不能借用；处理：先重新绑定或改用 `&` 传参")
+        return
+    }
+    if mutable && !bc.vars[vi].mutable {
+        b_diag(bc, "E-BORROW-MUT-IMMUTABLE", line,
+            "不能可变借用不可变绑定 `" + place + "`；处理：用 `var " + place + "` 声明")
+        return
+    }
+    let bi = b_find_bor(bc, place)
+    if bi >= 0 && (mutable || bc.bor[bi].mutable) {
+        var existing = "不可变借用"
+        if bc.bor[bi].mutable {
+            existing = "可变借用"
+        }
+        var want = "共享"
+        if mutable {
+            want = "可变"
+        }
+        b_diag(bc, "E-BORROW-CONFLICT", line,
+            "变量 `" + place + "` 在第 " + i64_str(bc.bor[bi].line) + " 行已有" + existing
+            + "，不能再" + want + "借用；处理：缩小借用作用域，或改用克隆")
+        return
+    }
+    bc.bor.push(BBor { place: place, mutable: mutable, borrower: borrower, line: line })
+}
+
+fn b_check_use(bc: BCtx, name: string, line: i64) {
+    let vi = b_find_var(bc, name)
+    if vi < 0 {
+        return
+    }
+    let ml = bc.vars[vi].moved
+    if ml >= 0 {
+        b_diag(bc, "E-MOVE-USE", line,
+            "变量 `" + name + "` 在第 " + i64_str(ml)
+            + " 行已被移动，之后不能再次使用；处理：改用借用 `&" + name + "` 或 `.clone()`")
+        return
+    }
+    let bl = b_find_bor_mut(bc, name)
+    if bl >= 0 {
+        b_diag(bc, "E-USE-BORROWED-MUT", line,
+            "变量 `" + name + "` 在第 " + i64_str(bc.bor[bl].line)
+            + " 行被可变借用，借用期间不能直接使用；处理：通过引用访问或缩小借用作用域")
+    }
+}
+
+fn b_move_field(bc: BCtx, base: string, field: string, line: i64) {
+    let vi = b_find_var(bc, base)
+    if vi < 0 {
+        return
+    }
+    let ml = bc.vars[vi].moved
+    if ml >= 0 {
+        b_diag(bc, "E-MOVE-USE", line,
+            "变量 `" + base + "` 在第 " + i64_str(ml) + " 行已被移动，不能移动字段 `" + field + "`")
+        return
+    }
+    let bl = b_find_bor_mut(bc, base)
+    if bl >= 0 {
+        b_diag(bc, "E-MOVE-USE", line,
+            "变量 `" + base + "` 在第 " + i64_str(bc.bor[bl].line)
+            + " 行被可变借用，借用期间不能移动字段 `" + field + "`")
+        return
+    }
+    if b_loop_depth(bc) > 0 && vi < b_loop_base(bc) {
+        b_diag(bc, "E-MOVE-LOOP", line,
+            "变量 `" + base + "` 在循环体内被移动，下一轮迭代会再次使用已移动的值；处理：在循环内重新绑定、改用借用或克隆")
+        return
+    }
+}
+
+fn b_move_var(bc: BCtx, name: string, line: i64) {
+    let vi = b_find_var(bc, name)
+    if vi < 0 {
+        return
+    }
+    if b_copy_ty(bc.vars[vi].ty, bc.structs, bc.aliases, bc.enums, 0) {
+        b_check_use(bc, name, line)
+        return
+    }
+    let ml = bc.vars[vi].moved
+    if ml >= 0 {
+        b_diag(bc, "E-MOVE-USE", line,
+            "变量 `" + name + "` 在第 " + i64_str(ml)
+            + " 行已被移动，之后不能再次使用；处理：改用借用 `&" + name + "` 或 `.clone()`")
+        return
+    }
+    let bi = b_find_bor(bc, name)
+    if bi >= 0 {
+        b_diag(bc, "E-MOVE-BORROWED", line,
+            "变量 `" + name + "` 在第 " + i64_str(bc.bor[bi].line)
+            + " 行被借用，借用期间不能移动；处理：先结束借用或改用克隆")
+        return
+    }
+    if b_loop_depth(bc) > 0 && vi < b_loop_base(bc) {
+        b_diag(bc, "E-MOVE-LOOP", line,
+            "变量 `" + name + "` 在循环体内被移动，下一轮迭代会再次使用已移动的值；处理：在循环内重新绑定、改用借用或克隆")
+        return
+    }
+    bc.vars[vi].moved = line
+}
+
+fn b_is_mut_method(bc: BCtx, name: string) -> bool {
+    var i = 0
+    while i < bc.methods.len() {
+        if bc.methods[i].name == name {
+            return bc.methods[i].mut_self
+        }
+        i = i + 1
+    }
+    return name == "push" || name == "pop" || name == "sort" || name == "reverse"
+        || name == "clear" || name == "copy_from_slice" || name == "push_str"
+        || name == "insert" || name == "remove" || name == "truncate"
+        || name == "resize" || name == "swap" || name == "extend" || name == "fill"
+        || name == "set" || name == "sort_by"
+}
+
+fn b_is_val_method(bc: BCtx, name: string) -> bool {
+    var i = 0
+    while i < bc.methods.len() {
+        if bc.methods[i].name == name {
+            return bc.methods[i].val_self
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn b_method_call(bc: BCtx, base: string, name: string, astart: i64, aend: i64, line: i64) -> i64 {
+    let mark = bc.bor.len()
+    let nxt = b_args(bc, astart, aend, 1)
+    bc.bor.truncate(mark)
+    let vi = b_find_var(bc, base)
+    if vi < 0 {
+        return nxt
+    }
+    let ml = bc.vars[vi].moved
+    if ml >= 0 {
+        b_diag(bc, "E-MOVE-USE", line,
+            "变量 `" + base + "` 在第 " + i64_str(ml) + " 行已被移动，不能调用方法 `" + name + "`")
+        return nxt
+    }
+    if b_is_val_method(bc, name) {
+        b_move_var(bc, base, line)
+        return nxt
+    }
+    let mutating = b_is_mut_method(bc, name)
+    if mutating {
+        if !bc.vars[vi].mutable {
+            b_diag(bc, "E-METHOD-IMMUTABLE", line,
+                "方法 `" + name + "` 需要可变接收者，但 `" + base
+                + "` 是不可变绑定；处理：用 `var " + base + "` 声明")
+        }
+        let bi = b_find_bor(bc, base)
+        if bi >= 0 {
+            var kind = "不可变借用"
+            if bc.bor[bi].mutable {
+                kind = "可变借用"
+            }
+            b_diag(bc, "E-BORROW-CONFLICT", line,
+                "变量 `" + base + "` 在第 " + i64_str(bc.bor[bi].line) + " 行已有" + kind
+                + "，不能调用需要 `&mut self` 的方法 `" + name + "`")
+        }
+    } else {
+        let bl = b_find_bor_mut(bc, base)
+        if bl >= 0 {
+            b_diag(bc, "E-USE-BORROWED-MUT", line,
+                "变量 `" + base + "` 在第 " + i64_str(bc.bor[bl].line)
+                + " 行被可变借用，借用期间不能调用方法 `" + name + "`")
+        }
+    }
+    bc.bor.push(BBor { place: base, mutable: mutating, borrower: "", line: line })
+    return nxt
+}
+
+fn b_place_base(bc: BCtx, i: i64, lim: i64) -> BRes {
+    var k = i
+    if k < lim && bc.toks[k].text == "*" {
+        k = k + 1
+    }
+    if k >= lim || bc.toks[k].kind != "id" {
+        return BRes { name: "", pos: i, ok: false }
+    }
+    let base = bc.toks[k].text
+    k = k + 1
+    var go = true
+    while go && k < lim {
+        let t = bc.toks[k].text
+        if t == "." && k + 1 < lim && bc.toks[k + 1].kind != "(" {
+            k = k + 2
+            continue
+        }
+        if t == "[" {
+            let close = skip_pair(bc.toks, k, "[", "]")
+            if close < 0 {
+                break
+            }
+            b_expr_range(bc, k + 1, close, 0)
+            k = close + 1
+            continue
+        }
+        if t == "?" || t == "." {
+            k = k + 1
+            continue
+        }
+        go = false
+    }
+    return BRes { name: base, pos: k, ok: true }
+}
+
+fn b_args(bc: BCtx, open: i64, lim: i64, mode: i64) -> i64 {
+    if open >= lim || bc.toks[open].text != "(" {
+        return open
+    }
+    let close = skip_pair(bc.toks, open, "(", ")")
+    if close < 0 {
+        return lim
+    }
+    var i = open + 1
+    var start = i
+    var depth = 0
+    while i < close {
+        let t = bc.toks[i].text
+        if t == "(" || t == "[" || t == "{{" {
+            depth = depth + 1
+        }
+        if t == ")" || t == "]" || t == "}}" {
+            depth = depth - 1
+        }
+        if t == "," && depth == 0 {
+            b_expr_range(bc, start, i, mode)
+            start = i + 1
+        }
+        i = i + 1
+    }
+    if start < close {
+        b_expr_range(bc, start, close, mode)
+    }
+    return close + 1
+}
+
+fn b_struct_lit(bc: BCtx, open: i64, lim: i64) -> i64 {
+    let close = skip_pair(bc.toks, open, "{{", "}}")
+    if close < 0 {
+        return lim
+    }
+    var i = open + 1
+    while i < close {
+        if bc.toks[i].kind == "id" {
+            var j = i + 1
+            if j < close && bc.toks[j].text == ":" {
+                j = j + 1
+                let start = j
+                var depth = 0
+                while j < close {
+                    let t = bc.toks[j].text
+                    if t == "(" || t == "[" || t == "{{" {
+                        depth = depth + 1
+                    }
+                    if t == ")" || t == "]" || t == "}}" {
+                        depth = depth - 1
+                    }
+                    if t == "," && depth == 0 {
+                        break
+                    }
+                    j = j + 1
+                }
+                b_expr_range(bc, start, j, 1)
+                i = j
+                continue
+            }
+            let vi = b_find_var(bc, bc.toks[i].text)
+            if vi >= 0 && !b_copy_ty(bc.vars[vi].ty, bc.structs, bc.aliases, bc.enums, 0) {
+                b_move_var(bc, bc.toks[i].text, bc.toks[i].line)
+            } else {
+                b_check_use(bc, bc.toks[i].text, bc.toks[i].line)
+            }
+        }
+        i = i + 1
+    }
+    return close + 1
+}
+
+fn b_postfix_chain(bc: BCtx, i: i64, lim: i64, mode: i64, line: i64,
+    base: string, known: bool) -> i64 {
+    var k = i
+    var cur = base
+    var is_known = known
+    var first = true
+    var go = true
+    while go && k < lim {
+        let t = bc.toks[k].text
+        if t == "." {
+            if k + 2 < lim && bc.toks[k + 1].kind == "id" && bc.toks[k + 2].text == "(" {
+                if is_known {
+                    let nxt = b_method_call(bc, cur, bc.toks[k + 1].text, k + 2, lim, line)
+                    return b_postfix_chain(bc, nxt, lim, 0, line, "", false)
+                }
+                let nxt = b_args(bc, k + 2, lim, 1)
+                k = b_postfix_chain(bc, nxt, lim, 0, line, "", false)
+                continue
+            }
+            if k + 1 < lim {
+                if first && is_known && mode == 1 {
+                    b_move_field(bc, cur, bc.toks[k + 1].text, line)
+                } else if first && is_known {
+                    b_check_use(bc, cur, line)
+                }
+                first = false
+                is_known = false
+                k = k + 2
+                continue
+            }
+            k = k + 1
+            continue
+        }
+        if t == "[" {
+            let close = skip_pair(bc.toks, k, "[", "]")
+            if close < 0 {
+                break
+            }
+            if first && is_known {
+                b_check_use(bc, cur, line)
+            }
+            first = false
+            is_known = false
+            b_expr_range(bc, k + 1, close, 0)
+            k = close + 1
+            continue
+        }
+        if t == "(" {
+            let nxt = b_args(bc, k, lim, 1)
+            k = b_postfix_chain(bc, nxt, lim, 0, line, "", false)
+            continue
+        }
+        if t == "?" {
+            k = k + 1
+            continue
+        }
+        go = false
+    }
+    if first && is_known {
+        if mode == 1 {
+            b_move_var(bc, cur, line)
+        } else {
+            b_check_use(bc, cur, line)
+        }
+    }
+    return k
+}
+
+// 表达式检查；mode=1 表示顶层按值使用（会触发移动）。
+fn b_has_top_binop(bc: BCtx, s: i64, e: i64) -> bool {
+    var i = s
+    var d = 0
+    while i < e {
+        let t = bc.toks[i].text
+        if t == "(" || t == "[" || t == "{{" {
+            d = d + 1
+        }
+        if t == ")" || t == "]" || t == "}}" {
+            d = d - 1
+        }
+        if d == 0 && (t == "+" || t == "-" || t == "*" || t == "/" || t == "%"
+            || t == "==" || t == "!=" || t == "<" || t == ">" || t == "<=" || t == ">="
+            || t == "&&" || t == "||" || t == ".." || t == "..=" || t == "as"
+            || t == "<<" || t == ">>" || t == "&" || t == "|" || t == "^")
+        {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn b_expr_range(bc: BCtx, s: i64, e: i64, mode: i64) {
+    if s >= e {
+        return
+    }
+    let line = bc.toks[s].line
+    let t = bc.toks[s].text
+    let k = bc.toks[s].kind
+    var m = mode
+    if m == 1 && b_has_top_binop(bc, s, e) {
+        m = 0
+    }
+    if t == "&" {
+        var j = s + 1
+        var mutb = false
+        if j < e && bc.toks[j].text == "mut" {
+            mutb = true
+            j = j + 1
+        }
+        let pr = b_place_base(bc, j, e)
+        if pr.ok && pr.name != "" {
+            b_add_borrow(bc, pr.name, mutb, "", line)
+            let _ = b_postfix_chain(bc, pr.pos, e, 0, line, "", false)
+        } else {
+            b_expr_range(bc, j, e, 0)
+        }
+        return
+    }
+    if t == "*" || t == "-" || t == "!" || t == "+" {
+        b_expr_range(bc, s + 1, e, 0)
+        return
+    }
+    if k == "num" || k == "float" || k == "str" || k == "chr" || k == "bool" {
+        let _ = b_postfix_chain(bc, s + 1, e, 0, line, "", false)
+        return
+    }
+    if t == "(" {
+        let close = skip_pair(bc.toks, s, "(", ")")
+        if close < 0 {
+            return
+        }
+        b_expr_range(bc, s + 1, close, 0)
+        let _ = b_postfix_chain(bc, close + 1, e, 0, line, "", false)
+        return
+    }
+    if t == "[" {
+        let close = skip_pair(bc.toks, s, "[", "]")
+        if close < 0 {
+            return
+        }
+        var i = s + 1
+        var st = i
+        var d = 0
+        while i < close {
+            let tt = bc.toks[i].text
+            if tt == "(" || tt == "[" || tt == "{{" {
+                d = d + 1
+            }
+            if tt == ")" || tt == "]" || tt == "}}" {
+                d = d - 1
+            }
+            if tt == "," && d == 0 {
+                b_expr_range(bc, st, i, 1)
+                st = i + 1
+            }
+            i = i + 1
+        }
+        if st < close {
+            b_expr_range(bc, st, close, 1)
+        }
+        let _ = b_postfix_chain(bc, close + 1, e, 0, line, "", false)
+        return
+    }
+    if t == "{{" {
+        let close = skip_pair(bc.toks, s, "{{", "}}")
+        if close < 0 {
+            return
+        }
+        b_block(bc, s + 1, close, false)
+        let _ = b_postfix_chain(bc, close + 1, e, 0, line, "", false)
+        return
+    }
+    if t == "|" {
+        var j = s + 1
+        while j < e && bc.toks[j].text != "|" && bc.toks[j].text != "||" {
+            j = j + 1
+        }
+        j = j + 1
+            b_expr_range(bc, j, e, 0)
+            return
+    }
+    if k != "id" {
+        return
+    }
+    var j = s + 1
+    var full = t
+    while j + 1 < e && bc.toks[j].text == "::" && bc.toks[j + 1].kind == "id" {
+        full = full + "::" + bc.toks[j + 1].text
+        j = j + 2
+    }
+    if j < e && bc.toks[j].text == "(" {
+        let nxt = b_args(bc, j, e, 1)
+        let _ = b_postfix_chain(bc, nxt, e, 0, line, "", false)
+        return
+    }
+    if j < e && bc.toks[j].text == "{{" {
+        let nxt = b_struct_lit(bc, j, e)
+        let _ = b_postfix_chain(bc, nxt, e, 0, line, "", false)
+        return
+    }
+    let vi = b_find_var(bc, full)
+    if vi >= 0 {
+        b_postfix_chain(bc, j, e, m, line, full, true)
+        return
+    }
+    // 未知标识符（函数/常量/枚举变体）：消费其后可能存在的负载参数。
+    if j < e && bc.toks[j].text == "::" {
+        let nxt = b_postfix_chain(bc, j, e, 0, line, "", false)
+        return
+    }
+    let _ = b_postfix_chain(bc, j, e, m, line, "", false)
+}
+
+fn b_bind_pat_names(bc: BCtx, s: i64, e: i64, mutable: bool) {
+    var i = s
+    while i < e {
+        let t = bc.toks[i]
+        if t.kind == "id" {
+            let nm = t.text
+            if nm != "Some" && nm != "None" && nm != "Ok" && nm != "Err"
+                && nm != "true" && nm != "false" && nm != "_" && nm != "as"
+            {
+                if b_find_var(bc, nm) < 0 {
+                    bc.vars.push(BVar {
+                        name: nm, ty: "any", mutable: mutable, local: true,
+                        moved: -1, decl: bc.toks[s].line, lt: "", origin: "", orig_local: false, orig_lt: "",
+                    })
+                }
+            }
+        }
+        i = i + 1
+    }
+}
+
+fn b_cont_tok(t: string) -> bool {
+    return t == "." || t == "?" || t == "::" || t == "+" || t == "-" || t == "*"
+        || t == "/" || t == "%" || t == "==" || t == "!=" || t == "<" || t == ">"
+        || t == "<=" || t == ">=" || t == "&&" || t == "||" || t == ".." || t == "..="
+        || t == "," || t == "=" || t == "+=" || t == "-=" || t == "*=" || t == "/="
+        || t == "%=" || t == "->" || t == "=>" || t == "as" || t == "else" || t == "mut"
+}
+
+fn b_new_stmt(bc: BCtx, j: i64) -> bool {
+    if j <= 0 || j >= bc.toks.len() {
+        return false
+    }
+    if bc.toks[j].line <= bc.toks[j - 1].line {
+        return false
+    }
+    return !b_cont_tok(bc.toks[j].text)
+}
+
+fn b_stmt_let(bc: BCtx, i: i64, lim: i64) -> i64 {
+    let line = bc.toks[i].line
+    let is_var = bc.toks[i].text == "var"
+    var j = i + 1
+    var eq = -1
+    var colon = -1
+    var depth = 0
+    while j < lim {
+        let t = bc.toks[j].text
+        if t == "(" || t == "[" || t == "{{" || t == "<" {
+            depth = depth + 1
+        }
+        if t == ")" || t == "]" || t == "}}" || t == ">" {
+            depth = depth - 1
+        }
+        if depth == 0 && t == "=" && eq < 0 {
+            eq = j
+        }
+        if depth == 0 && t == ":" && colon < 0 && eq < 0 {
+            colon = j
+        }
+        if depth == 0 && (t == ";" || t == "}}" || b_new_stmt(bc, j)) {
+            break
+        }
+        j = j + 1
+    }
+    var vstart = eq + 1
+    var vend = j
+    if j < lim && bc.toks[j].text == ";" {
+        j = j + 1
+    }
+    // 直接绑定借用：let r = &x / var r = &mut x
+    var borrow_name = ""
+    if eq >= 0 && vstart < vend && bc.toks[vstart].text == "&" {
+        var q = vstart + 1
+        var mutb = false
+        if q < vend && bc.toks[q].text == "mut" {
+            mutb = true
+            q = q + 1
+        }
+        let pr = b_place_base(bc, q, vend)
+        if pr.ok && pr.name != "" {
+            // 找到绑定名（模式首个标识符）
+            var pi = i + 1
+            while pi < eq {
+                if bc.toks[pi].kind == "id" {
+                    borrow_name = bc.toks[pi].text
+                    break
+                }
+                pi = pi + 1
+            }
+            b_add_borrow(bc, pr.name, mutb, borrow_name, line)
+        }
+    }
+    if eq >= 0 {
+        if borrow_name != "" {
+            let p2 = b_place_base(bc, vstart + 1, vend)
+            let _ = b_postfix_chain(bc, p2.pos, vend, 0, line, "", false)
+        } else {
+            b_expr_range(bc, vstart, vend, 1)
+        }
+    }
+    var bty = "any"
+    if colon >= 0 && colon < eq {
+        bty = join_toks(bc.toks, colon + 1, eq)
+    } else if eq >= 0 && b_copy_expr(bc, vstart, vend) {
+        bty = "i64"
+    }
+    if borrow_name == "" {
+        var pend = colon
+        if pend < 0 {
+            pend = eq
+        }
+        if pend < 0 {
+            pend = j
+        }
+        let vbase = bc.vars.len()
+        b_bind_pat_names(bc, i + 1, pend, is_var)
+        var vi2 = vbase
+        while vi2 < bc.vars.len() {
+            bc.vars[vi2].ty = bty
+            vi2 = vi2 + 1
+        }
+    }
+    if borrow_name != "" {
+        let vi = b_find_var(bc, borrow_name)
+        if vi >= 0 {
+            bc.vars[vi].ty = bty
+            bc.vars[vi].mutable = is_var
+        } else {
+            bc.vars.push(BVar {
+                name: borrow_name, ty: bty, mutable: is_var, local: true,
+                moved: -1, decl: line, lt: "", origin: "", orig_local: false, orig_lt: "",
+            })
+        }
+    }
+    return j
+}
+
+fn b_stmt_return(bc: BCtx, i: i64, lim: i64) -> i64 {
+    let line = bc.toks[i].line
+    var j = i + 1
+    while j < lim && bc.toks[j].text != ";" && bc.toks[j].text != "}}" {
+        j = j + 1
+    }
+    if j > i + 1 && bc.closure_depth == 0 {
+        b_expr_range(bc, i + 1, j, 1)
+        b_check_return(bc, i + 1, j, line)
+    }
+    if j < lim && bc.toks[j].text == ";" {
+        j = j + 1
+    }
+    return j
+}
+
+fn b_check_return(bc: BCtx, s: i64, e: i64, line: i64) {
+    let rt = split_ty(bc.ret)
+    if !rt.base.starts_with("&") && !bc.ret.contains("&") {
+        return
+    }
+    let lt = b_lt_of(bc.ret)
+    if lt != "" && !has_str(bc.lifetimes, lt) {
+        return
+    }
+    if s >= e {
+        return
+    }
+    if bc.toks[s].text == "&" {
+        var q = s + 1
+        if q < e && bc.toks[q].text == "mut" {
+            q = q + 1
+        }
+        let pr = b_place_base(bc, q, e)
+        if pr.ok && pr.name != "" {
+            let vi = b_find_var(bc, pr.name)
+            var local = true
+            if vi >= 0 {
+                local = bc.vars[vi].local
+            }
+            if local {
+                b_diag(bc, "E-BORROW-ESCAPE", line,
+                    "返回了对局部变量 `" + pr.name
+                    + "` 的引用，函数返回后引用会悬垂；处理：返回拥有所有权的值或让调用方传入引用")
+                return
+            }
+        } else {
+            b_diag(bc, "E-BORROW-ESCAPE", line,
+                "返回了对临时值的引用，函数返回后引用会悬垂；处理：把值绑定到调用方持有的变量")
+            return
+        }
+    } else if bc.toks[s].kind == "id" {
+        let nm = bc.toks[s].text
+        let vi = b_find_var(bc, nm)
+        if vi >= 0 {
+            if bc.vars[vi].orig_local {
+                b_diag(bc, "E-BORROW-ESCAPE", line,
+                    "返回了对局部变量 `" + bc.vars[vi].origin
+                    + "` 的引用，函数返回后引用会悬垂；处理：返回拥有所有权的值或让调用方传入引用")
+                return
+            }
+            var src = bc.vars[vi].origin
+            var slt = bc.vars[vi].orig_lt
+            if src == "" {
+                src = nm
+                slt = bc.vars[vi].lt
+            }
+            if lt != "" && bc.vars[vi].origin != "" && slt != lt {
+                var shown = "'" + slt
+                if slt == "" {
+                    shown = "（未标注）"
+                }
+                b_diag(bc, "E-LIFETIME-MISMATCH", line,
+                    "返回引用的生命周期 `'" + lt + "` 与来源 `" + src
+                    + "` 的借用 " + shown + " 不一致；处理：为来源参数标注 `'" + lt
+                    + "` 或调整返回生命周期")
+                return
+            }
+            return
+        }
+    }
+}
+
+fn b_assign(bc: BCtx, ts: i64, te: i64, op: string, vs: i64, ve: i64, line: i64) {
+    let base = b_place_base(bc, ts, te)
+    if !base.ok || base.name == "" {
+        b_expr_range(bc, vs, ve, 1)
+        return
+    }
+    let name = base.name
+    let vi = b_find_var(bc, name)
+    if vi < 0 {
+        b_expr_range(bc, vs, ve, 1)
+        return
+    }
+    if op != "=" && bc.vars[vi].moved >= 0 {
+        b_diag(bc, "E-MOVE-USE", line,
+            "变量 `" + name + "` 在第 " + i64_str(bc.vars[vi].moved)
+            + " 行已被移动，不能做 `" + op + "` 赋值")
+    }
+    let is_field = base.pos > b_place_base_end(bc, ts, name)
+    let bi = b_find_bor(bc, name)
+    if is_field {
+        if !bc.vars[vi].mutable {
+            b_diag(bc, "E-ASSIGN-IMMUTABLE", line,
+                "`" + name + "` 是不可变绑定，不能修改其字段/元素；处理：用 `var " + name + "` 声明")
+        }
+        if bi >= 0 {
+            b_diag(bc, "E-ASSIGN-BORROWED", line,
+                "变量 `" + name + "` 在第 " + i64_str(bc.bor[bi].line)
+                + " 行被借用，借用期间不能修改")
+        }
+    } else {
+        if bi >= 0 {
+            b_diag(bc, "E-ASSIGN-BORROWED", line,
+                "变量 `" + name + "` 在第 " + i64_str(bc.bor[bi].line)
+                + " 行被借用，借用期间不能赋值")
+        }
+        if vs < ve && bc.toks[vs].text == "&" {
+            var q = vs + 1
+            var mutb = false
+            if q < ve && bc.toks[q].text == "mut" {
+                mutb = true
+                q = q + 1
+            }
+            let pr = b_place_base(bc, q, ve)
+            if pr.ok && pr.name != "" {
+                b_add_borrow(bc, pr.name, mutb, name, line)
+                bc.vars[vi].moved = -1
+                let _ = b_postfix_chain(bc, pr.pos, ve, 0, line, "", false)
+                return
+            }
+        }
+    }
+    b_expr_range(bc, vs, ve, 1)
+    bc.vars[vi].moved = -1
+}
+
+fn b_place_base_end(bc: BCtx, ts: i64, name: string) -> i64 {
+    if ts < bc.toks.len() && bc.toks[ts].text == "*" {
+        return ts + 2
+    }
+    return ts + 1
+}
+
+fn b_stmt_expr(bc: BCtx, i: i64, lim: i64) -> i64 {
+    let line = bc.toks[i].line
+    var j = i
+    var depth = 0
+    var op_pos = -1
+    var op_txt = ""
+    while j < lim {
+        let t = bc.toks[j].text
+        if t == "(" || t == "[" || t == "{{" {
+            depth = depth + 1
+        }
+        if t == ")" || t == "]" || t == "}}" {
+            if depth == 0 {
+                break
+            }
+            depth = depth - 1
+        }
+        if depth == 0 && (t == ";" || t == "}" || t == "}}" || (j > i && b_new_stmt(bc, j))) {
+            break
+        }
+        if depth == 0 && op_pos < 0 && (t == "=" || t == "+=" || t == "-=" || t == "*="
+            || t == "/=" || t == "%=")
+        {
+            op_pos = j
+            op_txt = t
+        }
+        j = j + 1
+    }
+    if op_pos >= 0 {
+        b_assign(bc, i, op_pos, op_txt, op_pos + 1, j, line)
+    } else {
+        b_expr_range(bc, i, j, 0)
+    }
+    b_end_stmt(bc, line)
+    if j < lim && bc.toks[j].text == ";" {
+        return j + 1
+    }
+    if j <= i {
+        return i + 1
+    }
+    return j
+}
+
+fn b_find_header_block(bc: BCtx, start: i64, lim: i64) -> i64 {
+    var i = start
+    var d = 0
+    while i < lim {
+        let t = bc.toks[i].text
+        if t == "(" || t == "[" || t == "<" {
+            d = d + 1
+        }
+        if t == ")" || t == "]" || t == ">" {
+            d = d - 1
+        }
+        if d == 0 && t == "{{" {
+            return i
+        }
+        if d == 0 && (t == ";" || t == "=>") {
+            return -1
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+fn b_bind_header(bc: BCtx, kw: string, start: i64, block: i64, is_loop: bool) {
+    let line = bc.toks[start].line
+    var i = start + 1
+    if kw == "for" {
+        var eq = -1
+        var inpos = -1
+        var j = i
+        while j < block {
+            let t = bc.toks[j].text
+            if t == "in" {
+                inpos = j
+            }
+            if t == ":=" {
+                eq = j
+            }
+            j = j + 1
+        }
+        if eq >= 0 {
+            // C 风格 for init; cond; step
+            var semi1 = -1
+            var semi2 = -1
+            j = eq + 1
+            while j < block {
+                if bc.toks[j].text == ";" {
+                    if semi1 < 0 {
+                        semi1 = j
+                    } else if semi2 < 0 {
+                        semi2 = j
+                    }
+                }
+                j = j + 1
+            }
+            if semi1 >= 0 {
+                b_expr_range(bc, eq + 1, semi1, 0)
+            }
+            if semi1 >= 0 && semi2 >= 0 {
+                b_expr_range(bc, semi1 + 1, semi2, 0)
+                b_expr_range(bc, semi2 + 1, block, 0)
+            }
+            b_bind_pat_names(bc, i, eq, true)
+            return
+        }
+        if inpos >= 0 {
+            b_expr_range(bc, inpos + 1, block, 1)
+            b_drop_temp(bc)
+            b_bind_pat_names(bc, i, inpos, false)
+            return
+        }
+    }
+    var letpos = -1
+    var eq = -1
+    var j = i
+    while j < block {
+        if bc.toks[j].text == "let" && letpos < 0 {
+            letpos = j
+        }
+        if bc.toks[j].text == "=" {
+            eq = j
+        }
+        j = j + 1
+    }
+    if letpos >= 0 && eq >= 0 {
+        b_expr_range(bc, eq + 1, block, 1)
+        b_drop_temp(bc)
+        b_bind_pat_names(bc, letpos + 1, eq, false)
+        return
+    }
+    b_expr_range(bc, i, block, 0)
+    b_drop_temp(bc)
+    b_end_stmt(bc, line)
+}
+
+fn b_stmt_ctrl(bc: BCtx, i: i64, lim: i64) -> i64 {
+    let kw = bc.toks[i].text
+    let block = b_find_header_block(bc, i + 1, lim)
+    if block < 0 {
+        return b_stmt_expr(bc, i, lim)
+    }
+    let bclose = skip_pair(bc.toks, block, "{{", "}}")
+    if bclose < 0 {
+        return lim
+    }
+    let is_loop = kw == "while" || kw == "for"
+    b_push_scope(bc)
+    if is_loop {
+        bc.loop_depth.push(1)
+        bc.loop_base.push(bc.vars.len())
+    }
+    b_bind_header(bc, kw, i, block, is_loop)
+    if kw == "if" {
+        let snap = b_clone_vars(bc.vars)
+        b_block(bc, block + 1, bclose, false)
+        b_set_vars(bc, snap)
+    } else {
+        b_block(bc, block + 1, bclose, is_loop)
+    }
+    if is_loop {
+        bc.loop_depth.truncate(bc.loop_depth.len() - 1)
+        bc.loop_base.truncate(bc.loop_base.len() - 1)
+    }
+    b_pop_scope(bc)
+    var k = bclose + 1
+    if k < lim && bc.toks[k].text == "else" {
+        k = k + 1
+        if k < lim && bc.toks[k].text == "if" {
+            return b_stmt_ctrl(bc, k, lim)
+        }
+        let eb = b_find_header_block(bc, k, lim)
+        if eb >= 0 {
+            let ec = skip_pair(bc.toks, eb, "{{", "}}")
+            if ec >= 0 {
+                b_block(bc, eb + 1, ec, false)
+                return ec + 1
+            }
+        }
+    }
+    return k
+}
+
+fn b_stmt_match(bc: BCtx, i: i64, lim: i64) -> i64 {
+    let block = b_find_header_block(bc, i + 1, lim)
+    if block < 0 {
+        return b_stmt_expr(bc, i, lim)
+    }
+    let bclose = skip_pair(bc.toks, block, "{{", "}}")
+    if bclose < 0 {
+        return lim
+    }
+    b_expr_range(bc, i + 1, block, 1)
+    b_drop_temp(bc)
+    let base = bc.vars
+    var k = block + 1
+    while k < bclose {
+        if bc.toks[k].text == "," || bc.toks[k].text == ";" {
+            k = k + 1
+            continue
+        }
+        let arrow = b_find_header_block(bc, k, bclose)
+        if arrow < 0 {
+            break
+        }
+        b_set_vars(bc, b_clone_vars(base))
+        b_push_scope(bc)
+        b_bind_pat_names(bc, k, arrow, false)
+        let ab = b_find_header_block(bc, arrow + 1, bclose)
+        if ab >= 0 {
+            let ac = skip_pair(bc.toks, ab, "{{", "}}")
+            if ac >= 0 {
+                b_block(bc, ab + 1, ac, false)
+                k = ac + 1
+            } else {
+                b_expr_range(bc, arrow + 1, bclose, 1)
+                k = bclose
+            }
+        } else {
+            var e = arrow + 1
+            while e < bclose && bc.toks[e].text != "," && bc.toks[e].text != ";" {
+                e = e + 1
+            }
+            b_expr_range(bc, arrow + 1, e, 1)
+            k = e + 1
+        }
+        b_pop_scope(bc)
+    }
+    b_set_vars(bc, b_clone_vars(base))
+    return bclose + 1
+}
+
+fn b_block(bc: BCtx, start: i64, end: i64, is_loop: bool) {
+    b_push_scope(bc)
+    var i = start
+    while i < end {
+        let t = bc.toks[i].text
+        if t == ";" || t == "," || t == "}}" || t == "}" {
+            i = i + 1
+            continue
+        }
+        if t == "{{" {
+            let c = skip_pair(bc.toks, i, "{{", "}}")
+            if c < 0 {
+                break
+            }
+            b_block(bc, i + 1, c, is_loop)
+            i = c + 1
+            continue
+        }
+        if t == "let" || t == "var" {
+            let line = bc.toks[i].line
+                    i = b_stmt_let(bc, i, end)
+                    b_end_stmt(bc, line)
+            continue
+        }
+        if t == "return" {
+            i = b_stmt_return(bc, i, end)
+            continue
+        }
+        if t == "if" || t == "while" || t == "for" {
+            i = b_stmt_ctrl(bc, i, end)
+            continue
+        }
+        if t == "match" {
+            i = b_stmt_match(bc, i, end)
+            continue
+        }
+        if t.starts_with("@") || t == "pub" || t == "mut" || t == "unsafe" {
+            i = i + 1
+            continue
+        }
+        i = b_stmt_expr(bc, i, end)
+    }
+    b_pop_scope(bc)
+}
+
+fn b_check_fn_lifetimes(bc: BCtx, fn_line: i64, params: Vec<string>, pnames: Vec<string>,
+    has_self: bool, mut_self: bool, ret: string) {
+    var seen: Vec<string> = Vec::new()
+    var i = 0
+    if has_self {
+        if mut_self {
+            bc.vars.push(BVar {
+                name: "self", ty: "&self", mutable: true, local: false,
+                moved: -1, decl: fn_line, lt: "", origin: "", orig_local: false, orig_lt: "",
+            })
+        } else {
+            bc.vars.push(BVar {
+                name: "self", ty: "&self", mutable: false, local: false,
+                moved: -1, decl: fn_line, lt: "", origin: "", orig_local: false, orig_lt: "",
+            })
+        }
+    }
+    i = 0
+    while i < pnames.len() {
+        if pnames[i] != "" {
+            let pt = params[i]
+            let is_ref = pt.starts_with("&")
+            let lt = b_lt_of(pt)
+            if lt != "" && !has_str(bc.lifetimes, lt) {
+                seen.push(lt)
+            }
+            var pty = pt
+            let pc = pt.find(":")
+            if pc.is_some() {
+                pty = pt.slice(pc.unwrap() + 1, pt.len()).trim()
+            }
+            bc.vars.push(BVar {
+                name: pnames[i], ty: pty, mutable: is_ref,
+                local: false, moved: -1, decl: fn_line, lt: lt,
+                origin: pnames[i], orig_local: false, orig_lt: lt,
+            })
+        }
+        i = i + 1
+    }
+    i = 0
+    while i < seen.len() {
+        b_diag(bc, "E-LIFETIME-UNDECLARED", fn_line,
+            "参数类型使用了未声明的生命周期 `'" + seen[i]
+            + "`；处理：在函数泛型参数中声明 `'" + seen[i] + "`")
+        i = i + 1
+    }
+    let rt = split_ty(ret)
+    if !rt.base.starts_with("&") {
+        return
+    }
+    let rlt = b_lt_of(ret)
+    if rlt == "static" || rlt == "" {
+        return
+    }
+    if !has_str(bc.lifetimes, rlt) {
+        b_diag(bc, "E-LIFETIME-UNDECLARED", fn_line,
+            "返回类型使用了未声明的生命周期 `'" + rlt
+            + "`；处理：在函数泛型参数中声明 `'" + rlt + "`")
+        return
+    }
+    var bound = false
+    i = 0
+    while i < bc.vars.len() {
+        if bc.vars[i].lt == rlt && bc.vars[i].origin != "" {
+            bound = true
+        }
+        i = i + 1
+    }
+    if !bound {
+        b_diag(bc, "E-LIFETIME-UNBOUND", fn_line,
+            "返回生命周期 `'" + rlt
+            + "` 没有出现在任何输入引用参数上；处理：为来源参数标注 `&'" + rlt
+            + "` 或缩短返回生命周期")
+    }
+}
+
+fn collect_last_uses(bc: BCtx, s: i64, e: i64) {
+    var i = s
+    while i < e {
+        let t = bc.toks[i]
+        if t.kind == "id" {
+            bc.uses.push(t.text)
+            bc.ulines.push(t.line)
+        }
+        i = i + 1
+    }
+}
+
+fn check_borrow_module(toks: Vec<Tok>, structs: Vec<StructDef>, aliases: Vec<AliasDef>,
+    enums: Vec<EnumDef>, methods: Vec<MethodDef>, fns: Vec<FnSig>, consts: Vec<ConstDef>,
+    diags: Vec<Diag>) {
+    var out: Vec<Diag> = Vec::new()
+    var i = 0
+    let n = toks.len()
+    while i < n {
+        if toks[i].text == "fn" {
+            let sr = parse_sig(toks, i, aliases)
+            if sr.ok {
+                var bc = BCtx {
+                    toks: toks, structs: structs, aliases: aliases, enums: enums,
+                    methods: methods, fns: fns, consts: consts,
+                    vars: Vec::new(), bor: Vec::new(), scopes: Vec::new(),
+                    bscopes: Vec::new(), uses: Vec::new(), ulines: Vec::new(),
+                    lifetimes: sr.sig.lifetimes, ret: sr.sig.raw_ret,
+                    line: 0, label: "fn " + sr.sig.name, loop_depth: Vec::new(),
+                    loop_base: Vec::new(), closure_depth: 0, out: out,
+                }
+                collect_last_uses(bc, sr.sig.bstart, sr.sig.bend)
+                b_check_fn_lifetimes(bc, sr.sig.line, sr.sig.raw_params, sr.sig.pnames,
+                    sr.sig.has_self, sr.sig.mut_self, sr.sig.raw_ret)
+                b_block(bc, sr.sig.bstart, sr.sig.bend, false)
+                out = bc.out
+                i = sr.pos
+                continue
+            }
+        }
+        if toks[i].text == "impl" {
+            var impl_owner = "?"
+            var oi = i + 1
+            if oi < n && toks[oi].text == "<" {
+                let gc = skip_pair(toks, oi, "<", ">")
+                if gc >= 0 {
+                    oi = gc + 1
+                }
+            }
+            if oi < n && toks[oi].kind == "id" {
+                impl_owner = toks[oi].text
+            }
+            var j = i + 1
+            while j < n && toks[j].text != "{{" {
+                j = j + 1
+            }
+            let bclose = skip_pair(toks, j, "{{", "}}")
+            if bclose < 0 {
+                break
+            }
+            var k = j + 1
+            while k < bclose {
+                if toks[k].text == "fn" {
+                    let sr = parse_sig(toks, k, aliases)
+                    if sr.ok {
+                        var bc = BCtx {
+                            toks: toks, structs: structs, aliases: aliases, enums: enums,
+                            methods: methods, fns: fns, consts: consts,
+                            vars: Vec::new(), bor: Vec::new(), scopes: Vec::new(),
+                            bscopes: Vec::new(), uses: Vec::new(), ulines: Vec::new(),
+                            lifetimes: sr.sig.lifetimes, ret: sr.sig.raw_ret,
+                            line: 0, label: "impl " + impl_owner + "::" + sr.sig.name, loop_depth: Vec::new(),
+                            loop_base: Vec::new(), closure_depth: 0, out: out,
+                        }
+                        collect_last_uses(bc, sr.sig.bstart, sr.sig.bend)
+                        b_check_fn_lifetimes(bc, sr.sig.line, sr.sig.raw_params, sr.sig.pnames,
+                            sr.sig.has_self, sr.sig.mut_self, sr.sig.raw_ret)
+                        b_block(bc, sr.sig.bstart, sr.sig.bend, false)
+                        out = bc.out
+                        k = sr.pos
+                        continue
+                    }
+                }
+                k = k + 1
+            }
+            i = bclose + 1
+            continue
+        }
+        i = i + 1
+    }
+    for d in out {
+        diags.push(d)
+    }
+}
+
+fn borrow_enabled(path: string, src: string) -> bool {
+    if ext_of(path) == "linx" {
+        return false
+    }
+    let p = src.find("@tier(")
+    if p.is_none() {
+        return true
+    }
+    let rest = src.slice(p.unwrap(), src.len())
+    let q = rest.find(")")
+    if q.is_none() {
+        return true
+    }
+    return !rest.slice(0, q.unwrap()).contains("base")
+}
+
 fn main() {
     let argv = args()
     if argv.len() < 1 {
@@ -5461,6 +7165,9 @@ fn main() {
             }
             for m in methods {
                 check_method_body(toks, fns, decls, deps, structs, aliases, methods, enums, consts, m, diags)
+            }
+            if borrow_enabled(path, src) {
+                check_borrow_module(toks, structs, aliases, enums, methods, fns, consts, diags)
             }
         }
         Err(e) => {

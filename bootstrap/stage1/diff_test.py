@@ -26,6 +26,11 @@ Stage 1 输出格式为 "<line> <CODE> <message>"。
   `let`/`var` 解构（含元组/结构体/枚举/字面量模式与可变解构）、`if let`/`while let`、
   C 风格 `for i := ...` 与 for-in 模式解构、`Some`/`Ok`/`Err`/`Vec::new` 等构造类型、
   match 分支逗号可省略、结构体模式字段检查。
+第七批（无新增错误码，扩充 6 个夹具）：泛型函数/结构体/枚举/impl 方法体：
+  类型参数刚性（与 `Ty::Param` 的 `T`/`U` 显示一致）、调用点以 fresh 推断变量
+  实例化泛型参数、泛型结构体字面量与字段访问及结构体模式替换、泛型枚举构造与
+  枚举模式替换、泛型 impl（含具体实例 impl、`impl Trait for T`、方法自身泛型）
+  方法体检查与方法调用实例化。
 
 用法：
     python bootstrap/stage1/diff_test.py
@@ -397,6 +402,143 @@ BAD_FIXTURES = {
         '    println("{x} {y} {a} {b} {k} {k2} {z2}")\n'
         '}\n'
     ),
+    # 第七批：泛型函数（类型参数刚性与调用点 fresh 推断变量实例化）。
+    "genericfn7.linx": (
+        'module genericfn7\n'
+        'fn id<T>(x: T) -> T {\n    return x\n}\n'
+        'fn bad<T>(x: T) -> i64 {\n    return x\n}\n'
+        'fn pick<T>(a: T, b: T) -> T {\n    return a\n}\n'
+        'fn two<T, U>(a: T, b: U) -> T {\n    return b\n}\n'
+        'fn addone<T>(x: T) -> T {\n    return x + 1\n}\n'
+        'fn main() {\n'
+        '    let a = id(1)\n'
+        '    let b = id("s")\n'
+        '    let c = pick(1, "s")\n'
+        '    let d = pick(1, 2)\n'
+        '    let e: i64 = b\n'
+        '    let f = id(1, 2)\n'
+        '    let g = two(1, "s")\n'
+        '    let h = addone("s")\n'
+        '}\n'
+    ),
+    # 第七批：泛型结构体字面量/字段访问与泛型参数替换。
+    "genericstruct7.linx": (
+        'module genericstruct7\n'
+        'struct Box<T> {\n    v: T,\n}\n'
+        'struct Pair<A, B> {\n    a: A,\n    b: B,\n}\n'
+        'fn unbox<T>(b: Box<T>) -> T {\n    return b.v\n}\n'
+        'fn main() {\n'
+        '    let b = Box { v: 1 }\n'
+        '    let a = b.v\n'
+        '    let x = b.v + "s"\n'
+        '    let p = Pair { a: 1, b: "s" }\n'
+        '    let y = p.a + "s"\n'
+        '    let z = p.c\n'
+        '    let q = Box { w: 3 }\n'
+        '    let r = Box { }\n'
+        '    let t = Box { v: "s" }\n'
+        '    let u = t.v + 1\n'
+        '    let w = unbox(Box { v: 2 })\n'
+        '    let w2: string = w\n'
+        '    let w3 = unbox(5)\n'
+        '}\n'
+    ),
+    # 第七批：泛型 impl（含具体实例 impl）方法体检查与方法调用实例化。
+    "genericimpl7.linx": (
+        'module genericimpl7\n'
+        'struct Box<T> {\n    v: T,\n}\n'
+        'impl<T> Box<T> {\n'
+        '    fn get(self) -> T {\n        return self.v\n    }\n'
+        '    fn bad(self) -> i64 {\n        return self.v\n    }\n'
+        '    fn put(&mut self, x: T) {\n        self.v = x\n        self.v = 1\n    }\n'
+        '    fn same(self, x: T) -> T {\n        return x\n    }\n}\n'
+        'impl Box<i64> {\n'
+        '    fn only_i64(self) -> i64 {\n        return self.v\n    }\n'
+        '    fn nope(self) -> string {\n        return self.v\n    }\n}\n'
+        'fn main() {\n'
+        '    let b = Box { v: 1 }\n'
+        '    let a = b.get()\n'
+        '    let c: string = a\n'
+        '    let d = b.same("s")\n'
+        '    let e = b.same(1, 2)\n'
+        '    let f = b.only_i64()\n'
+        '    let g = b.only_i64() + "s"\n'
+        '    var h = Box { v: "s" }\n'
+        '    h.put(1)\n'
+        '    h.put("s")\n'
+        '    let i = h.get()\n'
+        '    let j = h.only_i64()\n'
+        '}\n'
+    ),
+    # 第七批：泛型枚举构造/字段字面量与模式绑定替换。
+    "genericenum7.linx": (
+        'module genericenum7\n'
+        'enum Maybe<T> {\n    Nothing,\n    Just(T),\n    Wrap { v: T },\n}\n'
+        'fn get_or<T>(m: Maybe<T>, d: T) -> T {\n    match m {\n'
+        '        Maybe::Nothing => d,\n        Maybe::Just(x) => x,\n'
+        '        Maybe::Wrap { v } => v,\n    }\n}\n'
+        'fn main() {\n'
+        '    let a = Maybe::Just(1)\n'
+        '    let b: Maybe<string> = Maybe::Just("s")\n'
+        '    let c = Maybe::Just(1)\n'
+        '    let d: Maybe<string> = c\n'
+        '    let e = Maybe::Nothing\n'
+        '    let f: Maybe<i64> = Maybe::Nothing\n'
+        '    let g = Maybe::Wrap { v: 1 }\n'
+        '    let h = Maybe::Wrap { v: "s" }\n'
+        '    let j = get_or(Maybe::Just(1), 2)\n'
+        '    let k: Maybe<i64> = Maybe::Just("s")\n'
+        '    let l = Maybe::Just(1, 2)\n'
+        '    let m: Maybe<i64> = Maybe::Just(1)\n'
+        '    match m {\n'
+        '        Maybe::Just(v) => { let s = v + "s" }\n'
+        '        Maybe::Wrap { v } => { let s2 = v + "s" }\n'
+        '        Maybe::Nothing => {}\n'
+        '    }\n'
+        '}\n'
+    ),
+    # 第七批：泛型方法自身类型参数、trait impl 泛型、嵌套泛型与函数类型泛型。
+    "genericadv7.linx": (
+        'module genericadv7\n'
+        'struct Box<T> {\n    v: T,\n}\n'
+        'enum Maybe<T> {\n    Nothing,\n    Just(T),\n    Wrap { v: T },\n}\n'
+        'trait Show {\n    fn show(self) -> string;\n}\n'
+        'impl<T> Show for Box<T> {\n'
+        '    fn show(self) -> string {\n        return "box"\n    }\n}\n'
+        'impl<T> Box<T> {\n'
+        '    fn map_it<U>(self, x: U) -> U {\n        return x\n    }\n'
+        '    fn swap(self, other: Box<T>) -> Box<T> {\n        return other\n    }\n}\n'
+        'fn pair<T>(x: T) -> (T, T) {\n    return (x, x)\n}\n'
+        'fn twice<T>(x: T) -> T {\n    return id(x)\n}\n'
+        'fn id<U>(x: U) -> U {\n    return x\n}\n'
+        'fn apply<T>(f: fn(T) -> T, x: T) -> T {\n    return f(x)\n}\n'
+        'fn wrap2<T>(x: T) -> Box<Box<T>> {\n    return Box { v: Box { v: x } }\n}\n'
+        'fn main() {\n'
+        '    let b = Box { v: 1 }\n'
+        '    let t = b.map_it("s")\n'
+        '    let t2: i64 = b.map_it("s")\n'
+        '    let b2 = b.swap(Box { v: 2 })\n'
+        '    let b3 = b.swap(Box { v: "s" })\n'
+        '    let p = pair(1)\n'
+        '    let p2: (i64, string) = p\n'
+        '    let w = twice("s")\n'
+        '    let w2: i64 = w\n'
+        '    let a = apply(|n: i64| n + 1, 2)\n'
+        '    let a2 = apply(|s: string| s + "x", "y")\n'
+        '    let a3 = apply(|n: i64| n + 1, "y")\n'
+        '    let n = wrap2(1)\n'
+        '    let nv = n.v.v\n'
+        '    let nv2 = n.v.v + "s"\n'
+        '    let m = Maybe::Just(Box { v: 2 })\n'
+        '    let mv = m\n'
+        '    match mv {\n'
+        '        Maybe::Just(bx) => { let q = bx.v + "s" }\n'
+        '        _ => {}\n'
+        '    }\n'
+        '    let s = b.show()\n'
+        '    let s2: i64 = s\n'
+        '}\n'
+    ),
 }
 
 # 正向样例：合法代码必须零诊断（验证新前端不会误报）。
@@ -576,6 +718,59 @@ GOOD_FIXTURES = {
         '    let _ = (a, b, y, r)\n'
         '}\n'
     ),
+    # 第七批：泛型函数/结构体/枚举/impl 方法体与 trait impl 的合法代码零诊断。
+    "good_generics.linx": (
+        'module good_generics\n'
+        'struct Box<T> {\n    v: T,\n}\n'
+        'struct Pair<A, B> {\n    a: A,\n    b: B,\n}\n'
+        'enum Maybe<T> {\n    Nothing,\n    Just(T),\n    Wrap { v: T },\n}\n'
+        'impl<T> Box<T> {\n'
+        '    fn get(self) -> T {\n        return self.v\n    }\n'
+        '    fn same(self, x: T) -> T {\n        return x\n    }\n'
+        '    fn map_it<U>(self, x: U) -> U {\n        return x\n    }\n}\n'
+        'trait Empty {\n    fn tag(self) -> string;\n}\n'
+        'impl<T> Empty for Box<T> {\n'
+        '    fn tag(self) -> string {\n        return "box"\n    }\n}\n'
+        'fn id<T>(x: T) -> T {\n    return x\n}\n'
+        'fn pick<T>(a: T, b: T) -> T {\n    return a\n}\n'
+        'fn two<T, U>(a: T, b: U) -> T {\n    return a\n}\n'
+        'fn unbox<T>(b: Box<T>) -> T {\n    return b.v\n}\n'
+        'fn wrap<T>(x: T) -> Box<T> {\n    return Box { v: x }\n}\n'
+        'fn nest<T>(x: T) -> Box<Box<T>> {\n    return Box { v: Box { v: x } }\n}\n'
+        'fn pair<T>(x: T) -> (T, T) {\n    return (x, x)\n}\n'
+        'fn get_or<T>(m: Maybe<T>, d: T) -> T {\n    match m {\n'
+        '        Maybe::Nothing => d,\n        Maybe::Just(x) => x,\n'
+        '        Maybe::Wrap { v } => v,\n    }\n}\n'
+        'fn apply<T>(f: fn(T) -> T, x: T) -> T {\n    return f(x)\n}\n'
+        'fn main() {\n'
+        '    let b = Box { v: 1 }\n'
+        '    let p = Pair { a: 1, b: "s" }\n'
+        '    let a = b.get()\n'
+        '    let c = unbox(Box { v: "s" })\n'
+        '    let d = pick(1, 2)\n'
+        '    let e = two(1, "s")\n'
+        '    let f = wrap(3)\n'
+        '    let g = nest("x")\n'
+        '    let h = pair(true)\n'
+        '    let m: Maybe<i64> = Maybe::Just(1)\n'
+        '    let n = get_or(m, 0)\n'
+        '    let o = Maybe::Nothing\n'
+        '    let q: Maybe<string> = Maybe::Wrap { v: "s" }\n'
+        '    let r = apply(|x: i64| x + 1, 1)\n'
+        '    let s = b.map_it("ok")\n'
+        '    let t = b.same(2)\n'
+        '    match q {\n'
+        '        Maybe::Just(v) => { let z = v.len() }\n'
+        '        Maybe::Wrap { v } => { let z2 = v.len() }\n'
+        '        Maybe::Nothing => {}\n'
+        '    }\n'
+        '    let box2 = Box { v: Box { v: 1 } }\n'
+        '    let deep = box2.v.v\n'
+        '    let Box { v: bv } = b\n'
+        '    let q2 = Pair { a: Box { v: 2 }, b: "s" }\n'
+        '    let _ = (a, b, c, d, e, f, g, h, m, n, o, p, q, r, s, t, deep, bv, q2.a.v)\n'
+        '}\n'
+    ),
 }
 
 HELPER_SRC = (
@@ -672,7 +867,7 @@ def main():
         f"（示例 {n_ex} / 负向 {n_bad} / 正向 {n_good}）；"
         f"覆盖码 {len(COVERED)} 个（规则层 {len(RULE_CODES)} + 类型层 {len(TYPE_CODES)}"
         f" + 第三批 {len(THIRD_CODES)} + 第四批 {len(FOURTH_CODES)}"
-        f" + 第五批 {len(FIFTH_CODES)}；第六批扩充 5 个夹具）；"
+        f" + 第五批 {len(FIFTH_CODES)}；第六批扩充 5 个夹具；第七批扩充 6 个夹具）；"
         f"比对三元组 (line, code, message) 共 {diag_total} 条"
     )
     return 0 if failed == 0 else 1

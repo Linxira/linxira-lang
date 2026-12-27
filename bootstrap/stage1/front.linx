@@ -1,4 +1,8 @@
-// Stage 1 第一/二/三/四/五/六批：用 Linxira B 子集写的编译器前端子集。
+// Stage 1 第一/二/三/四/五/六/七批：用 Linxira B 子集写的编译器前端子集。
+// 第七批：泛型函数（签名保存类型参数列表，调用点以 fresh 推断变量实例化，函数体按刚性
+//         类型参数 T/U 检查）；泛型结构体字段映射与字面量/字段访问/模式替换；泛型枚举
+//         变体载荷映射与构造/结构体字面量/模式替换；泛型 impl（含具体实例 impl、trait
+//         impl 与方法自身泛型）方法体检查与方法调用实例化（self 类型按泛型参数替换）。
 // 第六批：类型变量统一（Ctx.tvars、resolve/unify 与最内层不匹配类型对显示）；函数类型
 //         `fn(...) -> ...` 与闭包 `|x| ...`/`||`；`let`/`var` 解构（元组/结构体/枚举/
 //         字面量模式、可变解构、match 分支逗号可省略）；`if let`/`while let`；C 风格
@@ -73,6 +77,7 @@ struct FnSig {
     bend: i64,
     has_self: bool,
     mut_self: bool,
+    generics: Vec<string>,
 }
 
 // ---- 第三批：结构体/别名/impl 方法（供字段、索引、方法、for、match 检查） ----
@@ -85,7 +90,7 @@ struct FieldDef {
 struct StructDef {
     name: string,
     fields: Vec<FieldDef>,
-    generic: bool,
+    generics: Vec<string>,
 }
 
 // ---- 第五批：枚举（单元/元组/结构体变体）与顶层常量初值 ----
@@ -100,7 +105,7 @@ struct VariantDef {
 struct EnumDef {
     name: string,
     variants: Vec<VariantDef>,
-    generic: bool,
+    generics: Vec<string>,
 }
 
 struct ConstDef {
@@ -123,7 +128,8 @@ struct MethodDef {
     params: Vec<string>,
     pnames: Vec<string>,
     ret: string,
-    generic: bool,
+    generics: Vec<string>,
+    self_ty: string,
     has_self: bool,
     mut_self: bool,
     bstart: i64,
@@ -723,6 +729,142 @@ fn split_ty(t: string) -> GTy {
     return GTy { base: s, args: Vec::new() }
 }
 
+// 从 `<T, U: Bound>` 的 token 区间提取泛型参数名（每段取首个标识符）。
+fn generic_names(toks: Vec<Tok>, a: i64, b: i64) -> Vec<string> {
+    var out: Vec<string> = Vec::new()
+    var seg_start = a
+    var depth = 0
+    var i = a
+    while i <= b {
+        var split = i == b
+        if !split {
+            let tx = toks[i].text
+            if tx == "<" || tx == "(" || tx == "[" {
+                depth = depth + 1
+            }
+            if tx == ">" || tx == ")" || tx == "]" {
+                depth = depth - 1
+            }
+            if tx == "," && depth == 0 {
+                split = true
+            }
+        }
+        if split {
+            var q = seg_start
+            var found = false
+            while q < i && !found {
+                if toks[q].kind == "id" {
+                    if toks[q].text == "const" && q + 1 < i && toks[q + 1].kind == "id" {
+                        out.push(toks[q + 1].text)
+                        found = true
+                    } else if toks[q].text != "const" {
+                        out.push(toks[q].text)
+                        found = true
+                    }
+                }
+                q = q + 1
+            }
+            seg_start = i + 1
+        }
+        i = i + 1
+    }
+    return out
+}
+
+fn tp_index(names: Vec<string>, s: string) -> i64 {
+    var i = 0
+    while i < names.len() {
+        if names[i] == s {
+            return i
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+fn fresh_vars_for(c: Ctx, names: Vec<string>) -> Vec<string> {
+    var out: Vec<string> = Vec::new()
+    var i = 0
+    while i < names.len() {
+        out.push(fresh_tvar(c))
+        i = i + 1
+    }
+    return out
+}
+
+fn join_commas(items: Vec<string>) -> string {
+    var s = ""
+    var i = 0
+    while i < items.len() {
+        if i > 0 {
+            s = s + ","
+        }
+        s = s + items[i]
+        i = i + 1
+    }
+    return s
+}
+
+// 替换类型串中的泛型参数（`T` → 实例类型/推断变量），支持函数类型、具名泛型与元组。
+fn subst_ty(t: string, names: Vec<string>, vals: Vec<string>) -> string {
+    if names.len() == 0 {
+        return t
+    }
+    let s = t.trim()
+    let idx = tp_index(names, s)
+    if idx >= 0 && idx < vals.len() {
+        return vals[idx]
+    }
+    if s.starts_with("fn(") {
+        let ft = split_fn_ty(s)
+        if ft.ok {
+            var ps: Vec<string> = Vec::new()
+            var fi = 0
+            while fi < ft.params.len() {
+                ps.push(subst_ty(ft.params[fi], names, vals))
+                fi = fi + 1
+            }
+            return make_fn_ty(ps, subst_ty(ft.ret, names, vals))
+        }
+        return s
+    }
+    let g = split_ty(s)
+    if g.args.len() > 0 {
+        var args: Vec<string> = Vec::new()
+        var gi = 0
+        while gi < g.args.len() {
+            args.push(subst_ty(g.args[gi], names, vals))
+            gi = gi + 1
+        }
+        return g.base + "<" + join_commas(args) + ">"
+    }
+    if s.starts_with("(") && s.ends_with(")") {
+        let inner = s.slice(1, s.len() - 1).trim()
+        if inner == "" {
+            return "unit"
+        }
+        let parts = split_top(inner)
+        var tps: Vec<string> = Vec::new()
+        var pi = 0
+        while pi < parts.len() {
+            tps.push(subst_ty(parts[pi], names, vals))
+            pi = pi + 1
+        }
+        return "(" + join_commas(tps) + ")"
+    }
+    return s
+}
+
+fn subst_tys(ts: Vec<string>, names: Vec<string>, vals: Vec<string>) -> Vec<string> {
+    var out: Vec<string> = Vec::new()
+    var i = 0
+    while i < ts.len() {
+        out.push(subst_ty(ts[i], names, vals))
+        i = i + 1
+    }
+    return out
+}
+
 fn map_ty(s: string, aliases: Vec<AliasDef>) -> string {
     let t = s.trim()
     if t == "" {
@@ -1214,6 +1356,7 @@ fn dummy_sig() -> FnSig {
         bend: 0,
         has_self: false,
         mut_self: false,
+        generics: Vec::new(),
     }
 }
 
@@ -1269,14 +1412,14 @@ fn parse_sig(toks: Vec<Tok>, fi: i64, aliases: Vec<AliasDef>) -> SigR {
         return SigR { ok: false, pos: fi + 1, sig: dummy_sig() }
     }
     let name = toks[k].text
-    var generic = false
+    var gnames: Vec<string> = Vec::new()
     k = k + 1
     if k < n && toks[k].text == "<" {
         let gclose = skip_pair(toks, k, "<", ">")
         if gclose < 0 {
             return SigR { ok: false, pos: fi + 1, sig: dummy_sig() }
         }
-        generic = true
+        gnames = generic_names(toks, k + 1, gclose)
         k = gclose + 1
     }
     if k >= n || toks[k].text != "(" {
@@ -1357,14 +1500,6 @@ fn parse_sig(toks: Vec<Tok>, fi: i64, aliases: Vec<AliasDef>) -> SigR {
     if bclose < 0 {
         return SigR { ok: false, pos: fi + 1, sig: dummy_sig() }
     }
-    if generic {
-        var gi = 0
-        while gi < params.len() {
-            params[gi] = "any"
-            gi = gi + 1
-        }
-        ret = "any"
-    }
     let sig = FnSig {
         name: name,
         params: params,
@@ -1375,6 +1510,7 @@ fn parse_sig(toks: Vec<Tok>, fi: i64, aliases: Vec<AliasDef>) -> SigR {
         bend: bclose,
         has_self: has_self,
         mut_self: mut_self,
+        generics: gnames,
     }
     return SigR { ok: true, pos: bclose + 1, sig: sig }
 }
@@ -1460,14 +1596,14 @@ fn collect_structs(toks: Vec<Tok>, aliases: Vec<AliasDef>) -> Vec<StructDef> {
         if t == "struct" && i + 1 < n && toks[i + 1].kind == "id" {
             let name = toks[i + 1].text
             var j = i + 2
-            var generic = false
+            var gnames: Vec<string> = Vec::new()
             if j < n && toks[j].text == "<" {
                 let gc = skip_pair(toks, j, "<", ">")
                 if gc < 0 {
                     i = j + 1
                     continue
                 }
-                generic = true
+                gnames = generic_names(toks, j + 1, gc)
                 j = gc + 1
             }
             while j < n && toks[j].text != "{{" {
@@ -1512,14 +1648,11 @@ fn collect_structs(toks: Vec<Tok>, aliases: Vec<AliasDef>) -> Vec<StructDef> {
                     }
                     fe = fe + 1
                 }
-                var fty = "any"
-                if !generic {
-                    fty = map_ty(join_toks(toks, fs, fe), aliases)
-                }
+                let fty = map_ty(join_toks(toks, fs, fe), aliases)
                 fields.push(FieldDef { name: fname, ty: fty })
                 q = fe
             }
-            out.push(StructDef { name: name, fields: fields, generic: generic })
+            out.push(StructDef { name: name, fields: fields, generics: gnames })
             i = bclose + 1
             continue
         }
@@ -1569,14 +1702,14 @@ fn collect_enums(toks: Vec<Tok>, aliases: Vec<AliasDef>) -> Vec<EnumDef> {
         if t == "enum" && i + 1 < n && toks[i + 1].kind == "id" {
             let name = toks[i + 1].text
             var j = i + 2
-            var generic = false
+            var gnames: Vec<string> = Vec::new()
             if j < n && toks[j].text == "<" {
                 let gc = skip_pair(toks, j, "<", ">")
                 if gc < 0 {
                     i = j + 1
                     continue
                 }
-                generic = true
+                gnames = generic_names(toks, j + 1, gc)
                 j = gc + 1
             }
             while j < n && toks[j].text != "{{" {
@@ -1616,11 +1749,7 @@ fn collect_enums(toks: Vec<Tok>, aliases: Vec<AliasDef>) -> Vec<EnumDef> {
                         let parts = split_top(inner)
                         var pi = 0
                         while pi < parts.len() {
-                            if generic {
-                                vtys.push("any")
-                            } else {
-                                vtys.push(map_ty(parts[pi], aliases))
-                            }
+                            vtys.push(map_ty(parts[pi], aliases))
                             pi = pi + 1
                         }
                     }
@@ -1662,10 +1791,7 @@ fn collect_enums(toks: Vec<Tok>, aliases: Vec<AliasDef>) -> Vec<EnumDef> {
                             }
                             fe = fe + 1
                         }
-                        var fty = "any"
-                        if !generic {
-                            fty = map_ty(join_toks(toks, fs, fe), aliases)
-                        }
+                        let fty = map_ty(join_toks(toks, fs, fe), aliases)
                         vfields.push(FieldDef { name: fname, ty: fty })
                         fq = fe
                     }
@@ -1673,7 +1799,7 @@ fn collect_enums(toks: Vec<Tok>, aliases: Vec<AliasDef>) -> Vec<EnumDef> {
                 }
                 variants.push(VariantDef { name: vname, kind: vkind, tys: vtys, fields: vfields })
             }
-            out.push(EnumDef { name: name, variants: variants, generic: generic })
+            out.push(EnumDef { name: name, variants: variants, generics: gnames })
             i = bclose + 1
             continue
         }
@@ -1770,42 +1896,51 @@ fn collect_methods(toks: Vec<Tok>, aliases: Vec<AliasDef>) -> Vec<MethodDef> {
         let t = toks[i].text
         if t == "impl" {
             var j = i + 1
-            var generic_impl = false
+            var impl_g: Vec<string> = Vec::new()
             if j < n && toks[j].text == "<" {
                 let gc = skip_pair(toks, j, "<", ">")
                 if gc < 0 {
                     i = j + 1
                     continue
                 }
-                generic_impl = true
+                impl_g = generic_names(toks, j + 1, gc)
                 j = gc + 1
             }
-            if j >= n || toks[j].kind != "id" {
-                i = j + 1
-                continue
-            }
-            var owner = toks[j].text
-            j = j + 1
+            var tstart = j
             while j < n && toks[j].text != "{{" {
                 if toks[j].text == "<" {
                     let gc = skip_pair(toks, j, "<", ">")
                     if gc < 0 {
                         break
                     }
-                    generic_impl = true
                     j = gc + 1
                     continue
                 }
-                if toks[j].text == "for" && j + 1 < n && toks[j + 1].kind == "id" {
-                    owner = toks[j + 1].text
-                    j = j + 2
-                    continue
+                if toks[j].text == "for" {
+                    tstart = j + 1
                 }
                 j = j + 1
             }
             if j >= n || toks[j].text != "{{" {
                 i = i + 1
                 continue
+            }
+            var owner = ""
+            var oq = tstart
+            while oq < j {
+                if toks[oq].kind == "id" {
+                    owner = toks[oq].text
+                    break
+                }
+                oq = oq + 1
+            }
+            if owner == "" {
+                i = i + 1
+                continue
+            }
+            var self_ty = map_ty(join_toks(toks, tstart, j), aliases)
+            if self_ty == "any" || self_ty == "" {
+                self_ty = owner
             }
             let bclose = skip_pair(toks, j, "{{", "}}")
             if bclose < 0 {
@@ -1816,23 +1951,25 @@ fn collect_methods(toks: Vec<Tok>, aliases: Vec<AliasDef>) -> Vec<MethodDef> {
                 if toks[k].text == "fn" {
                     let sr = parse_sig(toks, k, aliases)
                     if sr.ok {
-                        var mparams = sr.sig.params
-                        var mret = sr.sig.ret
-                        if generic_impl {
-                            var pi = 0
-                            while pi < mparams.len() {
-                                mparams[pi] = "any"
-                                pi = pi + 1
-                            }
-                            mret = "any"
+                        var mg: Vec<string> = Vec::new()
+                        var gi = 0
+                        while gi < impl_g.len() {
+                            mg.push(impl_g[gi])
+                            gi = gi + 1
+                        }
+                        gi = 0
+                        while gi < sr.sig.generics.len() {
+                            mg.push(sr.sig.generics[gi])
+                            gi = gi + 1
                         }
                         out.push(MethodDef {
                             owner: owner,
                             name: sr.sig.name,
-                            params: mparams,
+                            params: sr.sig.params,
                             pnames: sr.sig.pnames,
-                            ret: mret,
-                            generic: generic_impl,
+                            ret: sr.sig.ret,
+                            generics: mg,
+                            self_ty: self_ty,
                             has_self: sr.sig.has_self,
                             mut_self: sr.sig.mut_self,
                             bstart: sr.sig.bstart,
@@ -2143,8 +2280,11 @@ fn parse_call(c: Ctx, name: string, j: i64, lim: i64, line: i64) -> ER {
         return er("any", ar.pos)
     }
     let f = c.fns[idx]
-    check_args(c, name, f.params, ar.types, line)
-    return er(f.ret, ar.pos)
+    let vars = fresh_vars_for(c, f.generics)
+    let ps = subst_tys(f.params, f.generics, vars)
+    let rt = subst_ty(f.ret, f.generics, vars)
+    check_args(c, name, ps, ar.types, line)
+    return er(resolve_ty(c, rt), ar.pos)
 }
 
 fn parse_path_call(c: Ctx, mname: string, fname: string, j: i64, lim: i64, line: i64) -> ER {
@@ -2191,8 +2331,11 @@ fn parse_path_call(c: Ctx, mname: string, fname: string, j: i64, lim: i64, line:
         return er("any", ar.pos)
     }
     let f = dep.fns[fi]
-    check_args(c, mname + "::" + fname, f.params, ar.types, line)
-    return er(f.ret, ar.pos)
+    let vars = fresh_vars_for(c, f.generics)
+    let ps = subst_tys(f.params, f.generics, vars)
+    let rt = subst_ty(f.ret, f.generics, vars)
+    check_args(c, mname + "::" + fname, ps, ar.types, line)
+    return er(resolve_ty(c, rt), ar.pos)
 }
 
 // ---- 第三批：字段/索引/方法/for/match 辅助 ----
@@ -2228,10 +2371,14 @@ fn check_field(c: Ctx, recv_ty: string, name: string, line: i64) -> string {
     let si = find_struct(c.structs, gt.base)
     if si >= 0 {
         let sd = c.structs[si]
+        var fargs = gt.args
+        if fargs.len() != sd.generics.len() {
+            fargs = fresh_vars_for(c, sd.generics)
+        }
         var i = 0
         while i < sd.fields.len() {
             if sd.fields[i].name == name {
-                return sd.fields[i].ty
+                return resolve_ty(c, subst_ty(sd.fields[i].ty, sd.generics, fargs))
             }
             i = i + 1
         }
@@ -2656,11 +2803,13 @@ fn check_method(c: Ctx, recv_ty: string, name: string, args: Vec<string>, line: 
     let mi = find_method(c.methods, gt.base, name)
     if mi >= 0 {
         let m = c.methods[mi]
-        check_args(c, name, m.params, args, line)
-        if m.generic {
-            return "any"
-        }
-        return m.ret
+        let vars = fresh_vars_for(c, m.generics)
+        let self_inst = subst_ty(m.self_ty, m.generics, vars)
+        let ps = subst_tys(m.params, m.generics, vars)
+        let rt = subst_ty(m.ret, m.generics, vars)
+        let _ = unify_pair(c, self_inst, base)
+        check_args(c, name, ps, args, line)
+        return resolve_ty(c, rt)
     }
     let elem = "any"
     if gt.base == "Vec" || gt.base == "Array" || gt.base == "Slice" {
@@ -2753,6 +2902,13 @@ fn parse_struct_lit(c: Ctx, sname: string, i: i64, lim: i64, line: i64) -> ER {
         return er_err(i)
     }
     let si = find_struct(c.structs, sname)
+    var svars: Vec<string> = Vec::new()
+    var sgen: Vec<string> = Vec::new()
+    if si >= 0 {
+        let sd0 = c.structs[si]
+        sgen = sd0.generics
+        svars = fresh_vars_for(c, sgen)
+    }
     var provided: Vec<string> = Vec::new()
     var k = open + 1
     while k < bclose {
@@ -2796,7 +2952,7 @@ fn parse_struct_lit(c: Ctx, sname: string, i: i64, lim: i64, line: i64) -> ER {
                 push_diag(c.out, "E-STRUCT-FIELD", line,
                     c.label + ": 结构体 `" + sname + "` 没有字段 `" + fname + "`")
             } else {
-                let fty = sd.fields[fi].ty
+                let fty = subst_ty(sd.fields[fi].ty, sgen, svars)
                 let pr = unify_pair(c, fty, vt)
                 if pr.len() > 0 {
                     push_diag(c.out, "E-TYPE-MISMATCH", line,
@@ -2827,7 +2983,11 @@ fn parse_struct_lit(c: Ctx, sname: string, i: i64, lim: i64, line: i64) -> ER {
         }
         fi2 = fi2 + 1
     }
-    return er(sname, bclose + 1)
+    var out_ty = sname
+    if sgen.len() > 0 {
+        out_ty = sname + "<" + join_commas(svars) + ">"
+    }
+    return er(out_ty, bclose + 1)
 }
 
 fn pat_starts(c: Ctx, a: i64, b: i64) -> Vec<i64> {
@@ -3092,6 +3252,7 @@ fn bind_pat(c: Ctx, pos: i64, lim: i64, ty: string, line: i64, mutb: bool) -> BR
                     return bind_pat_list(c, q + 1, close, e1, "any", line, mutb)
                 }
                 let v = e.variants[vi]
+                let evars = enum_pat_args(c, e, ty)
                 if v.kind == "unit" {
                     if starts.len() > 0 {
                         push_diag(c.out, "E-PATTERN-TYPE", line,
@@ -3105,12 +3266,13 @@ fn bind_pat(c: Ctx, pos: i64, lim: i64, ty: string, line: i64, mutb: bool) -> BR
                             c.label + ": 变体 `" + vpath + "` 需要 " + i64_str(v.tys.len())
                             + " 个字段，模式给了 " + i64_str(starts.len()) + " 个")
                     }
-                    return bind_pat_list(c, q + 1, close, v.tys, "any", line, mutb)
+                    let vtys = subst_tys(v.tys, e.generics, evars)
+                    return bind_pat_list(c, q + 1, close, vtys, "any", line, mutb)
                 }
                 var fexp: Vec<string> = Vec::new()
                 var fi = 0
                 while fi < v.fields.len() {
-                    fexp.push(v.fields[fi].ty)
+                    fexp.push(subst_ty(v.fields[fi].ty, e.generics, evars))
                     fi = fi + 1
                 }
                 return bind_pat_list(c, q + 1, close, fexp, "any", line, mutb)
@@ -3132,6 +3294,7 @@ fn bind_pat(c: Ctx, pos: i64, lim: i64, ty: string, line: i64, mutb: bool) -> BR
                     return BR { pos: close + 1, ok: true, ty: ty }
                 }
                 let sd = c.structs[si]
+                let sargs = struct_pat_args(c, sd, ty)
                 var k3 = q + 1
                 while k3 < close {
                     if c.toks[k3].text == "," {
@@ -3149,7 +3312,7 @@ fn bind_pat(c: Ctx, pos: i64, lim: i64, ty: string, line: i64, mutb: bool) -> BR
                         push_diag(c.out, "E-STRUCT-FIELD", line,
                             c.label + ": 结构体 `" + first + "` 没有字段 `" + fname3 + "`")
                     } else {
-                        fty3 = sd.fields[fi3].ty
+                        fty3 = subst_ty(sd.fields[fi3].ty, sd.generics, sargs)
                     }
                     if k3 < close && c.toks[k3].text == ":" {
                         k3 = k3 + 1
@@ -3189,6 +3352,7 @@ fn bind_pat(c: Ctx, pos: i64, lim: i64, ty: string, line: i64, mutb: bool) -> BR
                     c.label + ": `" + vpath + "` 不是结构体变体")
                 return BR { pos: close + 1, ok: true, ty: ty }
             }
+            let ev2 = enum_pat_args(c, e, ty)
             var k2 = q + 1
             while k2 < close {
                 if c.toks[k2].text == "," {
@@ -3206,7 +3370,7 @@ fn bind_pat(c: Ctx, pos: i64, lim: i64, ty: string, line: i64, mutb: bool) -> BR
                     push_diag(c.out, "E-STRUCT-FIELD", line,
                         c.label + ": 变体 `" + vpath + "` 没有字段 `" + fname + "`")
                 } else {
-                    fty = v.fields[fi2].ty
+                    fty = subst_ty(v.fields[fi2].ty, e.generics, ev2)
                 }
                 if k2 < close && c.toks[k2].text == ":" {
                     k2 = k2 + 1
@@ -3521,10 +3685,33 @@ fn find_vfield(fields: Vec<FieldDef>, name: string) -> i64 {
     return -1
 }
 
-fn enum_value_ty(e: EnumDef) -> string {
-    if e.generic {
-        return "any"
+// 模式绑定时按期望类型取泛型实例参数（期望类型不是该泛型时用新推断变量）。
+fn enum_pat_args(c: Ctx, e: EnumDef, ty: string) -> Vec<string> {
+    let base = resolve_ty(c, ty).trim()
+    let g = split_ty(base)
+    if g.base == e.name && g.args.len() == e.generics.len() {
+        return g.args
     }
+    return fresh_vars_for(c, e.generics)
+}
+
+fn struct_pat_args(c: Ctx, sd: StructDef, ty: string) -> Vec<string> {
+    let base = resolve_ty(c, ty).trim()
+    let g = split_ty(base)
+    if g.base == sd.name && g.args.len() == sd.generics.len() {
+        return g.args
+    }
+    return fresh_vars_for(c, sd.generics)
+}
+
+fn enum_inst_ty(c: Ctx, e: EnumDef, vars: Vec<string>) -> string {
+    if e.generics.len() == 0 {
+        return e.name
+    }
+    return e.name + "<" + join_commas(vars) + ">"
+}
+
+fn enum_value_ty(e: EnumDef) -> string {
     return e.name
 }
 
@@ -3543,7 +3730,8 @@ fn parse_enum_value(c: Ctx, ename: string, vname: string, pos: i64, line: i64) -
     }
     let v = e.variants[vi]
     if v.kind == "unit" {
-        return er(enum_value_ty(e), pos)
+        let vars = fresh_vars_for(c, e.generics)
+        return er(enum_inst_ty(c, e, vars), pos)
     }
     return er("any", pos)
 }
@@ -3566,18 +3754,20 @@ fn parse_enum_call(c: Ctx, ename: string, vname: string, j: i64, lim: i64, line:
     }
     let v = e.variants[vi]
     let clean = ename + "::" + vname
+    let vars = fresh_vars_for(c, e.generics)
     if v.kind == "unit" {
         if ar.types.len() > 0 {
             push_diag(c.out, "E-ARITY", line,
                 c.label + ": 单元变体 `" + clean + "` 不接受参数")
         }
     } else if v.kind == "tuple" {
-        check_args(c, clean, v.tys, ar.types, line)
+        let vtys = subst_tys(v.tys, e.generics, vars)
+        check_args(c, clean, vtys, ar.types, line)
     } else {
         push_diag(c.out, "E-ARITY", line,
             c.label + ": 结构体变体 `" + clean + "` 需要用 `" + clean + " {{ ... }}` 构造")
     }
-    return er(enum_value_ty(e), ar.pos)
+    return er(enum_inst_ty(c, e, vars), ar.pos)
 }
 
 fn parse_enum_struct_lit(c: Ctx, ename: string, vname: string, open: i64, lim: i64, line: i64) -> ER {
@@ -3657,6 +3847,7 @@ fn parse_enum_struct_lit(c: Ctx, ename: string, vname: string, open: i64, lim: i
         return er("any", bclose + 1)
     }
     // 结构体变体字面量：字段存在性/类型/缺失检查
+    let evars = fresh_vars_for(c, e.generics)
     var provided: Vec<string> = Vec::new()
     var k = open + 1
     while k < bclose {
@@ -3696,7 +3887,7 @@ fn parse_enum_struct_lit(c: Ctx, ename: string, vname: string, open: i64, lim: i
             push_diag(c.out, "E-STRUCT-FIELD", line,
                 c.label + ": 变体 `" + clean + "` 没有字段 `" + fname + "`")
         } else {
-            let fty = v.fields[fi].ty
+            let fty = subst_ty(v.fields[fi].ty, e.generics, evars)
             let pr = unify_pair(c, fty, vt)
             if pr.len() > 0 {
                 push_diag(c.out, "E-TYPE-MISMATCH", line,
@@ -3721,7 +3912,7 @@ fn parse_enum_struct_lit(c: Ctx, ename: string, vname: string, open: i64, lim: i
         }
         fi2 = fi2 + 1
     }
-    return er(enum_value_ty(e), bclose + 1)
+    return er(enum_inst_ty(c, e, evars), bclose + 1)
 }
 
 fn parse_array_lit(c: Ctx, i: i64, lim: i64, line: i64) -> ER {
@@ -5182,13 +5373,13 @@ fn check_method_body(toks: Vec<Tok>, fns: Vec<FnSig>, decls: Vec<string>, deps: 
     structs: Vec<StructDef>, aliases: Vec<AliasDef>, methods: Vec<MethodDef>,
     enums: Vec<EnumDef>, consts: Vec<ConstDef>,
     m: MethodDef, all_diags: Vec<Diag>) {
-    if m.generic {
-        // 泛型 impl 的方法体类型含类型参数替换，本批保守跳过（仅登记签名用于调用检查）。
-        return
-    }
     var locals: Vec<Local> = Vec::new()
     if m.has_self {
-        locals.push(Local { name: "self", ty: m.owner, mutable: m.mut_self })
+        var st_ty = m.self_ty
+        if st_ty == "" {
+            st_ty = m.owner
+        }
+        locals.push(Local { name: "self", ty: st_ty, mutable: m.mut_self })
     }
     var i = 0
     while i < m.params.len() {

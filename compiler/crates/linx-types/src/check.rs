@@ -1854,6 +1854,36 @@ impl Checker {
                     .filter(|t| matches!(t, Ty::Int | Ty::Float))
                     .unwrap_or(Ty::Any);
             }
+            "abs" => {
+                let ts = self.infer_args(args, env);
+                if ts.is_empty() {
+                    self.diag("E-ARITY", "`abs` 需要 1 个参数");
+                    return Ty::Any;
+                }
+                let t = self.infer.resolve(&ts[0]);
+                if matches!(t, Ty::Int | Ty::Float) {
+                    return t;
+                }
+                if !matches!(t, Ty::Any | Ty::Var(_)) {
+                    self.diag("E-ARG-TYPE", format!("`abs` 的参数：期望数值，得到 `{t}`"));
+                }
+                return Ty::Any;
+            }
+            "sqrt" | "floor" | "ceil" | "round" | "trunc" => {
+                let ts = self.infer_args(args, env);
+                if ts.is_empty() {
+                    self.diag("E-ARITY", format!("`{clean}` 需要 1 个参数"));
+                    return Ty::Float;
+                }
+                let t = self.infer.resolve(&ts[0]);
+                if !matches!(t, Ty::Int | Ty::Float | Ty::Any | Ty::Var(_)) {
+                    self.diag(
+                        "E-ARG-TYPE",
+                        format!("`{clean}` 的参数：期望数值，得到 `{t}`"),
+                    );
+                }
+                return Ty::Float;
+            }
             "Some" => {
                 let ts = self.infer_args(args, env);
                 if ts.len() != 1 {
@@ -2179,6 +2209,7 @@ impl Checker {
                 "to_string" => Ty::Str,
                 _ => Ty::Any,
             },
+            Ty::Float => self.float_method(name, arg_tys),
             Ty::Bool => match name {
                 "to_string" => Ty::Str,
                 _ => Ty::Any,
@@ -2189,6 +2220,35 @@ impl Checker {
             Ty::Named(n, _) if matches!(n.as_str(), "Range" | "Seq" | "Map" | "Set") => Ty::Any,
             other => {
                 self.diag("E-NO-METHOD", format!("类型 `{other}` 没有方法 `{name}`"));
+                Ty::Any
+            }
+        }
+    }
+
+    /// 浮点内建方法（`f64`/`f32` 统一按 `f64` 语义）。
+    fn float_method(&mut self, name: &str, arg_tys: &[Ty]) -> Ty {
+        match name {
+            "abs" | "sqrt" | "floor" | "ceil" | "round" | "trunc" | "fract" | "signum"
+            | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "exp" | "ln" | "log2"
+            | "log10" => Ty::Float,
+            "pow" | "min" | "max" | "atan2" | "hypot" => {
+                if arg_tys.is_empty() {
+                    self.diag("E-ARITY", format!("`{name}` 需要 1 个参数"));
+                } else {
+                    let a = self.infer.resolve(&arg_tys[0]);
+                    if !matches!(a, Ty::Float | Ty::Int | Ty::Any | Ty::Var(_)) {
+                        self.diag(
+                            "E-ARG-TYPE",
+                            format!("`{name}` 的参数：期望 `浮点数`，得到 `{a}`"),
+                        );
+                    }
+                }
+                Ty::Float
+            }
+            "is_nan" | "is_infinite" | "is_finite" => Ty::Bool,
+            "to_string" => Ty::Str,
+            _ => {
+                self.diag("E-NO-METHOD", format!("类型 `浮点数` 没有方法 `{name}`"));
                 Ty::Any
             }
         }

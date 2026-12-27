@@ -16,6 +16,7 @@ pub(super) type EvalResult<T> = Result<T, Signal>;
 #[derive(Debug, Clone)]
 pub(super) enum Op {
     PushInt(i64),
+    PushFloat(f64),
     PushBool(bool),
     PushStr(String),
     PushUnit,
@@ -35,6 +36,7 @@ pub(super) enum Op {
     Ge,
     Neg,
     Not,
+    CastTo(String),
     Pop,
     Jump(usize),
     JumpIfFalse(usize),
@@ -188,8 +190,25 @@ impl<'a> Compiler<'a> {
                 }
                 Err(_) => false,
             },
+            Expr::Float(s) => match parse_float_lit(s) {
+                Ok(f) => {
+                    self.emit(Op::PushFloat(f));
+                    true
+                }
+                Err(_) => false,
+            },
             Expr::Bool(b) => {
                 self.emit(Op::PushBool(*b));
+                true
+            }
+            Expr::Cast { expr, ty } => {
+                let Type::Named { path, .. } = ty else {
+                    return false;
+                };
+                if !self.compile_expr(expr) {
+                    return false;
+                }
+                self.emit(Op::CastTo(path.clone()));
                 true
             }
             Expr::Str(s) if !s.contains('{') && !s.contains('}') && !s.contains('\\') => {
@@ -379,11 +398,31 @@ fn bin_op(heap: &Heap, op: &str, l: Value, r: Value) -> Result<Value, String> {
             ">=" => Value::Bool(a >= b),
             _ => return Err(format!("整数不支持运算符 `{op}`")),
         }),
+        (Value::Float(a), Value::Float(b)) => float_bin(op, a, b),
+        (Value::Int(a), Value::Float(b)) => float_bin(op, a as f64, b),
+        (Value::Float(a), Value::Int(b)) => float_bin(op, a, b as f64),
         (Value::Str(a), Value::Str(b)) if op == "+" => Ok(Value::Str(format!("{a}{b}"))),
         (l, r) if op == "==" => Ok(Value::Bool(values_equal(heap, &l, &r))),
         (l, r) if op == "!=" => Ok(Value::Bool(!values_equal(heap, &l, &r))),
         _ => Err(format!("VM 不支持的二元运算 `{op}`")),
     }
+}
+
+fn float_bin(op: &str, a: f64, b: f64) -> Result<Value, String> {
+    Ok(match op {
+        "+" => Value::Float(a + b),
+        "-" => Value::Float(a - b),
+        "*" => Value::Float(a * b),
+        "/" => Value::Float(a / b),
+        "%" => Value::Float(a % b),
+        "==" => Value::Bool(a == b),
+        "!=" => Value::Bool(a != b),
+        "<" => Value::Bool(a < b),
+        "<=" => Value::Bool(a <= b),
+        ">" => Value::Bool(a > b),
+        ">=" => Value::Bool(a >= b),
+        _ => return Err(format!("VM 浮点数不支持运算符 `{op}`")),
+    })
 }
 
 impl Interp {
@@ -397,6 +436,7 @@ impl Interp {
         loop {
             match &chunk.ops[pc] {
                 Op::PushInt(i) => stack.push(Value::Int(*i)),
+                Op::PushFloat(f) => stack.push(Value::Float(*f)),
                 Op::PushBool(b) => stack.push(Value::Bool(*b)),
                 Op::PushStr(s) => stack.push(Value::Str(s.clone())),
                 Op::PushUnit => stack.push(Value::Unit),
@@ -440,6 +480,10 @@ impl Interp {
                         Value::Int(i) => stack.push(Value::Int(!i)),
                         other => return Err(Signal::Error(format!("`!` 不支持 {}", other.type_name()))),
                     }
+                }
+                Op::CastTo(target) => {
+                    let v = stack.pop().expect("VM 栈下溢");
+                    stack.push(cast_numeric(&v, target));
                 }
                 Op::Pop => {
                     stack.pop();
@@ -489,5 +533,58 @@ impl Interp {
             }
             pc += 1;
         }
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use linx_syntax::parse;
+
+    #[test]
+    fn vm_compiles_float_and_cast_hot_loops_but_falls_back_on_vec() {
+        let module = parse(
+            "module vm_float\n\
+             fn hot(n: i64) -> f64 {\n\
+                 var x = 1.0\n\
+                 var i = 0\n\
+                 while i < n {\n\
+                     x += (i as f64) * 0.5 + x.sin()\n\
+                     i += 1\n\
+                 }\n\
+                 return x\n\
+             }\n\
+             fn vec_sum() -> i64 {\n\
+                 var v: Vec<i64> = Vec::new()\n\
+                 v.push(1)\n\
+                 return v[0]\n\
+             }\n",
+        )
+        .expect("解析测试模块失败");
+        let mut fns: HashMap<(String, String), FnItem> = HashMap::new();
+        for item in &module.items {
+            if let ItemKind::Fn(f) = &item.kind {
+                fns.insert((module.name.clone(), f.name.clone()), f.clone());
+            }
+        }
+        let get = |name: &str| -> &FnItem {
+            module
+                .items
+                .iter()
+                .find_map(|it| match &it.kind {
+                    ItemKind::Fn(f) if f.name == name => Some(f),
+                    _ => None,
+                })
+                .expect("缺少测试函数")
+        };
+        assert!(
+            compile_fn(&module.name, get("hot"), &fns).is_some(),
+            "浮点 + `as` 转换 + 浮点方法的标量循环应编译进 VM"
+        );
+        assert!(
+            compile_fn(&module.name, get("vec_sum"), &fns).is_none(),
+            "Vec 访问仍回退 AST 解释器（保持语义，不静默失败）"
+        );
     }
 }

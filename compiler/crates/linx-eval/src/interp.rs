@@ -1167,19 +1167,7 @@ impl Interp {
             }
             Expr::Cast { expr, ty } => {
                 let v = self.eval_expr(expr, env)?;
-                // 原型：数值转换按目标宽度截断，其余保持原值。
-                if let (Value::Int(i), Type::Named { path, .. }) = (&v, ty) {
-                    let mask = match path.as_str() {
-                        "u8" => Some(0xff),
-                        "u16" => Some(0xffff),
-                        "u32" => Some(0xffff_ffff),
-                        _ => None,
-                    };
-                    if let Some(m) = mask {
-                        return Ok(Value::Int(*i & m));
-                    }
-                }
-                Ok(v)
+                cast_value(&v, ty)
             }
             Expr::Call { callee, args } => {
                 let base = self.temps.len();
@@ -1670,18 +1658,55 @@ impl Interp {
             "min" | "max" => {
                 let a = args
                     .first()
-                    .ok_or_else(|| Signal::Error("min/max 缺少参数".into()))?;
+                    .ok_or_else(|| Signal::Error(format!("{path} 缺少参数")))?;
                 let b = args
                     .get(1)
-                    .ok_or_else(|| Signal::Error("min/max 缺少参数".into()))?;
+                    .ok_or_else(|| Signal::Error(format!("{path} 缺少参数")))?;
+                let pick = |x: f64, y: f64| -> Value {
+                    Value::Float(if path == "min" { x.min(y) } else { x.max(y) })
+                };
                 return match (a, b) {
                     (Value::Int(x), Value::Int(y)) => Ok(Value::Int(if path == "min" {
                         (*x).min(*y)
                     } else {
                         (*x).max(*y)
                     })),
-                    _ => err("min/max 只支持整数"),
+                    (Value::Float(x), Value::Float(y)) => Ok(pick(*x, *y)),
+                    (Value::Int(x), Value::Float(y)) => Ok(pick(*x as f64, *y)),
+                    (Value::Float(x), Value::Int(y)) => Ok(pick(*x, *y as f64)),
+                    _ => err("min/max 只支持数值参数"),
                 };
+            }
+            "abs" => {
+                return match args.first() {
+                    Some(Value::Int(i)) => Ok(Value::Int(i.wrapping_abs())),
+                    Some(Value::Float(f)) => Ok(Value::Float(f.abs())),
+                    Some(other) => {
+                        err(format!("abs 的参数必须是数值，得到 {}", other.type_name()))
+                    }
+                    None => err("abs 缺少参数"),
+                };
+            }
+            "sqrt" | "floor" | "ceil" | "round" | "trunc" => {
+                let x = match args.first() {
+                    Some(Value::Int(i)) => *i as f64,
+                    Some(Value::Float(f)) => *f,
+                    Some(other) => {
+                        return err(format!(
+                            "{path} 的参数必须是数值，得到 {}",
+                            other.type_name()
+                        ))
+                    }
+                    None => return err(format!("{path} 缺少参数")),
+                };
+                let y = match path {
+                    "sqrt" => x.sqrt(),
+                    "floor" => x.floor(),
+                    "ceil" => x.ceil(),
+                    "round" => x.round(),
+                    _ => x.trunc(),
+                };
+                return Ok(Value::Float(y));
             }
             _ => {}
         }
@@ -1975,8 +2000,62 @@ impl Interp {
                 }
             }
             Value::Float(f) => {
-                if name == "to_string" {
-                    return Ok(Value::Str(format!("{f}")));
+                let f = *f;
+                let num_arg = |k: usize| -> Result<f64, Signal> {
+                    match args.get(k) {
+                        Some(Value::Float(x)) => Ok(*x),
+                        Some(Value::Int(x)) => Ok(*x as f64),
+                        Some(other) => Err(Signal::Error(format!(
+                            "{name} 的参数必须是数值，得到 {}",
+                            other.type_name()
+                        ))),
+                        None => Err(Signal::Error(format!("{name} 缺少参数"))),
+                    }
+                };
+                match name {
+                    "to_string" => return Ok(Value::Str(format!("{f}"))),
+                    "abs" => return Ok(Value::Float(f.abs())),
+                    "sqrt" => return Ok(Value::Float(f.sqrt())),
+                    "floor" => return Ok(Value::Float(f.floor())),
+                    "ceil" => return Ok(Value::Float(f.ceil())),
+                    "round" => return Ok(Value::Float(f.round())),
+                    "trunc" => return Ok(Value::Float(f.trunc())),
+                    "fract" => return Ok(Value::Float(f.fract())),
+                    "signum" => return Ok(Value::Float(f.signum())),
+                    "sin" => return Ok(Value::Float(f.sin())),
+                    "cos" => return Ok(Value::Float(f.cos())),
+                    "tan" => return Ok(Value::Float(f.tan())),
+                    "asin" => return Ok(Value::Float(f.asin())),
+                    "acos" => return Ok(Value::Float(f.acos())),
+                    "atan" => return Ok(Value::Float(f.atan())),
+                    "exp" => return Ok(Value::Float(f.exp())),
+                    "ln" => return Ok(Value::Float(f.ln())),
+                    "log2" => return Ok(Value::Float(f.log2())),
+                    "log10" => return Ok(Value::Float(f.log10())),
+                    "pow" => {
+                        let e = num_arg(0)?;
+                        return Ok(Value::Float(f.powf(e)));
+                    }
+                    "min" => {
+                        let o = num_arg(0)?;
+                        return Ok(Value::Float(f.min(o)));
+                    }
+                    "max" => {
+                        let o = num_arg(0)?;
+                        return Ok(Value::Float(f.max(o)));
+                    }
+                    "atan2" => {
+                        let o = num_arg(0)?;
+                        return Ok(Value::Float(f.atan2(o)));
+                    }
+                    "hypot" => {
+                        let o = num_arg(0)?;
+                        return Ok(Value::Float(f.hypot(o)));
+                    }
+                    "is_nan" => return Ok(Value::Bool(f.is_nan())),
+                    "is_infinite" => return Ok(Value::Bool(f.is_infinite())),
+                    "is_finite" => return Ok(Value::Bool(f.is_finite())),
+                    _ => {}
                 }
             }
             Value::Char(c) => {
@@ -3571,6 +3650,42 @@ fn pattern_lit_value(expr: &Expr) -> Option<Value> {
 }
 
 // ------------------------------- 字面量解析 -------------------------------
+
+/// `as` 数值转换语义（对齐 Rust `as`）：宽窄整数截断/符号扩展、整数↔浮点、
+/// 浮点→整数向零截断并饱和；非数值或未知目标保持原值（原型宽松）。
+fn cast_value(v: &Value, ty: &Type) -> EvalResult<Value> {
+    let Type::Named { path, .. } = ty else {
+        return Ok(v.clone());
+    };
+    Ok(cast_numeric(v, path))
+}
+
+fn cast_numeric(v: &Value, target: &str) -> Value {
+    match (v, target) {
+        (Value::Int(i), "f64" | "f32") => Value::Float(*i as f64),
+        (Value::Float(f), "f64") => Value::Float(*f),
+        (Value::Float(f), "f32") => Value::Float((*f as f32) as f64),
+        (Value::Float(f), "i8") => Value::Int(*f as i8 as i64),
+        (Value::Float(f), "i16") => Value::Int(*f as i16 as i64),
+        (Value::Float(f), "i32") => Value::Int(*f as i32 as i64),
+        (Value::Float(f), "i64" | "isize") => Value::Int(*f as i64),
+        (Value::Float(f), "u8") => Value::Int(*f as u8 as i64),
+        (Value::Float(f), "u16") => Value::Int(*f as u16 as i64),
+        (Value::Float(f), "u32") => Value::Int(*f as u32 as i64),
+        (Value::Float(f), "u64" | "usize") => Value::Int(*f as u64 as i64),
+        (Value::Int(i), "i8") => Value::Int(*i as i8 as i64),
+        (Value::Int(i), "i16") => Value::Int(*i as i16 as i64),
+        (Value::Int(i), "i32") => Value::Int(*i as i32 as i64),
+        (Value::Int(i), "i64" | "i128" | "isize") => Value::Int(*i),
+        (Value::Int(i), "u8") => Value::Int(*i as u8 as i64),
+        (Value::Int(i), "u16") => Value::Int(*i as u16 as i64),
+        (Value::Int(i), "u32") => Value::Int(*i as u32 as i64),
+        (Value::Int(i), "u64" | "usize" | "u128") => Value::Int(*i as u64 as i64),
+        (Value::Bool(b), "i8" | "i16" | "i32" | "i64" | "isize" | "u8" | "u16" | "u32"
+        | "u64" | "usize") => Value::Int(*b as i64),
+        _ => v.clone(),
+    }
+}
 
 fn parse_int_lit(s: &str) -> Result<i64, String> {
     let t: String = s.chars().filter(|c| *c != '_').collect();

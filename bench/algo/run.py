@@ -33,7 +33,7 @@ BUILD = ALGO / ".build"
 RESULTS = ROOT / "bench" / "results"
 
 EXPECTED = {
-    "pi_machin": "3.141592653589794",
+    "pi_machin": "3141592653",
     "pi_spigot": "26257547",
     "sieve": "78498",
     "quicksort": "1 842197877",
@@ -99,7 +99,7 @@ def prepare(linx, cases, c_backend):
             if r.returncode != 0:
                 build_errors[case] = r.stderr.strip().splitlines()[0] if r.stderr.strip() else "build failed"
                 continue
-            r = run_cmd([gcc, "-O2", "-std=c11", str(c_src), "-o", str(c_exe)])
+            r = run_cmd([gcc, "-O2", "-std=c11", str(c_src), "-o", str(c_exe), "-lm"])
             if r.returncode == 0:
                 tools.setdefault("Linx→C", {})[case] = [str(c_exe)]
             else:

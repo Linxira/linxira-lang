@@ -156,7 +156,7 @@ int main(int argc, char **argv) {
         printf("%lld\n", (long long)pi_spigot(600));
     } else if (argv[1][0] == 'p') {
         double pi = 16.0 * atan_inv(5, 2000000) - 4.0 * atan_inv(239, 2000000);
-        printf("%.15f\n", pi);
+        printf("%lld\n", (long long)(pi * 1000000000.0));
     } else return 1;
     return 0;
 }

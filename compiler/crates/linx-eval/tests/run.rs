@@ -439,3 +439,94 @@ fn main() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+
+#[test]
+fn float_math_cast_and_builtins() {
+    let dir = std::env::temp_dir().join(format!("linx_float_math_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("float_math.linx");
+    std::fs::write(
+        &path,
+        r#"module float_math
+
+fn atan_inv(k: i64, n: i64) -> f64 {
+    let inv = 1.0 / k as f64
+    let sq = inv * inv
+    var term = inv
+    var sum = inv
+    var i = 1
+    var den = 3.0
+    var sign = -1.0
+    while i < n {
+        term = term * sq
+        sum += sign * term / den
+        den += 2.0
+        sign = -sign
+        i += 1
+    }
+    return sum
+}
+
+fn main() {
+    let a = 3.7 as i64
+    let b = (-3.7) as i64
+    let c = 7 as f64 / 2.0
+    let d = (-1) as u8
+    let e = 300 as i8
+    let f = 255.9 as u8
+    let g = 16.0.sqrt()
+    let h = 2.0.pow(10)
+    let r = 2.5.round()
+    let fl = 2.9.floor()
+    let ce = 2.1.ceil()
+    let ab = abs(-3.5)
+    let mn = min(2.5, 1.0)
+    let mx = max(2.0, 3.5)
+    let nan = 0.0 / 0.0
+    let isn = nan.is_nan()
+    let fin = 1.0.is_finite()
+    let pi = 16.0 * atan_inv(5, 200) - 4.0 * atan_inv(239, 200)
+    let chk = (pi * 1000000000.0) as i64
+    println("{a} {b} {c} {d} {e} {f}")
+    println("{g} {h} {r} {fl} {ce} {ab} {mn} {mx}")
+    println("{isn} {fin} {chk}")
+}
+"#,
+    )
+    .unwrap();
+    let out = Interp::run_file_with(&path, "mark-sweep").expect("浮点方法/转换运行应成功");
+    assert_eq!(
+        out.stdout,
+        "3 -3 3.5 255 44 255\n4 1024 3 2 3 3.5 1 3.5\ntrue true 3141592653\n"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn float_cast_edge_cases_follow_rust_as() {
+    let dir = std::env::temp_dir().join(format!("linx_float_cast_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("float_cast.linx");
+    std::fs::write(
+        &path,
+        r#"module float_cast
+
+fn main() {
+    let inf = 1.0 / 0.0
+    let nan = 0.0 / 0.0
+    let a = inf as i64
+    let b = (-1.0 / 0.0) as i64
+    let c = nan as i64
+    let d = 130 as i8
+    let e = 300 as u8
+    let f = 1.0e20 as i64
+    println("{a} {b} {c} {d} {e} {f}")
+}
+"#,
+    )
+    .unwrap();
+    let out = Interp::run_file_with(&path, "mark-sweep").expect("极端浮点转换应成功");
+    assert_eq!(out.stdout, "9223372036854775807 -9223372036854775808 0 -126 44 9223372036854775807\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}

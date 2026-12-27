@@ -116,6 +116,7 @@ fn c_escape(s: &str) -> String {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum CType {
     Int,
+    Float,
     Str,
     Struct(String),
     Enum(String),
@@ -166,6 +167,7 @@ struct EnumInfo {
 fn c_type(t: &CType) -> String {
     match t {
         CType::Int => "int64_t".to_string(),
+        CType::Float => "double".to_string(),
         CType::Str => "const char*".to_string(),
         CType::Struct(name) | CType::Enum(name) => name.clone(),
         CType::VecI64 => "LinxVec".to_string(),
@@ -246,6 +248,8 @@ fn resolve_type(
         Type::Named { path, args } if args.is_empty() => {
             if matches!(path.as_str(), "i64" | "i32" | "isize" | "int") {
                 Ok(CType::Int)
+            } else if matches!(path.as_str(), "f64" | "f32" | "float") {
+                Ok(CType::Float)
             } else if matches!(path.as_str(), "string" | "String") {
                 Ok(CType::Str)
             } else if structs.contains_key(path) {
@@ -579,7 +583,14 @@ pub(crate) fn generate_c(module: &Module, gc: &str) -> Result<String, String> {
     let mut main_fn: Option<&FnItem> = None;
     let mut proto = String::new();
     proto.push_str(gc_runtime(gc));
-    proto.push_str("#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n\n");
+    proto.push_str("#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <math.h>\n\n");
+    proto.push_str("/* 浮点方法依赖 libm：用 gcc 编译生成代码时请在 Linux 上追加 -lm。 */\n");
+    proto.push_str("static double linx_fmod(double a, double b) { return fmod(a, b); }\n");
+    proto.push_str("static double linx_signum(double x) { if (x > 0.0) return 1.0; if (x < 0.0) return -1.0; if (x == 0.0) return copysign(1.0, x); return x - x; }\n");
+    proto.push_str("static int64_t linx_iabs(int64_t x) { return x < 0 ? -x : x; }\n");
+    proto.push_str("static int64_t linx_imin(int64_t a, int64_t b) { return a < b ? a : b; }\n");
+    proto.push_str("static int64_t linx_imax(int64_t a, int64_t b) { return a > b ? a : b; }\n");
+    proto.push_str("static const char* linx_f64_to_string(double x) { char* b = (char*)malloc(32); snprintf(b, 32, \"%.15g\", x); return b; }\n");
     proto.push_str("static char* linx_concat(const char* a, const char* b) {\n");
     proto.push_str("    size_t la = strlen(a), lb = strlen(b);\n");
     proto.push_str("    char* out = (char*)malloc(la + lb + 1);\n");
@@ -866,6 +877,7 @@ fn gen_block(
 fn expr_ctype(g: &Gen, e: &Expr) -> Option<CType> {
     match e {
         Expr::Int(_) | Expr::Bool(_) | Expr::Char(_) => Some(CType::Int),
+        Expr::Float(_) => Some(CType::Float),
         Expr::Str(_) => Some(CType::Str),
         Expr::Path(name) => {
             if let Some(t) = g.locals.get(name) {
@@ -884,16 +896,29 @@ fn expr_ctype(g: &Gen, e: &Expr) -> Option<CType> {
             }
             None
         }
-        Expr::Unary { .. } => Some(CType::Int),
+        Expr::Unary { expr, .. } => {
+            if expr_ctype(g, expr) == Some(CType::Float) {
+                Some(CType::Float)
+            } else {
+                Some(CType::Int)
+            }
+        }
         Expr::Binary { op, lhs, rhs } => {
-            if op == "+" && (expr_ctype(g, lhs) == Some(CType::Str) || expr_ctype(g, rhs) == Some(CType::Str)) {
+            let lt = expr_ctype(g, lhs);
+            let rt = expr_ctype(g, rhs);
+            if op == "+" && (lt == Some(CType::Str) || rt == Some(CType::Str)) {
                 Some(CType::Str)
+            } else if matches!(op.as_str(), "==" | "!=" | "<" | "<=" | ">" | ">=" | "&&" | "||")
+            {
+                Some(CType::Int)
+            } else if lt == Some(CType::Float) || rt == Some(CType::Float) {
+                Some(CType::Float)
             } else {
                 Some(CType::Int)
             }
         }
         Expr::Cast { ty, .. } => resolve_type(ty, &g.structs, &g.enums).ok(),
-        Expr::Call { callee, .. } => match callee.as_ref() {
+        Expr::Call { callee, args } => match callee.as_ref() {
             Expr::Path(name) => {
                 if name == "println" {
                     None
@@ -913,12 +938,34 @@ fn expr_ctype(g: &Gen, e: &Expr) -> Option<CType> {
                         Some(CType::VecStr) => CType::VecStr,
                         _ => CType::VecI64,
                     })
+                } else if name == "abs" {
+                    args.first().and_then(|a| expr_ctype(g, a)).or(Some(CType::Int))
+                } else if matches!(name.as_str(), "sqrt" | "floor" | "ceil" | "round" | "trunc") {
+                    Some(CType::Float)
+                } else if matches!(name.as_str(), "min" | "max") {
+                    let lt = args.first().and_then(|a| expr_ctype(g, a));
+                    let rt = args.get(1).and_then(|a| expr_ctype(g, a));
+                    Some(if lt == Some(CType::Float) || rt == Some(CType::Float) {
+                        CType::Float
+                    } else {
+                        CType::Int
+                    })
                 } else {
                     g.fns.get(name).and_then(|r| r.clone())
                 }
             }
             _ => None,
         },
+        Expr::MethodCall { recv, name, .. } if expr_ctype(g, recv) == Some(CType::Float) => {
+            match name.as_str() {
+                "to_string" => Some(CType::Str),
+                "is_nan" | "is_infinite" | "is_finite" => Some(CType::Int),
+                "abs" | "sqrt" | "floor" | "ceil" | "round" | "trunc" | "fract" | "signum"
+                | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "exp" | "ln" | "log2"
+                | "log10" | "pow" | "min" | "max" | "atan2" | "hypot" => Some(CType::Float),
+                _ => None,
+            }
+        }
         Expr::MethodCall { name, args, .. }
             if matches!(name.as_str(), "len" | "is_empty") && args.is_empty() =>
         {
@@ -1059,6 +1106,7 @@ fn emit_binding(
             g.locals.insert(name.to_string(), kind.clone());
             match kind {
                 CType::Int => out.push_str(&format!("{pad}int64_t {name} = 0;\n")),
+                CType::Float => out.push_str(&format!("{pad}double {name} = 0.0;\n")),
                 CType::Str => return Err("C 后端字符串变量需要初始化表达式".to_string()),
                 CType::Struct(_) | CType::Enum(_) => {
                     out.push_str(&format!("{pad}{decl} {name} = {{0}};\n"))
@@ -1202,11 +1250,17 @@ fn gen_stmt(g: &mut Gen, stmt: &Stmt, indent: usize, out: &mut String) -> Result
             }
             let lv = gen_lvalue(g, target)?;
             let val = gen_expr_into_temp(g, value, indent, out)?;
+            if op == "%=" && expr_ctype(g, target) == Some(CType::Float) {
+                out.push_str(&format!("{pad}{lv} = linx_fmod(({lv}), ({val}));\n"));
+                return Ok(());
+            }
             let cop = match op.as_str() {
                 "=" => "=",
                 "+=" => "+=",
                 "-=" => "-=",
                 "*=" => "*=",
+                "/=" => "/=",
+                "%=" => "%=",
                 _ => return Err(format!("C 后端不支持赋值运算符 `{op}`")),
             };
             out.push_str(&format!("{pad}{lv} {cop} {val};\n"));
@@ -1687,6 +1741,13 @@ fn gen_expr_stmt(g: &mut Gen, e: &Expr, indent: usize, out: &mut String) -> Resu
                                     ));
                                     return Ok(());
                                 }
+                                Some(CType::Float) => {
+                                    let v = gen_expr(g, other)?;
+                                    out.push_str(&format!(
+                                        "{pad}printf(\"%.15g\\n\", (double)({v}));\n"
+                                    ));
+                                    return Ok(());
+                                }
                                 Some(CType::Struct(s)) => {
                                     return Err(format!(
                                         "C 后端 println 不支持直接打印结构体 `{s}`（请打印其字段）"
@@ -1816,6 +1877,10 @@ fn gen_println_str(g: &Gen, s: &str, indent: usize, out: &mut String) -> Result<
                     fmt.push_str("%lld");
                     args.push(format!("(long long)({path_expr})"));
                 }
+                CType::Float => {
+                    fmt.push_str("%.15g");
+                    args.push(format!("(double)({path_expr})"));
+                }
                 CType::Str => {
                     fmt.push_str("%s");
                     args.push(path_expr);
@@ -1890,6 +1955,11 @@ fn gen_println_str(g: &Gen, s: &str, indent: usize, out: &mut String) -> Result<
 fn gen_expr(g: &mut Gen, e: &Expr) -> Result<String, String> {
     match e {
         Expr::Int(s) => Ok(s.clone()),
+        Expr::Float(s) => Ok(if s.contains('.') || s.contains('e') || s.contains('E') {
+            s.clone()
+        } else {
+            format!("{s}.0")
+        }),
         Expr::Bool(b) => Ok(if *b { "1".to_string() } else { "0".to_string() }),
         Expr::Char(c) => Ok((*c as u32).to_string()),
         Expr::Str(lit) => Ok(format!("\"{}\"", c_escape(lit))),
@@ -1943,6 +2013,9 @@ fn gen_expr(g: &mut Gen, e: &Expr) -> Result<String, String> {
             }
             let a = gen_expr(g, lhs)?;
             let b = gen_expr(g, rhs)?;
+            if op == "%" && (lt == Some(CType::Float) || rt == Some(CType::Float)) {
+                return Ok(format!("linx_fmod(({a}), ({b}))"));
+            }
             let cop = match op.as_str() {
                 "+" => "+",
                 "-" => "-",
@@ -1963,11 +2036,12 @@ fn gen_expr(g: &mut Gen, e: &Expr) -> Result<String, String> {
         }
         Expr::Cast { expr, ty } => {
             let target = resolve_type(ty, &g.structs, &g.enums)?;
-            if target != CType::Int {
-                return Err(format!("C 后端不支持转换为 {}", c_type(&target)));
-            }
             let v = gen_expr(g, expr)?;
-            Ok(format!("((int64_t)({v}))"))
+            match target {
+                CType::Int => Ok(format!("((int64_t)({v}))")),
+                CType::Float => Ok(format!("((double)({v}))")),
+                other => Err(format!("C 后端不支持转换为 {}", c_type(&other))),
+            }
         }
         Expr::Field { recv, name } => {
             let t = expr_ctype(g, recv)
@@ -2186,6 +2260,45 @@ fn gen_expr(g: &mut Gen, e: &Expr) -> Result<String, String> {
                 }
                 return Ok(format!("(({ename}){{ {} }})", init.join(", ")));
             }
+            if matches!(name.as_str(), "abs" | "sqrt" | "floor" | "ceil" | "round" | "trunc" | "min" | "max") {
+                if (name == "min" || name == "max") && args.len() != 2 {
+                    return Err(format!("{name} 需要 2 个参数"));
+                }
+                if name != "min" && name != "max" && args.len() != 1 {
+                    return Err(format!("{name} 需要 1 个参数"));
+                }
+                let a = gen_expr(g, &args[0])?;
+                if name == "min" || name == "max" {
+                    let b = gen_expr(g, &args[1])?;
+                    let lt = expr_ctype(g, &args[0]);
+                    let rt = expr_ctype(g, &args[1]);
+                    if lt == Some(CType::Float) || rt == Some(CType::Float) {
+                        return Ok(format!(
+                            "{}((double)({a}), (double)({b}))",
+                            if name == "min" { "fmin" } else { "fmax" }
+                        ));
+                    }
+                    return Ok(format!(
+                        "{}({a}, {b})",
+                        if name == "min" { "linx_imin" } else { "linx_imax" }
+                    ));
+                }
+                if name == "abs" {
+                    return Ok(if expr_ctype(g, &args[0]) == Some(CType::Float) {
+                        format!("fabs({a})")
+                    } else {
+                        format!("linx_iabs({a})")
+                    });
+                }
+                let cname = match name.as_str() {
+                    "sqrt" => "sqrt",
+                    "floor" => "floor",
+                    "ceil" => "ceil",
+                    "round" => "round",
+                    _ => "trunc",
+                };
+                return Ok(format!("{cname}((double)({a}))"));
+            }
             if !g.fns.contains_key(name) {
                 return Err(format!("C 后端不支持调用 `{name}`（仅用户函数）"));
             }
@@ -2201,6 +2314,45 @@ fn gen_expr(g: &mut Gen, e: &Expr) -> Result<String, String> {
                 parts.push(res?);
             }
             Ok(format!("{name}({})", parts.join(", ")))
+        }
+        Expr::MethodCall { recv, name, args } if expr_ctype(g, recv) == Some(CType::Float) => {
+            let v = gen_expr(g, recv)?;
+            let mut arg0 = || -> Result<String, String> {
+                match args.first() {
+                    Some(a) => gen_expr(g, a),
+                    None => Err(format!("`{name}` 需要 1 个参数")),
+                }
+            };
+            match name.as_str() {
+                "abs" => Ok(format!("fabs({v})")),
+                "sqrt" => Ok(format!("sqrt({v})")),
+                "floor" => Ok(format!("floor({v})")),
+                "ceil" => Ok(format!("ceil({v})")),
+                "round" => Ok(format!("round({v})")),
+                "trunc" => Ok(format!("trunc({v})")),
+                "fract" => Ok(format!("(({v}) - trunc({v}))")),
+                "signum" => Ok(format!("linx_signum({v})")),
+                "sin" => Ok(format!("sin({v})")),
+                "cos" => Ok(format!("cos({v})")),
+                "tan" => Ok(format!("tan({v})")),
+                "asin" => Ok(format!("asin({v})")),
+                "acos" => Ok(format!("acos({v})")),
+                "atan" => Ok(format!("atan({v})")),
+                "exp" => Ok(format!("exp({v})")),
+                "ln" => Ok(format!("log({v})")),
+                "log2" => Ok(format!("log2({v})")),
+                "log10" => Ok(format!("log10({v})")),
+                "pow" => Ok(format!("pow(({v}), (double)({}))", arg0()?)),
+                "min" => Ok(format!("fmin(({v}), (double)({}))", arg0()?)),
+                "max" => Ok(format!("fmax(({v}), (double)({}))", arg0()?)),
+                "atan2" => Ok(format!("atan2(({v}), (double)({}))", arg0()?)),
+                "hypot" => Ok(format!("hypot(({v}), (double)({}))", arg0()?)),
+                "is_nan" => Ok(format!("isnan({v})")),
+                "is_infinite" => Ok(format!("isinf({v})")),
+                "is_finite" => Ok(format!("isfinite({v})")),
+                "to_string" => Ok(format!("linx_f64_to_string({v})")),
+                other => Err(format!("C 后端不支持浮点方法 `{other}`")),
+            }
         }
         Expr::MethodCall { recv, name, args } if name == "len" && args.is_empty() => {
             match expr_ctype(g, recv) {

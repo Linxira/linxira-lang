@@ -970,3 +970,113 @@ fn main() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+
+#[test]
+fn build_supports_f64_math_and_compound_assign() {
+    let dir = std::env::temp_dir().join(format!("linx_build_float_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("build_float.linx");
+    std::fs::write(
+        &src,
+        r#"module build_float
+
+fn poly(x: f64, n: i64) -> f64 {
+    var acc = 1.0
+    var i = 0
+    while i < n {
+        acc = acc * x + 1.0
+        i += 1
+    }
+    return acc
+}
+
+fn main() {
+    var x = 3.7
+    let xi = x as i64
+    var y = 1.0
+    y += 0.5
+    y *= 4.0
+    y /= 2.0
+    var z = 7.5
+    z %= 2.0
+    let s = 16.0.sqrt()
+    let p = 2.0.pow(10)
+    let r = (2.5).round() + (2.9).floor() + (2.1).ceil()
+    let q = poly(2.0, 3)
+    let k = (-3.5).abs()
+    let chk = s as i64 + p as i64 + r as i64 + q as i64 + k as i64
+    println("{xi} {chk}")
+    println(y)
+    println(z)
+}
+"#,
+    )
+    .unwrap();
+    let c_path = dir.join("out.c");
+    let out = Command::new(bin())
+        .args([
+            "build",
+            "--emit=c",
+            "-o",
+            c_path.to_string_lossy().as_ref(),
+            src.to_string_lossy().as_ref(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "float C 后端生成失败：{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let c = std::fs::read_to_string(&c_path).unwrap();
+    for needle in [
+        "#include <math.h>",
+        "double linx_fmod(double a, double b)",
+        "double x = 3.7;",
+        "double y = 1.0;",
+        "y += 0.5;",
+        "y /= 2.0;",
+        "z = linx_fmod((z), (2.0));",
+        "sqrt(16.0)",
+        "pow((2.0), (double)(10))",
+        "fabs(-(3.5))",
+        "((int64_t)(x))",
+    ] {
+        assert!(c.contains(needle), "缺少 `{needle}`：\n{c}");
+    }
+    let run_out = Command::new(bin())
+        .args(["run", src.to_string_lossy().as_ref()])
+        .output()
+        .unwrap();
+    assert!(run_out.status.success());
+    let interp = String::from_utf8_lossy(&run_out.stdout).replace("\r\n", "\n");
+
+    if let Ok(v) = Command::new("gcc").arg("--version").output() {
+        if v.status.success() {
+            let exe = dir.join(if cfg!(windows) { "prog.exe" } else { "prog" });
+            let cc = Command::new("gcc")
+                .args([
+                    "-std=c11",
+                    "-O0",
+                    c_path.to_string_lossy().as_ref(),
+                    "-o",
+                    exe.to_string_lossy().as_ref(),
+                    "-lm",
+                ])
+                .output()
+                .unwrap();
+            assert!(
+                cc.status.success(),
+                "gcc 编译失败：{}",
+                String::from_utf8_lossy(&cc.stderr)
+            );
+            let run = Command::new(&exe).output().unwrap();
+            assert!(run.status.success(), "程序运行失败");
+            let native = String::from_utf8_lossy(&run.stdout).replace("\r\n", "\n");
+            assert_eq!(native, "3 1054\n3\n1.5\n");
+            assert_eq!(native, interp, "C 后端与解释器输出应一致");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

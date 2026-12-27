@@ -21,5 +21,7 @@ fn atan_inv(k: i64, n: i64) -> f64 {
 
 fn main() {
     let pi = 16.0 * atan_inv(5, 2000000) - 4.0 * atan_inv(239, 2000000)
-    println("{pi}")
+    // 输出 π×10^9 的整数部分：跨解释器 / C 后端 / Python 结果逐位一致，避免浮点打印格式差异。
+    let chk = (pi * 1000000000.0) as i64
+    println("{chk}")
 }

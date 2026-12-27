@@ -1863,6 +1863,37 @@ fn result_method(c: Ctx, name: string, ok: string, err: string, args: Vec<string
     return "any"
 }
 
+fn float_method(c: Ctx, name: string, args: Vec<string>, line: i64) -> string {
+    if name == "abs" || name == "sqrt" || name == "floor" || name == "ceil" || name == "round"
+        || name == "trunc" || name == "fract" || name == "signum" || name == "sin"
+        || name == "cos" || name == "tan" || name == "asin" || name == "acos"
+        || name == "atan" || name == "exp" || name == "ln" || name == "log2"
+        || name == "log10" {
+        return "f64"
+    }
+    if name == "pow" || name == "min" || name == "max" || name == "atan2" || name == "hypot" {
+        if args.len() == 0 {
+            push_diag(c.out, "E-ARITY", line, c.label + ": `" + name + "` 需要 1 个参数")
+        } else {
+            let a = args[0]
+            if !(a == "f64" || a == "i64" || a == "any" || a == "never") {
+                push_diag(c.out, "E-ARG-TYPE", line,
+                    c.label + ": `" + name + "` 的参数：期望 `浮点数`，得到 `" + disp_ty(a) + "`")
+            }
+        }
+        return "f64"
+    }
+    if name == "is_nan" || name == "is_infinite" || name == "is_finite" {
+        return "bool"
+    }
+    if name == "to_string" {
+        return "string"
+    }
+    push_diag(c.out, "E-NO-METHOD", line,
+        c.label + ": 类型 `浮点数` 没有方法 `" + name + "`")
+    return "any"
+}
+
 fn check_method(c: Ctx, recv_ty: string, name: string, args: Vec<string>, line: i64) -> string {
     let base = recv_ty.trim()
     let gt = split_ty(base)
@@ -1910,6 +1941,9 @@ fn check_method(c: Ctx, recv_ty: string, name: string, args: Vec<string>, line: 
             er = gt.args[1]
         }
         return result_method(c, name, ok, er, args, line)
+    }
+    if base == "f64" || base == "f32" {
+        return float_method(c, name, args, line)
     }
     if base == "i64" {
         if name == "abs" || name == "pow" || name == "min" || name == "max" || name == "count_ones" {

@@ -131,7 +131,7 @@ def mandelbrot(w=240, h=240, max_iter=300):
 if __name__ == "__main__":
     which = sys.argv[1] if len(sys.argv) > 1 else "all"
     cases = {
-        "pi_machin": lambda: f"{pi_machin():.15f}",
+        "pi_machin": lambda: str(int(pi_machin() * 1000000000.0)),
         "pi_spigot": lambda: str(pi_checksum(600)),
         "sieve": lambda: str(sieve()),
         "quicksort": quicksort_case,

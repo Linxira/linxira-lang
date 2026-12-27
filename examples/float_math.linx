@@ -1,0 +1,57 @@
+// 浮点计算示例：Machin 公式算 π、浮点方法、数值内建与 as 转换（GC 档 .linx，@tier(base)）。
+module float_math
+
+// atan(1/k) 的 Taylor 级数：atan(1/k) = Σ (-1)^i / ((2i+1)·k^(2i+1))
+fn atan_inv(k: i64, n: i64) -> f64 {
+    let inv = 1.0 / k as f64
+    let sq = inv * inv
+    var term = inv
+    var sum = inv
+    var i = 1
+    var den = 3.0
+    var sign = -1.0
+    while i < n {
+        term = term * sq
+        sum += sign * term / den
+        den += 2.0
+        sign = -sign
+        i += 1
+    }
+    return sum
+}
+
+fn main() {
+    // Machin 公式：π = 16·atan(1/5) − 4·atan(1/239)
+    let pi = 16.0 * atan_inv(5, 200) - 4.0 * atan_inv(239, 200)
+    let pi_digits = (pi * 1000000000.0) as i64
+    println("pi = {pi} (前 10 位: {pi_digits})")
+
+    // 浮点方法与内建：sqrt / pow / floor / ceil / round / abs / min / max
+    let hyp = 3.0 * 3.0 + 4.0 * 4.0
+    let hyp_len = hyp.sqrt()
+    let area = 7.0.floor() * 2.5.ceil()
+    let clamped = min(max(12.5, 0.0), 10.0)
+    println("hyp={hyp_len} area={area} clamp={clamped} pow={2.0.pow(10)}")
+
+    // 三角函数 / 指数对数 / 谓词
+    let theta = 1.0.atan2(1.0)
+    let wave = theta.sin() + theta.cos()
+    let lg = 1024.0.log2()
+    let nan = 0.0 / 0.0
+    println("theta={theta} wave={wave} log2={lg} nan={nan.is_nan()} finite={1.0.is_finite()}")
+
+    // as 转换：浮点→整数向零截断，整数→浮点
+    let trunc = 3.7 as i64
+    let neg = (-3.7) as i64
+    let ratio = 7 as f64 / 2.0
+    let small = 255.9 as u8
+    println("trunc={trunc} neg={neg} ratio={ratio} u8={small}")
+
+    // 浮点复合赋值
+    var acc = 1.0
+    acc += 0.5
+    acc *= 4.0
+    acc /= 3.0
+    acc %= 1.0
+    println("acc={acc}")
+}

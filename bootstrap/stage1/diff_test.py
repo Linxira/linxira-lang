@@ -205,6 +205,18 @@ BAD_FIXTURES = {
         '    let a = t.0\n    let b = t.2\n    let c = t.x\n'
         '    let d = 5.0\n}\n'
     ),
+    # 浮点方法（第四批补充）：未知方法 / 参数类型 / 参数个数，Stage 0 与 Stage 1 应逐条一致。
+    "floatmethod5.linx": (
+        'module floatmethod5\n'
+        'fn main() {\n'
+        '    let x = 4.0\n'
+        '    let a = x.sqrt()\n'
+        '    let b = x.foo()\n'
+        '    let c = x.pow("two")\n'
+        '    let d = x.pow()\n'
+        '    let e = x.is_nan()\n'
+        '}\n'
+    ),
 }
 
 # 正向样例：合法代码必须零诊断（验证新前端不会误报）。
@@ -279,6 +291,24 @@ GOOD_FIXTURES = {
         '    let t = "ab cd"\n    let sl = t[1..3]\n'
         '    var total = 0\n    for i in 0..3 {\n        total += i\n    }\n'
         '    println("{e} {f} {v} {w} {p1} {p2} {bits} {q} {flag} {sl} {total} {c:?} {b:?}")\n}\n'
+    ),
+    # 浮点方法、数值内建与 as 转换：合法代码必须零诊断。
+    "good_float.linx": (
+        'module good_float\n'
+        'fn atan_inv(k: i64, n: i64) -> f64 {\n'
+        '    let inv = 1.0 / k as f64\n    let sq = inv * inv\n'
+        '    var term = inv\n    var sum = inv\n    var i = 1\n'
+        '    var den = 3.0\n    var sign = -1.0\n'
+        '    while i < n {\n        term = term * sq\n'
+        '        sum += sign * term / den\n        den += 2.0\n'
+        '        sign = -sign\n        i += 1\n    }\n    return sum\n}\n'
+        'fn main() {\n    let x = 4.0\n    let g = x.sqrt()\n'
+        '    let p = x.pow(2.0)\n    let f = x.floor()\n    let c = x.ceil()\n'
+        '    let r = round(2.5)\n    let a = abs(-3.5)\n    let mn = min(2.5, 1.0)\n'
+        '    let nan = x.is_nan()\n    let fin = x.is_finite()\n'
+        '    let i = 3.7 as i64\n    let y = (2.5) as f64\n'
+        '    let pi = 16.0 * atan_inv(5, 50) - 4.0 * atan_inv(239, 50)\n'
+        '    println("{g} {p} {f} {c} {r} {a} {mn} {nan} {fin} {i} {y} {pi}")\n}\n'
     ),
 }
 

@@ -18,6 +18,9 @@ Stage 1 输出格式为 "<line> <CODE> <message>"。
   E-NOT-CALLABLE、E-IF-BRANCH、E-ARRAY-ELEM、E-ARRAY-LEN、E-TUPLE-INDEX），
   含完整优先级（算术/移位/位/比较/逻辑/范围）、一元运算、`?`、调用非函数值、
   if/else 与块表达式、数组字面量/重复、元组字面量与下标、浮点字面量。
+第五批覆盖：用户枚举与模式类型/常量初值 3 个错误码（E-ENUM-VARIANT、
+  E-PATTERN-TYPE、E-CONST-TYPE），含单元/元组/结构体变体的构造与 match 模式、
+  枚举结构体字段字面量、元组/Some/Ok/Err 模式、const/static 初值类型。
 
 用法：
     python bootstrap/stage1/diff_test.py
@@ -53,7 +56,10 @@ FOURTH_CODES = {
     "E-BINOP", "E-UNOP", "E-TRY-NON-RESULT", "E-NOT-CALLABLE",
     "E-IF-BRANCH", "E-ARRAY-ELEM", "E-ARRAY-LEN", "E-TUPLE-INDEX",
 }
-COVERED = RULE_CODES | TYPE_CODES | THIRD_CODES | FOURTH_CODES
+FIFTH_CODES = {
+    "E-ENUM-VARIANT", "E-PATTERN-TYPE", "E-CONST-TYPE",
+}
+COVERED = RULE_CODES | TYPE_CODES | THIRD_CODES | FOURTH_CODES | FIFTH_CODES
 
 # 负向样例：每条都期望 Stage 0 与 Stage 1 给出完全相同的诊断三元组。
 BAD_FIXTURES = {
@@ -217,6 +223,70 @@ BAD_FIXTURES = {
         '    let e = x.is_nan()\n'
         '}\n'
     ),
+    # 用户枚举变体构造 / 字段字面量（第五批）。
+    "enum5.linx": (
+        'module enum5\nenum E {\n    A,\n    B(i64),\n    C { x: i64 },\n}\n\n'
+        'fn main() {\n'
+        '    let a = E::Missing\n'
+        '    let b = E::A(1)\n'
+        '    let c = E::B()\n'
+        '    let d = E::B("s")\n'
+        '    let e = E::C(1)\n'
+        '    let f = E::B { x: 1 }\n'
+        '    let g = E::C { x: "s" }\n'
+        '    let h = E::C { y: 1 }\n'
+        '    let i = E::C { x: 1, z: 2 }\n'
+        '    let j = E::A { }\n'
+        '}\n'
+    ),
+    # 枚举变体模式 / 元组与 Option/Result 模式（第五批）。
+    "pattern5.linx": (
+        'module pattern5\n'
+        'enum E {\n    A,\n    B(i64),\n    C { x: i64, y: string },\n}\n\n'
+        'fn f(v: E) -> i64 {\n    match v {\n'
+        '        E::A => 1,\n'
+        '        E::A(x) => 2,\n'
+        '        E::B => 3,\n'
+        '        E::B(x, y) => 4,\n'
+        '        E::B { x } => 5,\n'
+        '        E::C(x) => 6,\n'
+        '        E::C { x, y, z } => 7,\n'
+        '        E::Missing => 8,\n'
+        '        _ => 9,\n'
+        '    }\n}\n'
+        'fn g(v: E) -> i64 {\n    match v {\n'
+        '        E::C { x: "s", y } => 1,\n'
+        '        E::C { x: 1, y } => 2,\n'
+        '        E::B(n) => n,\n'
+        '        _ => 0,\n'
+        '    }\n}\n'
+    ),
+    "tuple5.linx": (
+        'module tuple5\n'
+        'fn a(p: (i64, string)) -> i64 {\n    match p {\n        (x, y) => 1,\n    }\n}\n'
+        'fn b(x: i64) -> i64 {\n    match x {\n        (y, z) => 1,\n        _ => 0,\n    }\n}\n'
+        'fn c(p: (i64, string)) -> i64 {\n    match p {\n'
+        '        (x, y, z) => 1,\n        _ => 0,\n    }\n}\n'
+        'fn d(x: i64) -> i64 {\n    match x {\n'
+        '        Some(y) => 1,\n        Ok(n) => 2,\n        Err(e) => 3,\n        _ => 4,\n'
+        '    }\n}\n'
+        'fn e(o: Option<i64>) -> i64 {\n    match o {\n'
+        '        Some(a, b) => 1,\n        None => 0,\n    }\n}\n'
+    ),
+    # const/static 初值类型（第五批）。
+    "const5.linx": (
+        'module const5\n'
+        'const A: i64 = "s"\n'
+        'const B: string = 1\n'
+        'const C: i64 = A + 1\n'
+        'const D: i64 = B\n'
+        'const F: i64 = 1 + "s"\n'
+        'const G: i64 = missing_name\n'
+        'static H: bool = 1 < 2\n'
+        'fn main() {\n'
+        '    let x = A\n    let y = C\n    let z = H\n'
+        '    println("{x} {y} {z}")\n}\n'
+    ),
     # Map/Set 内建方法（第五批补充）：未知方法 / 参数类型 / 参数个数，双端逐条一致。
     "mapmethod5.linx": (
         'module mapmethod5\n'
@@ -311,6 +381,39 @@ GOOD_FIXTURES = {
         '    let t = "ab cd"\n    let sl = t[1..3]\n'
         '    var total = 0\n    for i in 0..3 {\n        total += i\n    }\n'
         '    println("{e} {f} {v} {w} {p1} {p2} {bits} {q} {flag} {sl} {total} {c:?} {b:?}")\n}\n'
+    ),
+    # 枚举构造/匹配与常量（第五批）：合法代码必须零诊断。
+    "good_enum_const.linx": (
+        'module good_enum_const\n'
+        'enum Shape {\n    Dot,\n    Circle(i64),\n    Rect { w: i64, h: i64 },\n}\n'
+        'const MAX: i64 = 100\n'
+        'static LABEL: string = "shape"\n'
+        'type Len = i64\n'
+        'const LIM: Len = MAX + 1\n'
+        'fn area(s: Shape) -> i64 {\n    match s {\n'
+        '        Shape::Dot => 0,\n'
+        '        Shape::Circle(r) => 3 * r * r,\n'
+        '        Shape::Rect { w, h } => w * h,\n'
+        '    }\n}\n'
+        'fn kind(s: Shape) -> string {\n    match s {\n'
+        '        Shape::Dot => "dot",\n'
+        '        Shape::Circle(r) if r > 5 => "big {r}",\n'
+        '        Shape::Circle(_) => "circle",\n'
+        '        Shape::Rect { w: _, h } => "rect {h}",\n'
+        '    }\n}\n'
+        'fn show(o: Option<i64>) -> i64 {\n    match o {\n'
+        '        Some(n) => n,\n        None => 0,\n    }\n}\n'
+        'fn res(r: Result<i64, string>) -> i64 {\n    match r {\n'
+        '        Ok(n) => n,\n        Err(_) => -1,\n    }\n}\n'
+        'fn main() {\n'
+        '    let shapes = [Shape::Dot, Shape::Circle(2), Shape::Rect { w: 3, h: 7 }]\n'
+        '    var total = 0\n'
+        '    for s in shapes {\n        total += area(s)\n    }\n'
+        '    let a = Shape::Circle(LIM)\n'
+        '    let msg = kind(Shape::Dot)\n'
+        '    let r: Result<i64, string> = Ok(5)\n'
+        '    let o: Option<i64> = Some(7)\n'
+        '    println("{total} {msg} {LABEL} {LIM} {MAX} {show(o)} {res(r)}")\n}\n'
     ),
     # 浮点方法、数值内建与 as 转换：合法代码必须零诊断。
     "good_float.linx": (
@@ -448,7 +551,8 @@ def main():
         f"\n结果：{len(cases) - failed}/{len(cases)} 通过"
         f"（示例 {n_ex} / 负向 {n_bad} / 正向 {n_good}）；"
         f"覆盖码 {len(COVERED)} 个（规则层 {len(RULE_CODES)} + 类型层 {len(TYPE_CODES)}"
-        f" + 第三批 {len(THIRD_CODES)} + 第四批 {len(FOURTH_CODES)}）；"
+        f" + 第三批 {len(THIRD_CODES)} + 第四批 {len(FOURTH_CODES)}"
+        f" + 第五批 {len(FIFTH_CODES)}）；"
         f"比对三元组 (line, code, message) 共 {diag_total} 条"
     )
     return 0 if failed == 0 else 1

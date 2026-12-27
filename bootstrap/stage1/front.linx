@@ -1,4 +1,8 @@
-// Stage 1 第一/二/三/四批：用 Linxira B 子集写的编译器前端子集。
+// Stage 1 第一/二/三/四/五批：用 Linxira B 子集写的编译器前端子集。
+// 第五批：顶层 enum 收集（单元/元组/结构体变体与载荷类型）；`E::V` 值/构造/结构体字面量
+//         检查（变体存在性、元数/参数类型、字段存在性/类型/缺失）；match 枚举/元组/
+//         Some/Ok/Err 模式绑定与类型（元组元数、载荷元数、结构体变体字段）；顶层
+//         const/static 初值类型（别名/泛型展开）。
 // 第一批：模块头解析、import 规则层、跨模块 pub fn 签名登记与最小 resolver。
 // 第二批：token 级子集词法/签名/语句与表达式解析、类型检查（let 标注、赋值、调用元数/参数类型、
 //         条件、return/尾表达式、未定义变量、跨模块 pub fn 调用解析）。
@@ -79,6 +83,29 @@ struct StructDef {
     generic: bool,
 }
 
+// ---- 第五批：枚举（单元/元组/结构体变体）与顶层常量初值 ----
+
+struct VariantDef {
+    name: string,
+    kind: string,
+    tys: Vec<string>,
+    fields: Vec<FieldDef>,
+}
+
+struct EnumDef {
+    name: string,
+    variants: Vec<VariantDef>,
+    generic: bool,
+}
+
+struct ConstDef {
+    name: string,
+    ty: string,
+    line: i64,
+    vstart: i64,
+    vend: i64,
+}
+
 struct AliasDef {
     name: string,
     raw: string,
@@ -149,6 +176,8 @@ struct Ctx {
     structs: Vec<StructDef>,
     aliases: Vec<AliasDef>,
     methods: Vec<MethodDef>,
+    enums: Vec<EnumDef>,
+    consts: Vec<ConstDef>,
     allow_struct: bool,
 }
 
@@ -1198,6 +1227,232 @@ fn collect_structs(toks: Vec<Tok>, aliases: Vec<AliasDef>) -> Vec<StructDef> {
     return out
 }
 
+fn find_enum(enums: Vec<EnumDef>, name: string) -> i64 {
+    var i = 0
+    while i < enums.len() {
+        if enums[i].name == name {
+            return i
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+fn find_variant(vs: Vec<VariantDef>, name: string) -> i64 {
+    var i = 0
+    while i < vs.len() {
+        if vs[i].name == name {
+            return i
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+// 收集顶层 `enum` 定义：变体种类（unit/tuple/struct）与载荷/字段类型。
+// 泛型枚举的载荷保守记为 any，但保留变体名与元数用于变体存在性/元数检查。
+fn collect_enums(toks: Vec<Tok>, aliases: Vec<AliasDef>) -> Vec<EnumDef> {
+    var out: Vec<EnumDef> = Vec::new()
+    let n = toks.len()
+    var i = 0
+    while i < n {
+        let t = toks[i].text
+        if t == "enum" && i + 1 < n && toks[i + 1].kind == "id" {
+            let name = toks[i + 1].text
+            var j = i + 2
+            var generic = false
+            if j < n && toks[j].text == "<" {
+                let gc = skip_pair(toks, j, "<", ">")
+                if gc < 0 {
+                    i = j + 1
+                    continue
+                }
+                generic = true
+                j = gc + 1
+            }
+            while j < n && toks[j].text != "{{" {
+                j = j + 1
+            }
+            if j >= n {
+                break
+            }
+            let bclose = skip_pair(toks, j, "{{", "}}")
+            if bclose < 0 {
+                break
+            }
+            var variants: Vec<VariantDef> = Vec::new()
+            var q = j + 1
+            while q < bclose {
+                if toks[q].text == "," || toks[q].text == "pub" {
+                    q = q + 1
+                    continue
+                }
+                if toks[q].kind != "id" {
+                    q = q + 1
+                    continue
+                }
+                let vname = toks[q].text
+                q = q + 1
+                var vkind = "unit"
+                var vtys: Vec<string> = Vec::new()
+                var vfields: Vec<FieldDef> = Vec::new()
+                if q < bclose && toks[q].text == "(" {
+                    let pc = skip_pair(toks, q, "(", ")")
+                    if pc < 0 || pc > bclose {
+                        break
+                    }
+                    vkind = "tuple"
+                    let inner = join_toks(toks, q + 1, pc)
+                    if inner.trim() != "" {
+                        let parts = split_top(inner)
+                        var pi = 0
+                        while pi < parts.len() {
+                            if generic {
+                                vtys.push("any")
+                            } else {
+                                vtys.push(map_ty(parts[pi], aliases))
+                            }
+                            pi = pi + 1
+                        }
+                    }
+                    q = pc + 1
+                } else if q < bclose && toks[q].text == "{{" {
+                    let fc = skip_pair(toks, q, "{{", "}}")
+                    if fc < 0 || fc > bclose {
+                        break
+                    }
+                    vkind = "struct"
+                    var fq = q + 1
+                    while fq < fc {
+                        if toks[fq].text == "," || toks[fq].text == "pub" {
+                            fq = fq + 1
+                            continue
+                        }
+                        if toks[fq].kind != "id" {
+                            fq = fq + 1
+                            continue
+                        }
+                        let fname = toks[fq].text
+                        if fq + 1 >= fc || toks[fq + 1].text != ":" {
+                            fq = fq + 1
+                            continue
+                        }
+                        var fs = fq + 2
+                        var fe = fs
+                        var depth = 0
+                        while fe < fc {
+                            let tx = toks[fe].text
+                            if tx == "(" || tx == "[" || tx == "<" {
+                                depth = depth + 1
+                            }
+                            if tx == ")" || tx == "]" || tx == ">" {
+                                depth = depth - 1
+                            }
+                            if tx == "," && depth == 0 {
+                                break
+                            }
+                            fe = fe + 1
+                        }
+                        var fty = "any"
+                        if !generic {
+                            fty = map_ty(join_toks(toks, fs, fe), aliases)
+                        }
+                        vfields.push(FieldDef { name: fname, ty: fty })
+                        fq = fe
+                    }
+                    q = fc + 1
+                }
+                variants.push(VariantDef { name: vname, kind: vkind, tys: vtys, fields: vfields })
+            }
+            out.push(EnumDef { name: name, variants: variants, generic: generic })
+            i = bclose + 1
+            continue
+        }
+        if t == "{{" || t == "(" || t == "[" {
+            let j = skip_pair(toks, i, t, closer_of(t))
+            if j < 0 {
+                break
+            }
+            i = j + 1
+            continue
+        }
+        i = i + 1
+    }
+    return out
+}
+
+// 收集顶层 `const` / `static`：名称、声明类型与初值 token 区间（[vstart, vend)）。
+fn collect_consts(toks: Vec<Tok>, aliases: Vec<AliasDef>) -> Vec<ConstDef> {
+    var out: Vec<ConstDef> = Vec::new()
+    let n = toks.len()
+    var i = 0
+    while i < n {
+        let t = toks[i].text
+        if (t == "const" || t == "static") && i + 1 < n && toks[i + 1].kind == "id" {
+            let name = toks[i + 1].text
+            var ty = ""
+            var vstart = -1
+            var q = i + 2
+            if q < n && toks[q].text == ":" {
+                let ts = q + 1
+                var eq = -1
+                var e = ts
+                var depth = 0
+                while e < n {
+                    let tx = toks[e].text
+                    if tx == "(" || tx == "[" || tx == "<" {
+                        depth = depth + 1
+                    }
+                    if tx == ")" || tx == "]" || tx == ">" {
+                        depth = depth - 1
+                    }
+                    if tx == "=" && depth <= 0 && toks[e].line == toks[ts].line {
+                        eq = e
+                        break
+                    }
+                    e = e + 1
+                }
+                if eq >= 0 {
+                    ty = map_ty(join_toks(toks, ts, eq), aliases)
+                    vstart = eq + 1
+                }
+            }
+            if vstart >= 0 && vstart < n {
+                var depth2 = 0
+                var prev_line = toks[vstart - 1].line
+                var vend = vstart
+                while vend < n {
+                    if toks[vend].line > prev_line && depth2 <= 0 {
+                        break
+                    }
+                    let tx2 = toks[vend].text
+                    if tx2 == "(" || tx2 == "[" || tx2 == "{{" {
+                        depth2 = depth2 + 1
+                    }
+                    if tx2 == ")" || tx2 == "]" || tx2 == "}}" {
+                        depth2 = depth2 - 1
+                    }
+                    prev_line = toks[vend].line
+                    vend = vend + 1
+                }
+                out.push(ConstDef { name: name, ty: ty, line: 0, vstart: vstart, vend: vend })
+            }
+            i = i + 1
+            continue
+        }
+        if t == "{{" || t == "(" || t == "[" {
+            let j = skip_pair(toks, i, t, closer_of(t))
+            if j < 0 {
+                break
+            }
+            i = j + 1
+            continue
+        }
+        i = i + 1
+    }
+    return out
+}
+
 fn collect_methods(toks: Vec<Tok>, aliases: Vec<AliasDef>) -> Vec<MethodDef> {
     var out: Vec<MethodDef> = Vec::new()
     let n = toks.len()
@@ -2203,7 +2458,388 @@ fn parse_struct_lit(c: Ctx, sname: string, i: i64, lim: i64, line: i64) -> ER {
     return er(sname, bclose + 1)
 }
 
-// 简单 match：通配/绑定/字面量/Some/None（Option）
+fn pat_starts(c: Ctx, a: i64, b: i64) -> Vec<i64> {
+    var out: Vec<i64> = Vec::new()
+    var pos = a
+    var depth = 0
+    var expect = true
+    while pos < b {
+        let t = c.toks[pos].text
+        if depth == 0 && t == "," {
+            expect = true
+            pos = pos + 1
+            continue
+        }
+        if expect && depth == 0 {
+            out.push(pos)
+            expect = false
+        }
+        if t == "(" || t == "{{" || t == "[" {
+            depth = depth + 1
+        } else if t == ")" || t == "}}" || t == "]" {
+            depth = depth - 1
+        }
+        pos = pos + 1
+    }
+    return out
+}
+
+fn bind_pat_list(c: Ctx, start: i64, close: i64, expects: Vec<string>, fallback: string, line: i64) -> BR {
+    var pos = start
+    var idx = 0
+    while pos < close {
+        if c.toks[pos].text == "," {
+            pos = pos + 1
+            continue
+        }
+        var ety = fallback
+        if idx < expects.len() {
+            ety = expects[idx]
+        }
+        let r = bind_pat(c, pos, close, ety, line)
+        if !r.ok {
+            return br_err(pos)
+        }
+        pos = r.pos
+        idx = idx + 1
+        if pos < close {
+            if c.toks[pos].text == "," {
+                pos = pos + 1
+            } else {
+                return br_err(pos)
+            }
+        }
+    }
+    return BR { pos: close + 1, ok: true, ty: "" }
+}
+
+fn bind_struct_pat_any(c: Ctx, start: i64, close: i64, line: i64) -> BR {
+    var k = start
+    while k < close {
+        if c.toks[k].text == "," {
+            k = k + 1
+            continue
+        }
+        if c.toks[k].kind != "id" {
+            return br_err(k)
+        }
+        let fname = c.toks[k].text
+        k = k + 1
+        if k < close && c.toks[k].text == ":" {
+            k = k + 1
+            let sr = bind_pat(c, k, close, "any", line)
+            if !sr.ok {
+                return br_err(k)
+            }
+            k = sr.pos
+        } else {
+            c.locals.push(Local { name: fname, ty: "any", mutable: false })
+        }
+        if k < close {
+            if c.toks[k].text == "," {
+                k = k + 1
+            } else {
+                return br_err(k)
+            }
+        }
+    }
+    return BR { pos: close + 1, ok: true, ty: "" }
+}
+
+fn bind_pat(c: Ctx, pos: i64, lim: i64, ty: string, line: i64) -> BR {
+    if pos >= lim {
+        return br_err(pos)
+    }
+    let tk = c.toks[pos]
+    if tk.kind == "num" {
+        if !unify(ty, "i64") {
+            push_diag(c.out, "E-PATTERN-TYPE", line,
+                c.label + ": 模式字面量：期望 `" + disp_ty(ty) + "`，得到 `整数`")
+        }
+        return BR { pos: pos + 1, ok: true, ty: ty }
+    }
+    if tk.kind == "str" {
+        if !unify(ty, "string") {
+            push_diag(c.out, "E-PATTERN-TYPE", line,
+                c.label + ": 模式字面量：期望 `" + disp_ty(ty) + "`，得到 `string`")
+        }
+        return BR { pos: pos + 1, ok: true, ty: ty }
+    }
+    if tk.kind == "float" {
+        if !unify(ty, "f64") {
+            push_diag(c.out, "E-PATTERN-TYPE", line,
+                c.label + ": 模式字面量：期望 `" + disp_ty(ty) + "`，得到 `浮点数`")
+        }
+        return BR { pos: pos + 1, ok: true, ty: ty }
+    }
+    if tk.kind == "chr" {
+        if !unify(ty, "char") {
+            push_diag(c.out, "E-PATTERN-TYPE", line,
+                c.label + ": 模式字面量：期望 `" + disp_ty(ty) + "`，得到 `char`")
+        }
+        return BR { pos: pos + 1, ok: true, ty: ty }
+    }
+    if tk.text == "true" || tk.text == "false" {
+        if !unify(ty, "bool") {
+            push_diag(c.out, "E-PATTERN-TYPE", line,
+                c.label + ": 模式字面量：期望 `" + disp_ty(ty) + "`，得到 `bool`")
+        }
+        return BR { pos: pos + 1, ok: true, ty: ty }
+    }
+    if tk.text == "-" && pos + 1 < lim {
+        let nx = c.toks[pos + 1]
+        if nx.kind == "num" {
+            if !unify(ty, "i64") {
+                push_diag(c.out, "E-PATTERN-TYPE", line,
+                    c.label + ": 模式字面量：期望 `" + disp_ty(ty) + "`，得到 `整数`")
+            }
+            return BR { pos: pos + 2, ok: true, ty: ty }
+        }
+        if nx.kind == "float" {
+            if !unify(ty, "f64") {
+                push_diag(c.out, "E-PATTERN-TYPE", line,
+                    c.label + ": 模式字面量：期望 `" + disp_ty(ty) + "`，得到 `浮点数`")
+            }
+            return BR { pos: pos + 2, ok: true, ty: ty }
+        }
+    }
+    if tk.text == "(" {
+        let close = skip_pair(c.toks, pos, "(", ")")
+        if close < 0 || close > lim {
+            return br_err(pos)
+        }
+        let starts = pat_starts(c, pos + 1, close)
+        var tbase = ty.trim()
+        var is_tup = false
+        var parts: Vec<string> = Vec::new()
+        if tbase.starts_with("(") && tbase.ends_with(")") {
+            let inner = tbase.slice(1, tbase.len() - 1)
+            if inner.trim() != "" {
+                parts = split_top(inner)
+            }
+            is_tup = true
+        }
+        var expects: Vec<string> = Vec::new()
+        if is_tup && parts.len() == starts.len() {
+            expects = parts
+        } else if ty == "any" || ty == "never" {
+            // 宽松：全部 any
+        } else if is_tup {
+            push_diag(c.out, "E-PATTERN-TYPE", line,
+                c.label + ": 元组模式需要元组类型，得到 `" + disp_ty(ty) + "`")
+        } else if ty == "unit" && starts.len() == 0 {
+            // 单元元组模式 ()
+        } else {
+            push_diag(c.out, "E-PATTERN-TYPE", line,
+                c.label + ": 元组模式需要元组类型，得到 `" + disp_ty(ty) + "`")
+        }
+        return bind_pat_list(c, pos + 1, close, expects, "any", line)
+    }
+    if tk.kind == "id" {
+        let first = tk.text
+        if first == "_" {
+            return BR { pos: pos + 1, ok: true, ty: ty }
+        }
+        var q = pos + 1
+        var is_path = false
+        var vname = ""
+        if q + 1 < lim && c.toks[q].text == "::" && c.toks[q + 1].kind == "id" {
+            vname = c.toks[q + 1].text
+            is_path = true
+            q = q + 2
+        }
+        if !is_path && !upper_start(first) {
+            c.locals.push(Local { name: first, ty: ty, mutable: false })
+            return BR { pos: q, ok: true, ty: ty }
+        }
+        // 括号载荷模式：`Some(x)` / `Ok(v)` / `E::V(a, b)`
+        if q < lim && c.toks[q].text == "(" {
+            let close = skip_pair(c.toks, q, "(", ")")
+            if close < 0 || close > lim {
+                return br_err(q)
+            }
+            let starts = pat_starts(c, q + 1, close)
+            if !is_path && first == "Some" {
+                var inner = "any"
+                let g1 = split_ty(ty.trim())
+                if g1.base == "Option" && g1.args.len() == 1 {
+                    inner = g1.args[0]
+                } else if ty != "any" && ty != "never" {
+                    push_diag(c.out, "E-PATTERN-TYPE", line,
+                        c.label + ": `Some` 模式：期望 `Option<_>`，得到 `" + disp_ty(ty) + "`")
+                }
+                if starts.len() != 1 {
+                    push_diag(c.out, "E-PATTERN-TYPE", line,
+                        c.label + ": `Some` 模式需要 1 个字段")
+                }
+                var ex_one: Vec<string> = Vec::new()
+                ex_one.push(inner)
+                return bind_pat_list(c, q + 1, close, ex_one, inner, line)
+            }
+            if !is_path && (first == "Ok" || first == "Err") {
+                var inner2 = "any"
+                let g2 = split_ty(ty.trim())
+                if g2.base == "Result" && g2.args.len() == 2 {
+                    if first == "Ok" {
+                        inner2 = g2.args[0]
+                    } else {
+                        inner2 = g2.args[1]
+                    }
+                } else if ty != "any" && ty != "never" {
+                    push_diag(c.out, "E-PATTERN-TYPE", line,
+                        c.label + ": `" + first + "` 模式：期望 `Result<_, _>`，得到 `" + disp_ty(ty) + "`")
+                }
+                if starts.len() != 1 {
+                    push_diag(c.out, "E-PATTERN-TYPE", line,
+                        c.label + ": `" + first + "` 模式需要 1 个字段")
+                }
+                var ex_one2: Vec<string> = Vec::new()
+                ex_one2.push(inner2)
+                return bind_pat_list(c, q + 1, close, ex_one2, inner2, line)
+            }
+            if is_path {
+                let ei = find_enum(c.enums, first)
+                if ei < 0 {
+                    let e0: Vec<string> = Vec::new()
+                    return bind_pat_list(c, q + 1, close, e0, "any", line)
+                }
+                let e = c.enums[ei]
+                let vpath = first + "::" + vname
+                let vi = find_variant(e.variants, vname)
+                if vi < 0 {
+                    push_diag(c.out, "E-ENUM-VARIANT", line,
+                        c.label + ": 枚举 `" + first + "` 没有变体 `" + vname + "`")
+                    let e1: Vec<string> = Vec::new()
+                    return bind_pat_list(c, q + 1, close, e1, "any", line)
+                }
+                let v = e.variants[vi]
+                if v.kind == "unit" {
+                    if starts.len() > 0 {
+                        push_diag(c.out, "E-PATTERN-TYPE", line,
+                            c.label + ": 单元变体 `" + vpath + "` 不接受字段")
+                    }
+                    return BR { pos: close + 1, ok: true, ty: ty }
+                }
+                if v.kind == "tuple" {
+                    if v.tys.len() != starts.len() {
+                        push_diag(c.out, "E-PATTERN-TYPE", line,
+                            c.label + ": 变体 `" + vpath + "` 需要 " + i64_str(v.tys.len())
+                            + " 个字段，模式给了 " + i64_str(starts.len()) + " 个")
+                    }
+                    return bind_pat_list(c, q + 1, close, v.tys, "any", line)
+                }
+                var fexp: Vec<string> = Vec::new()
+                var fi = 0
+                while fi < v.fields.len() {
+                    fexp.push(v.fields[fi].ty)
+                    fi = fi + 1
+                }
+                return bind_pat_list(c, q + 1, close, fexp, "any", line)
+            }
+            let e2: Vec<string> = Vec::new()
+            return bind_pat_list(c, q + 1, close, e2, "any", line)
+        }
+        // 结构体字段模式：`E::C { x, y }`
+        if q < lim && c.toks[q].text == "{{" {
+            let close = skip_pair(c.toks, q, "{{", "}}")
+            if close < 0 || close > lim {
+                return br_err(q)
+            }
+            if !is_path {
+                return br_err(q)
+            }
+            let ei = find_enum(c.enums, first)
+            if ei < 0 {
+                return br_err(q)
+            }
+            let e = c.enums[ei]
+            let vpath = first + "::" + vname
+            let vi = find_variant(e.variants, vname)
+            if vi < 0 {
+                push_diag(c.out, "E-ENUM-VARIANT", line,
+                    c.label + ": 枚举 `" + first + "` 没有变体 `" + vname + "`")
+                return bind_struct_pat_any(c, q + 1, close, line)
+            }
+            let v = e.variants[vi]
+            if v.kind != "struct" {
+                push_diag(c.out, "E-PATTERN-TYPE", line,
+                    c.label + ": `" + vpath + "` 不是结构体变体")
+                return BR { pos: close + 1, ok: true, ty: ty }
+            }
+            var k2 = q + 1
+            while k2 < close {
+                if c.toks[k2].text == "," {
+                    k2 = k2 + 1
+                    continue
+                }
+                if c.toks[k2].kind != "id" {
+                    return br_err(k2)
+                }
+                let fname = c.toks[k2].text
+                k2 = k2 + 1
+                let fi2 = find_vfield(v.fields, fname)
+                var fty = "any"
+                if fi2 < 0 {
+                    push_diag(c.out, "E-STRUCT-FIELD", line,
+                        c.label + ": 变体 `" + vpath + "` 没有字段 `" + fname + "`")
+                } else {
+                    fty = v.fields[fi2].ty
+                }
+                if k2 < close && c.toks[k2].text == ":" {
+                    k2 = k2 + 1
+                    let sr = bind_pat(c, k2, close, fty, line)
+                    if !sr.ok {
+                        return br_err(k2)
+                    }
+                    k2 = sr.pos
+                } else {
+                    c.locals.push(Local { name: fname, ty: fty, mutable: false })
+                }
+                if k2 < close {
+                    if c.toks[k2].text == "," {
+                        k2 = k2 + 1
+                    } else {
+                        return br_err(k2)
+                    }
+                }
+            }
+            return BR { pos: close + 1, ok: true, ty: ty }
+        }
+        // 裸路径：单元变体 / None / 未知
+        if is_path {
+            let ei = find_enum(c.enums, first)
+            if ei >= 0 {
+                let e = c.enums[ei]
+                let vpath = first + "::" + vname
+                let vi = find_variant(e.variants, vname)
+                if vi < 0 {
+                    push_diag(c.out, "E-ENUM-VARIANT", line,
+                        c.label + ": 枚举 `" + first + "` 没有变体 `" + vname + "`")
+                } else {
+                    let v = e.variants[vi]
+                    if v.kind == "tuple" && v.tys.len() > 0 {
+                        push_diag(c.out, "E-PATTERN-TYPE", line,
+                            c.label + ": 变体 `" + vpath + "` 需要 " + i64_str(v.tys.len())
+                            + " 个字段，模式给了 0 个")
+                    }
+                }
+            }
+            return BR { pos: q, ok: true, ty: ty }
+        }
+        if first == "None" {
+            let g3 = split_ty(ty.trim())
+            if g3.base != "Option" && ty != "any" && ty != "never" {
+                push_diag(c.out, "E-PATTERN-TYPE", line,
+                    c.label + ": `None` 模式：期望 `" + disp_ty(ty) + "`，得到 `Option<?>`")
+            }
+            return BR { pos: q, ok: true, ty: ty }
+        }
+        return BR { pos: q, ok: true, ty: ty }
+    }
+    return br_err(pos)
+}
+
+// 支持通配/绑定/字面量/Some/None/Ok/Err、元组模式与用户枚举变体模式。
 fn parse_match(c: Ctx, i: i64, lim: i64, line: i64) -> ER {
     let scrut = parse_expr(c, i + 1, lim, line)
     if !scrut.ok {
@@ -2223,103 +2859,12 @@ fn parse_match(c: Ctx, i: i64, lim: i64, line: i64) -> ER {
     var k = pos + 1
     while k < bclose {
         let pbase = c.locals.len()
-        let pty = st
-        if c.toks[k].kind == "num" {
-            if !unify(st, "i64") {
-                push_diag(c.out, "E-PATTERN-TYPE", line,
-                    c.label + ": 模式字面量：期望 `" + disp_ty(st) + "`，得到 `整数`")
-            }
-            k = k + 1
-        } else if c.toks[k].kind == "str" {
-            if !unify(st, "string") {
-                push_diag(c.out, "E-PATTERN-TYPE", line,
-                    c.label + ": 模式字面量：期望 `" + disp_ty(st) + "`，得到 `string`")
-            }
-            k = k + 1
-        } else if c.toks[k].text == "true" || c.toks[k].text == "false" {
-            if !unify(st, "bool") {
-                push_diag(c.out, "E-PATTERN-TYPE", line,
-                    c.label + ": 模式字面量：期望 `" + disp_ty(st) + "`，得到 `bool`")
-            }
-            k = k + 1
-        } else if c.toks[k].kind == "chr" {
-            if !unify(st, "char") {
-                push_diag(c.out, "E-PATTERN-TYPE", line,
-                    c.label + ": 模式字面量：期望 `" + disp_ty(st) + "`，得到 `char`")
-            }
-            k = k + 1
-        } else if c.toks[k].kind == "id" {
-            let pn = c.toks[k].text
-            if pn == "_" {
-                k = k + 1
-            } else if k + 1 < bclose && c.toks[k + 1].text == "(" {
-                let close = skip_pair(c.toks, k + 1, "(", ")")
-                if close < 0 || close > bclose {
-                    c.locals.truncate(pbase)
-                    return er_err(k)
-                }
-                var inner_ty = "any"
-                if pn == "Some" || pn == "Ok" {
-                    let g = split_ty(st)
-                    if pn == "Some" {
-                        if g.base != "Option" && st != "any" && st != "never" {
-                            push_diag(c.out, "E-PATTERN-TYPE", line,
-                                c.label + ": `Some` 模式：期望 `Option<_>`，得到 `" + disp_ty(st) + "`")
-                        }
-                        if g.args.len() == 1 {
-                            inner_ty = g.args[0]
-                        }
-                    } else {
-                        if g.base == "Result" && g.args.len() == 2 {
-                            inner_ty = g.args[0]
-                        }
-                    }
-                } else if pn == "Err" {
-                    let g2 = split_ty(st)
-                    if g2.base == "Result" && g2.args.len() == 2 {
-                        inner_ty = g2.args[1]
-                    }
-                }
-                // 仅支持单层简单子模式：绑定标识符、_、字面量
-                var q = k + 2
-                while q < close {
-                    if c.toks[q].text == "," {
-                        q = q + 1
-                        continue
-                    }
-                    if c.toks[q].kind == "id" {
-                        if c.toks[q].text != "_" {
-                            c.locals.push(Local { name: c.toks[q].text, ty: inner_ty, mutable: false })
-                        }
-                        q = q + 1
-                        continue
-                    }
-                    if c.toks[q].kind == "num" || c.toks[q].kind == "str" || c.toks[q].kind == "chr"
-                        || c.toks[q].text == "true" || c.toks[q].text == "false" {
-                        q = q + 1
-                        continue
-                    }
-                    c.locals.truncate(pbase)
-                    return er_err(q)
-                }
-                k = close + 1
-            } else if upper_start(pn) {
-                if pn == "None" {
-                    let g3 = split_ty(st)
-                    if g3.base != "Option" && st != "any" && st != "never" {
-                        push_diag(c.out, "E-PATTERN-TYPE", line,
-                            c.label + ": `None` 模式：期望 `" + disp_ty(st) + "`，得到 `Option<?>`")
-                    }
-                }
-                k = k + 1
-            } else {
-                c.locals.push(Local { name: pn, ty: pty, mutable: false })
-                k = k + 1
-            }
-        } else {
+        let pb = bind_pat(c, k, bclose, st, line)
+        if !pb.ok {
             c.locals.truncate(pbase)
             return er_err(k)
         }
+        k = pb.pos
         // 守卫
         if k < bclose && c.toks[k].text == "if" {
             let cc = ns_ctx(c)
@@ -2383,6 +2928,8 @@ fn ns_ctx(c: Ctx) -> Ctx {
         structs: c.structs,
         aliases: c.aliases,
         methods: c.methods,
+        enums: c.enums,
+        consts: c.consts,
         allow_struct: false,
     }
 }
@@ -2517,6 +3064,230 @@ fn parse_postfix(c: Ctx, i: i64, lim: i64, line: i64) -> ER {
     return ER { ty: ty, pos: pos, ok: true }
 }
 
+fn find_const(consts: Vec<ConstDef>, name: string) -> i64 {
+    var i = 0
+    while i < consts.len() {
+        if consts[i].name == name {
+            return i
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+fn find_vfield(fields: Vec<FieldDef>, name: string) -> i64 {
+    var i = 0
+    while i < fields.len() {
+        if fields[i].name == name {
+            return i
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+fn enum_value_ty(e: EnumDef) -> string {
+    if e.generic {
+        return "any"
+    }
+    return e.name
+}
+
+// 路径位置 `E::V`（非调用/非结构体字面量）：单元变体得枚举类型；元组/结构体变体作值宽松为 any。
+fn parse_enum_value(c: Ctx, ename: string, vname: string, pos: i64, line: i64) -> ER {
+    let ei = find_enum(c.enums, ename)
+    if ei < 0 {
+        return er("any", pos)
+    }
+    let e = c.enums[ei]
+    let vi = find_variant(e.variants, vname)
+    if vi < 0 {
+        push_diag(c.out, "E-ENUM-VARIANT", line,
+            c.label + ": 枚举 `" + ename + "` 没有变体 `" + vname + "`")
+        return er("any", pos)
+    }
+    let v = e.variants[vi]
+    if v.kind == "unit" {
+        return er(enum_value_ty(e), pos)
+    }
+    return er("any", pos)
+}
+
+fn parse_enum_call(c: Ctx, ename: string, vname: string, j: i64, lim: i64, line: i64) -> ER {
+    let ar = parse_args(c, j, lim, line)
+    if !ar.ok {
+        return er_err(ar.pos)
+    }
+    let ei = find_enum(c.enums, ename)
+    if ei < 0 {
+        return er("any", ar.pos)
+    }
+    let e = c.enums[ei]
+    let vi = find_variant(e.variants, vname)
+    if vi < 0 {
+        push_diag(c.out, "E-ENUM-VARIANT", line,
+            c.label + ": 枚举 `" + ename + "` 没有变体 `" + vname + "`")
+        return er("any", ar.pos)
+    }
+    let v = e.variants[vi]
+    let clean = ename + "::" + vname
+    if v.kind == "unit" {
+        if ar.types.len() > 0 {
+            push_diag(c.out, "E-ARITY", line,
+                c.label + ": 单元变体 `" + clean + "` 不接受参数")
+        }
+    } else if v.kind == "tuple" {
+        check_args(c, clean, v.tys, ar.types, line)
+    } else {
+        push_diag(c.out, "E-ARITY", line,
+            c.label + ": 结构体变体 `" + clean + "` 需要用 `" + clean + " {{ ... }}` 构造")
+    }
+    return er(enum_value_ty(e), ar.pos)
+}
+
+fn parse_enum_struct_lit(c: Ctx, ename: string, vname: string, open: i64, lim: i64, line: i64) -> ER {
+    let bclose = skip_pair(c.toks, open, "{{", "}}")
+    if bclose < 0 || bclose > lim {
+        return er_err(open)
+    }
+    let ei = find_enum(c.enums, ename)
+    if ei < 0 {
+        return er("any", bclose + 1)
+    }
+    let e = c.enums[ei]
+    let clean = ename + "::" + vname
+    let vi = find_variant(e.variants, vname)
+    if vi < 0 {
+        push_diag(c.out, "E-ENUM-VARIANT", line,
+            c.label + ": 枚举 `" + ename + "` 没有变体 `" + vname + "`")
+        // 未知变体仍求值各字段表达式（求值本身可能产生诊断）。
+        var kq = open + 1
+        while kq < bclose {
+            if c.toks[kq].text == "," {
+                kq = kq + 1
+                continue
+            }
+            if c.toks[kq].kind != "id" {
+                return er_err(kq)
+            }
+            if kq + 1 < bclose && c.toks[kq + 1].text == ":" {
+                let ex = parse_expr(c, kq + 2, bclose, line)
+                if !ex.ok {
+                    return ex
+                }
+                kq = ex.pos
+            } else {
+                kq = kq + 1
+            }
+            if kq < bclose {
+                if c.toks[kq].text == "," {
+                    kq = kq + 1
+                } else {
+                    return er_err(kq)
+                }
+            }
+        }
+        return er("any", bclose + 1)
+    }
+    let v = e.variants[vi]
+    if v.kind != "struct" {
+        push_diag(c.out, "E-STRUCT-FIELD", line,
+            c.label + ": `" + clean + "` 不是结构体变体")
+        var k2 = open + 1
+        while k2 < bclose {
+            if c.toks[k2].text == "," {
+                k2 = k2 + 1
+                continue
+            }
+            if c.toks[k2].kind != "id" {
+                return er_err(k2)
+            }
+            if k2 + 1 < bclose && c.toks[k2 + 1].text == ":" {
+                let ex2 = parse_expr(c, k2 + 2, bclose, line)
+                if !ex2.ok {
+                    return ex2
+                }
+                k2 = ex2.pos
+            } else {
+                k2 = k2 + 1
+            }
+            if k2 < bclose {
+                if c.toks[k2].text == "," {
+                    k2 = k2 + 1
+                } else {
+                    return er_err(k2)
+                }
+            }
+        }
+        return er("any", bclose + 1)
+    }
+    // 结构体变体字面量：字段存在性/类型/缺失检查
+    var provided: Vec<string> = Vec::new()
+    var k = open + 1
+    while k < bclose {
+        if c.toks[k].text == "," {
+            k = k + 1
+            continue
+        }
+        if c.toks[k].kind != "id" {
+            return er_err(k)
+        }
+        let fname = c.toks[k].text
+        var vt = "any"
+        if k + 1 < bclose && c.toks[k + 1].text == ":" {
+            let ex = parse_expr(c, k + 2, bclose, line)
+            if !ex.ok {
+                return ex
+            }
+            vt = ex.ty
+            k = ex.pos
+        } else {
+            let idx = find_local(c.locals, fname)
+            if idx >= 0 {
+                vt = c.locals[idx].ty
+            } else {
+                let ci = find_const(c.consts, fname)
+                if ci >= 0 {
+                    vt = c.consts[ci].ty
+                } else if !has_str(c.decls, fname) {
+                    push_diag(c.out, "E-UNDEFINED-VAR", line,
+                        c.label + ": 未定义的变量 `" + fname + "`")
+                }
+            }
+            k = k + 1
+        }
+        let fi = find_vfield(v.fields, fname)
+        if fi < 0 {
+            push_diag(c.out, "E-STRUCT-FIELD", line,
+                c.label + ": 变体 `" + clean + "` 没有字段 `" + fname + "`")
+        } else {
+            let fty = v.fields[fi].ty
+            if !unify(fty, vt) {
+                push_diag(c.out, "E-TYPE-MISMATCH", line,
+                    c.label + ": 字段 `" + fname + "`：期望 `" + disp_ty(fty)
+                    + "`，得到 `" + disp_ty(vt) + "`")
+            }
+        }
+        provided.push(fname)
+        if k < bclose {
+            if c.toks[k].text == "," {
+                k = k + 1
+                continue
+            }
+            return er_err(k)
+        }
+    }
+    var fi2 = 0
+    while fi2 < v.fields.len() {
+        if !has_str(provided, v.fields[fi2].name) {
+            push_diag(c.out, "E-STRUCT-MISSING", line,
+                c.label + ": `" + clean + "` 缺少字段 `" + v.fields[fi2].name + "`")
+        }
+        fi2 = fi2 + 1
+    }
+    return er(enum_value_ty(e), bclose + 1)
+}
+
 fn parse_array_lit(c: Ctx, i: i64, lim: i64, line: i64) -> ER {
     let j = i + 1
     if j < lim && c.toks[j].text == "]" {
@@ -2628,8 +3399,38 @@ fn parse_primary(c: Ctx, i: i64, lim: i64, line: i64) -> ER {
             return parse_struct_lit(c, t.text, i, lim, line)
         }
         if i + 3 < lim && c.toks[i + 1].text == "::" && c.toks[i + 2].kind == "id"
-            && c.toks[i + 3].text == "(" {
+            && c.toks[i + 3].text == "(" && c.toks[i + 3].line == t.line {
+            let ei0 = find_enum(c.enums, t.text)
+            if ei0 >= 0 {
+                return parse_enum_call(c, t.text, c.toks[i + 2].text, i + 4, lim, line)
+            }
             return parse_path_call(c, t.text, c.toks[i + 2].text, i + 4, lim, line)
+        }
+        if i + 2 < lim && c.toks[i + 1].text == "::" && c.toks[i + 2].kind == "id" {
+            let ei1 = find_enum(c.enums, t.text)
+            if ei1 >= 0 {
+                let vname = c.toks[i + 2].text
+                if c.allow_struct && i + 3 < lim && c.toks[i + 3].text == "{{"
+                    && c.toks[i + 3].line == t.line {
+                    return parse_enum_struct_lit(c, t.text, vname, i + 3, lim, line)
+                }
+                return parse_enum_value(c, t.text, vname, i + 3, line)
+            }
+        }
+        if i + 2 < lim && c.toks[i + 1].text == "::" && c.toks[i + 2].kind == "id" {
+            // 跨模块/未知限定路径（如 `Unknown::V`、`mod::Enum::Variant`）：整数段消费并宽松为 any。
+            var ppos = i + 3
+            while ppos + 1 < lim && c.toks[ppos].text == "::" && c.toks[ppos + 1].kind == "id" {
+                ppos = ppos + 2
+            }
+            if ppos < lim && c.toks[ppos].text == "(" && c.toks[ppos].line == t.line {
+                let pcall = parse_args(c, ppos + 1, lim, line)
+                if !pcall.ok {
+                    return er_err(pcall.pos)
+                }
+                return er("any", pcall.pos)
+            }
+            return er("any", ppos)
         }
         if i + 1 < lim && c.toks[i + 1].text == "(" && c.toks[i + 1].line == t.line {
             return parse_call(c, t.text, i + 2, lim, line)
@@ -2637,6 +3438,10 @@ fn parse_primary(c: Ctx, i: i64, lim: i64, line: i64) -> ER {
         let idx = find_local(c.locals, t.text)
         if idx >= 0 {
             return er(c.locals[idx].ty, i + 1)
+        }
+        let ci = find_const(c.consts, t.text)
+        if ci >= 0 {
+            return er(c.consts[ci].ty, i + 1)
         }
         if has_str(c.decls, t.text) {
             return er("any", i + 1)
@@ -3424,6 +4229,7 @@ fn check_block(c: Ctx, i: i64, e: i64, ret: string) -> BR {
 
 fn run_check(toks: Vec<Tok>, fns: Vec<FnSig>, decls: Vec<string>, deps: Vec<Dep>,
     structs: Vec<StructDef>, aliases: Vec<AliasDef>, methods: Vec<MethodDef>,
+    enums: Vec<EnumDef>, consts: Vec<ConstDef>,
     label: string, ret: string, bstart: i64, bend: i64, locals: Vec<Local>, all_diags: Vec<Diag>) {
     var out: Vec<Diag> = Vec::new()
     let c = Ctx {
@@ -3438,6 +4244,8 @@ fn run_check(toks: Vec<Tok>, fns: Vec<FnSig>, decls: Vec<string>, deps: Vec<Dep>
         structs: structs,
         aliases: aliases,
         methods: methods,
+        enums: enums,
+        consts: consts,
         allow_struct: true,
     }
     let r = check_block(c, bstart, bend, ret)
@@ -3450,6 +4258,7 @@ fn run_check(toks: Vec<Tok>, fns: Vec<FnSig>, decls: Vec<string>, deps: Vec<Dep>
 
 fn check_one(toks: Vec<Tok>, fns: Vec<FnSig>, decls: Vec<string>, deps: Vec<Dep>,
     structs: Vec<StructDef>, aliases: Vec<AliasDef>, methods: Vec<MethodDef>,
+    enums: Vec<EnumDef>, consts: Vec<ConstDef>,
     f: FnSig, all_diags: Vec<Diag>) {
     var locals: Vec<Local> = Vec::new()
     var i = 0
@@ -3460,12 +4269,13 @@ fn check_one(toks: Vec<Tok>, fns: Vec<FnSig>, decls: Vec<string>, deps: Vec<Dep>
         }
         i = i + 1
     }
-    run_check(toks, fns, decls, deps, structs, aliases, methods,
+    run_check(toks, fns, decls, deps, structs, aliases, methods, enums, consts,
         "fn " + f.name, f.ret, f.bstart, f.bend, locals, all_diags)
 }
 
 fn check_method_body(toks: Vec<Tok>, fns: Vec<FnSig>, decls: Vec<string>, deps: Vec<Dep>,
     structs: Vec<StructDef>, aliases: Vec<AliasDef>, methods: Vec<MethodDef>,
+    enums: Vec<EnumDef>, consts: Vec<ConstDef>,
     m: MethodDef, all_diags: Vec<Diag>) {
     if m.generic {
         // 泛型 impl 的方法体类型含类型参数替换，本批保守跳过（仅登记签名用于调用检查）。
@@ -3483,8 +4293,43 @@ fn check_method_body(toks: Vec<Tok>, fns: Vec<FnSig>, decls: Vec<string>, deps: 
         }
         i = i + 1
     }
-    run_check(toks, fns, decls, deps, structs, aliases, methods,
+    run_check(toks, fns, decls, deps, structs, aliases, methods, enums, consts,
         "impl " + m.owner + "::" + m.name, m.ret, m.bstart, m.bend, locals, all_diags)
+}
+
+// 第五批：常量/静态量初值类型检查。Stage 0 在项级检查时 cur_line 为 0，故诊断行号记为 0。
+fn check_const(toks: Vec<Tok>, fns: Vec<FnSig>, decls: Vec<string>, deps: Vec<Dep>,
+    structs: Vec<StructDef>, aliases: Vec<AliasDef>, methods: Vec<MethodDef>,
+    enums: Vec<EnumDef>, consts: Vec<ConstDef>,
+    k: ConstDef, all_diags: Vec<Diag>) {
+    var out: Vec<Diag> = Vec::new()
+    let c = Ctx {
+        toks: toks,
+        label: "const " + k.name,
+        ret: "unit",
+        locals: Vec::new(),
+        fns: fns,
+        decls: decls,
+        deps: deps,
+        out: out,
+        structs: structs,
+        aliases: aliases,
+        methods: methods,
+        enums: enums,
+        consts: consts,
+        allow_struct: true,
+    }
+    let ex = parse_expr(c, k.vstart, k.vend, 0)
+    if ex.ok {
+        if !unify(k.ty, ex.ty) {
+            push_diag(c.out, "E-CONST-TYPE", 0,
+                c.label + ": 常量 `" + k.name + "` 的初始值：期望 `" + disp_ty(k.ty)
+                + "`，得到 `" + disp_ty(ex.ty) + "`")
+        }
+    }
+    for d in out {
+        all_diags.push(d)
+    }
 }
 
 fn main() {
@@ -3504,15 +4349,20 @@ fn main() {
             let toks = lex(src)
             let aliases = resolve_aliases(collect_aliases(toks))
             let structs = collect_structs(toks, aliases)
+            let enums = collect_enums(toks, aliases)
+            let consts = collect_consts(toks, aliases)
             var fns: Vec<FnSig> = Vec::new()
             var decls: Vec<string> = Vec::new()
             collect_fns(toks, fns, decls, aliases)
             let methods = collect_methods(toks, aliases)
+            for k in consts {
+                check_const(toks, fns, decls, deps, structs, aliases, methods, enums, consts, k, diags)
+            }
             for f in fns {
-                check_one(toks, fns, decls, deps, structs, aliases, methods, f, diags)
+                check_one(toks, fns, decls, deps, structs, aliases, methods, enums, consts, f, diags)
             }
             for m in methods {
-                check_method_body(toks, fns, decls, deps, structs, aliases, methods, m, diags)
+                check_method_body(toks, fns, decls, deps, structs, aliases, methods, enums, consts, m, diags)
             }
         }
         Err(e) => {

@@ -193,7 +193,7 @@ python bench/algo/run.py --interp-gcs mark-sweep --no-c-backend
 - 下一阶段目标：继续压缩解释器的指令分派与 `Vec` 方法热路径以逼近 Java 档；Go/C 档由原生后端与 C 后端承担，自举 Stage 1 在此稳定执行模型之上启动。
 ### 2026-12-27 · 真实算法基线 `algo-baseline`（linx `726c663`，release，3 次中位数，单位 ms）
 
-归档：`results/algo_2026-12-27T172137_0800_algo-baseline_726c663c7605.json`（子套件说明与发现见上节）。
+归档：`results/algo_2026-12-27T172137_0800_algo-baseline_726c663c7605.json`（子套件说明与发现见上节）；运行时的本地同树提交为 `726c663`，经 `gh api` 推送后的远端节点为 `5ed59ed`（API 规范化了提交时间戳，树内容一致）。
 
 | 负载 | C -O2 | Python | Linx→C | Linx 解释(mark-sweep) | Linx 解释(off) | Linx 无GC(.lin) |
 |---|---:|---:|---:|---:|---:|---:|

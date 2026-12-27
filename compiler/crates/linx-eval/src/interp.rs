@@ -1556,6 +1556,16 @@ impl Interp {
         if let Some(Value::Closure(cid)) = env.get(path) {
             return self.call_closure(cid, &args);
         }
+        self.call_builtin_path(path, args, &env.module)
+    }
+
+    /// 内建 / 构造路径调用（不查局部闭包）；VM 的 `CallPath` 指令复用同一实现。
+    fn call_builtin_path(
+        &mut self,
+        path: &str,
+        args: Vec<Value>,
+        module: &str,
+    ) -> EvalResult<Value> {
         match path {
             "println" | "print" | "eprintln" => {
                 let mut s = String::new();
@@ -1782,10 +1792,10 @@ impl Interp {
 
         if let Some(f) = self
             .fns
-            .get(&(env.module.clone(), path.to_string()))
+            .get(&(module.to_string(), path.to_string()))
             .cloned()
         {
-            return self.call_function(&env.module, &f, &args);
+            return self.call_function(module, &f, &args);
         }
         err(format!("未定义的函数 `{path}`"))
     }

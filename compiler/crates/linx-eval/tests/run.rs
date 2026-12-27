@@ -577,3 +577,44 @@ fn main() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn vm_hot_loop_with_slice_allocations_survives_all_gc_policies() {
+    let dir = std::env::temp_dir().join(format!("linx_vm_gc_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("vm_gc.linx");
+    std::fs::write(
+        &path,
+        r#"module vm_gc
+
+fn churn(n: i64) -> i64 {
+    var v: Vec<i64> = Vec::new()
+    var i = 0
+    while i < 10 {
+        v.push(i)
+        i += 1
+    }
+    var total = 0
+    var k = 0
+    while k < n {
+        let part = v[2..5]
+        total += part.len()
+        k += 1
+    }
+    return total + v.len()
+}
+
+fn main() {
+    let r = churn(6000)
+    println("{r}")
+}
+"#,
+    )
+    .unwrap();
+    for gc in ["mark-sweep", "generational", "incremental"] {
+        let out = Interp::run_file_with(&path, gc)
+            .unwrap_or_else(|e| panic!("VM 切片分配压力在 gc={gc} 下失败: {e}"));
+        assert_eq!(out.stdout, "18010\n", "gc={gc}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

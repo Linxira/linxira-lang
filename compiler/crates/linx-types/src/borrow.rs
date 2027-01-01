@@ -1631,7 +1631,10 @@ impl<'m> BorrowChecker<'m> {
                     return self.type_is_copy_in(actual, map, visiting, depth + 1);
                 }
                 match path.as_str() {
-                    "string" | "String" | "str" | "Vec" | "Chan" => false,
+                    // Chan 是共享句柄（Go 语义：channel 为引用类型），复制句柄不转移所有权；
+                    // 这样 .lin 无 GC 档也能直接写 `spawn producer(3, ch)` + `for v in ch`。
+                    "Chan" => true,
+                    "string" | "String" | "str" | "Vec" => false,
                     "bool" | "char" | "()" => true,
                     p if Ty::is_int_name(p) || p == "f32" || p == "f64" => true,
                     "Option" | "Result" | "Range" => args
@@ -1707,8 +1710,9 @@ impl<'m> BorrowChecker<'m> {
             Expr::Binary { .. } | Expr::Cast { .. } => true,
             Expr::Call { callee, args } => match callee.as_ref() {
                 Expr::Path(p) => match p.as_str() {
+                    "Chan::new" => true,
                     "Vec::new" | "Vec::with_capacity" | "String::new" | "String::from"
-                    | "Chan::new" => false,
+                    => false,
                     "Some" | "Ok" | "Err" => {
                         args.first().map_or(true, |a| self.infer_copy(a))
                     }

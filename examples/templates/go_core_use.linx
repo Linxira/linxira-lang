@@ -1,0 +1,23 @@
+// Go 写法 · .linx 调用 .lin（单向依赖：带 GC 的应用层调用无 GC 的核心层）
+// 与 go_core.lin 使用同一套写法，不写生命周期、不写借用符号。
+// 验证：linx check examples/templates/go_core_use.linx && linx run examples/templates/go_core_use.linx
+module go_core_use
+
+import "go_core.lin"
+
+fn main() {
+    match go_core::make_task("beta", "7") {
+        Ok(t) => println("{t.name}: {t.score}"),
+        Err(e) => println("error: {e}"),
+    }
+    match go_core::make_task("gamma", "-1") {
+        Ok(t) => println("{t.name}: {t.score}"),
+        Err(e) => println("error: {e}"),
+    }
+
+    var scores: Vec<i64> = Vec::new()
+    scores.push(3)
+    scores.push(4)
+    scores.push(5)
+    println("total = {go_core::total_of(scores)}")
+}

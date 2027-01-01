@@ -5749,8 +5749,11 @@ fn b_copy_ty(t: string, structs: Vec<StructDef>, aliases: Vec<AliasDef>,
     if b_is_int_ty(t) {
         return true
     }
-    if t == "string" || t == "String" || t == "str" || t == "Vec" || t == "Chan"
-        || t.starts_with("Vec<") || t.starts_with("Chan<") || t.starts_with("[")
+    if t == "Chan" || t.starts_with("Chan<") {
+        return true
+    }
+    if t == "string" || t == "String" || t == "str" || t == "Vec"
+        || t.starts_with("Vec<") || t.starts_with("[")
     {
         return false
     }
@@ -6777,7 +6780,16 @@ fn b_bind_header(bc: BCtx, kw: string, start: i64, block: i64, is_loop: bool) {
             return
         }
         if inpos >= 0 {
+            // `for x in xs` 的 xs 在进入循环体前求值（Stage 0 的 check_value_expr）：
+            // 此处不能按“循环体内移动”报 E-MOVE-LOOP，否则与 Stage 0 不一致。
+            let saved = bc.loop_depth.len()
+            bc.loop_depth.truncate(0)
             b_expr_range(bc, inpos + 1, block, 1)
+            var k = 0
+            while k < saved {
+                bc.loop_depth.push(1)
+                k = k + 1
+            }
             b_drop_temp(bc)
             b_bind_pat_names(bc, i, inpos, false)
             return

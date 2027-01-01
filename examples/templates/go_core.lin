@@ -1,0 +1,53 @@
+// Go 写法 · 无 GC 档模板（.lin）
+// 与 .linx 使用同一套 Go 写法：不写 @tier / @safe / unsafe / 生命周期 / &mut。
+// 区别只在内存管理层：本文件不链接 GC 运行时；编译/检查层负责确定性释放与借用。
+// 验证：linx check examples/templates/go_core.lin && linx run examples/templates/go_core.lin
+module go_core
+
+const MAX_SCORE: i64 = 1000
+
+pub struct Task {
+    name: string,
+    score: i64,
+}
+
+// 单一错误流：失败返回 Result::Err，成功返回 Result::Ok；调用方用 ? 向上传播。
+pub fn parse_score(text: string) -> Result<i64, string> {
+    let n = text.trim().parse_i64()
+    return match n {
+        Ok(v) => {
+            if v < 0 || v > MAX_SCORE {
+                return Err("score out of range")
+            }
+            Ok(v)
+        }
+        Err(_) => Err("not a number"),
+    }
+}
+
+pub fn make_task(name: string, text: string) -> Result<Task, string> {
+    let score = parse_score(text)?
+    return Ok(Task { name, score })
+}
+
+// Go 风格集合处理：Vec 作为值传入，循环、条件、匹配均与 .linx 写法一致。
+pub fn total_of(scores: Vec<i64>) -> i64 {
+    var total = 0
+    for x in scores {
+        total += x
+    }
+    return total
+}
+
+fn main() {
+    match make_task("alpha", "42") {
+        Ok(t) => println("{t.name}: {t.score}"),
+        Err(e) => println("error: {e}"),
+    }
+
+    var scores: Vec<i64> = Vec::new()
+    scores.push(10)
+    scores.push(20)
+    scores.push(30)
+    println("total = {total_of(scores)}")
+}

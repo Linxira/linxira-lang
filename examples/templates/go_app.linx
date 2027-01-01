@@ -1,0 +1,61 @@
+// Go 态默认模板：.linx（带 GC、base 档）
+// 只写这套写法即可覆盖日常 80% 场景：不需要 @tier / @safe / unsafe / 生命周期标注。
+// 验证：linx check examples/templates/go_app.linx && linx run examples/templates/go_app.linx
+module go_app
+
+const MAX_SCORE: i64 = 1000
+
+struct Task {
+    name: string,
+    score: i64,
+}
+
+// 单一错误流：失败返回 Result::Err，成功返回 Result::Ok；调用方用 ? 向上传播。
+fn parse_score(text: string) -> Result<i64, string> {
+    let n = text.trim().parse_i64()
+    return match n {
+        Ok(v) => {
+            if v < 0 || v > MAX_SCORE {
+                return Err("score out of range")
+            }
+            Ok(v)
+        }
+        Err(_) => Err("not a number"),
+    }
+}
+
+fn make_task(name: string, text: string) -> Result<Task, string> {
+    let score = parse_score(text)?
+    return Ok(Task { name, score })
+}
+
+fn producer(n: i64, ch: Chan<i64>) {
+    for i in 0..n {
+        ch.send((i + 1) * 10)
+    }
+    ch.close()
+}
+
+fn main() {
+    let inputs = [("alpha", "42"), ("beta", "7"), ("gamma", "-1")]
+    var total = 0
+    for (name, raw) in inputs {
+        match make_task(name, raw) {
+            Ok(t) => {
+                total += t.score
+                println("{t.name}: {t.score}")
+            }
+            Err(e) => println("{name}: {e}"),
+        }
+    }
+    println("total = {total}")
+
+    // 结构化并发：scope 退出前等待所有子任务，Chan 容量 1 提供背压。
+    let ch: Chan<i64> = Chan::new(1)
+    scope {
+        spawn producer(3, ch)
+        for v in ch {
+            println("task = {v}")
+        }
+    }
+}

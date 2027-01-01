@@ -7,10 +7,10 @@
 **第一次来（15 分钟）**
 
 1. [README](../README.md) — 三个关键设计与仓库现状
-2. [09-syntax.md](09-syntax.md) — 先看代码长什么样
-3. [00-vision.md](00-vision.md) — 要解决什么问题、七条原则、非目标
-4. [examples/tour/](../examples/tour/) — 三种画像的完整语法巡览
-5. [11-examples.md](11-examples.md) — 官方示例导读（上篇）：按学习顺序讲 `hello`、双档基本形式、三种画像与混合工程，附实测输出
+2. [12-go-leaning-template.md](12-go-leaning-template.md) — **Go 态默认模板**：唯一推荐写法与不写清单
+3. [09-syntax.md](09-syntax.md) — 语法样貌与锁定决策
+4. [examples/templates/go_app.linx](../examples/templates/go_app.linx) — 可直接复制的最小可运行模板
+5. [00-vision.md](00-vision.md) — 要解决什么问题、七条原则、非目标
 
 **想理解语言设计**
 
@@ -49,8 +49,9 @@
 | [09-syntax.md](09-syntax.md) | 语法样貌 v0（已冻结的写法） | 已定稿（v0） |
 | [10-cli-tui.md](10-cli-tui.md) | CLI 调试与 TUI 支持 | 设计 |
 | [11-examples.md](11-examples.md) | 官方示例导读（上篇）：hello、双档 forms、三种画像、mixed | 导读（部分） |
+| [12-go-leaning-template.md](12-go-leaning-template.md) | Go 态默认模板（`.linx` / `base`）：唯一推荐写法、不写清单、工具链边界 | 主线模板 |
 
-规范性文件：`grammar/linxira.ebnf`（表面语法）、`rfcs/`（规则与边界，0001–0006）。冲突时以 RFC 为准；语法以 `grammar/linxira.ebnf` 为准；**当前实现状态以 [README.md](../README.md)「实现状态速览」表为准**，未实现的设计项不得当作已落地能力。方向收敛见 [RFC 0006](../rfcs/0006-go-leaning-simplification.md)：`@tier(proved)` 冻结归档，禁止 AST 宏与方言化。
+规范性文件：`grammar/linxira.ebnf`（表面语法）、`rfcs/`（规则与边界，0001–0006）。冲突时以 RFC 为准；语法以 `grammar/linxira.ebnf` 为准；**当前实现状态以 [README.md](../README.md)「实现状态速览」表为准**，未实现的设计项不得当作已落地能力。方向收敛见 [RFC 0006](../rfcs/0006-go-leaning-simplification.md)：**先做好 Go 态模板，暂不扩张 `.lin` 借用/认证检查**；`@tier(proved)` 冻结归档，禁止 AST 宏与方言化。
 
 ## 文档约定
 

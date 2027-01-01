@@ -3,6 +3,8 @@
 > 状态：**v0 语法已定，可执行验证**。规范文法见 [`grammar/linxira.ebnf`](../grammar/linxira.ebnf)；全部示例由 `compiler/crates/linx-syntax` 的 parser 解析通过（`cargo test`），并可通过 `linx parse` / `linx check` 验证。
 >
 > 目的：先把"代码长什么样"定死，再讨论语言名字（命名见 [05-open-questions.md](05-open-questions.md) Q11）。`.lin` 与 `.linx` 共用**同一份词法与文法**；扩展名与 `@tier` 只决定"检查什么、允许什么"，不改变语法。
+>
+> **方向收敛（RFC 0006）**：向 Go 倾斜的低熵双档主线；`@tier(proved)` 与证明语法冻结归档（保留对照文件，不扩张、不作主线验收）；禁止 AST 宏与多套等价写法。`@safe` 与 `unsafe[pre:, post:]` 的当前执法边界见 §3、§4 中的 `[待确认决策]` 标注，未实现项不得视为已认证。
 
 ## 1. 一眼看懂
 
@@ -21,8 +23,10 @@ fn main() {
 ```
 
 ```lin
-// .lin：无 GC 档，默认 @tier(checked) —— Rust 态
-module buffer @tier(checked) @safe
+// .lin：无 GC 档，默认 @tier(checked) —— 受控 unsafe 封装
+// [待确认决策] 当前 @safe 仅检查 E-SAFE-ONLY-LIN；此处不写 @safe，
+// 与 README 示例一致，避免与 RFC 0001 §4「@safe 模块不含 unsafe」冲突。
+module buffer @tier(checked)
 
 pub struct Buffer {
     data: Vec<u8>,
@@ -42,7 +46,7 @@ impl Buffer {
 ```
 
 ```lin
-// .lin + @tier(proved) —— 数学严谨模式（Verus 路线）
+// .lin + @tier(proved) —— 数学严谨模式（Verus 路线；冻结归档，仅作历史对照）
 module insert_sort @tier(proved)
 
 spec fn sorted(xs: Seq<i32>) -> Prop {
@@ -105,6 +109,8 @@ import "std/seq.lin"
 | `.lin` | `checked` | `checked` / `proved`（`base` → `E-TIER-BASE-NOGC`） | `owned`（默认）/ `region` | 允许 |
 
 - `.lin` 导入 `.linx` → `E-UPWARD-IMPORT`；`.linx` 导入 `.lin` 合法。
+- `@safe` 当前仅由 `E-SAFE-ONLY-LIN` 强制「只能写在 `.lin`」；未检查「零 `unsafe` / 依赖闭包」，也不生成 `.lini safe: true`。`[待确认决策]` 纯安全与受控 unsafe 可信封装的拆分（RFC 0006）。
+- 同目录不得同时存在 `foo.lin` 与 `foo.linx` 为规范要求，当前 `linx check` 未强制检查。
 
 ## 4. 条目（顶层声明）
 
@@ -158,7 +164,7 @@ extern "C" {
     fn free(p: *mut u8)
 }
 
-// 规格与证明（proved 层）
+// 规格与证明（proved 层；冻结归档，仅作历史对照）
 pub spec fn sorted(xs: Seq<i32>) -> Prop { ... }
 
 pub lemma add_comm(a: int, b: int)
@@ -179,7 +185,7 @@ fn find_max(xs: &[i32]) -> i32
 - 参数：`名: 类型`；可带 `ghost`（仅 proved 层有意义，运行时擦除）。方法接收者：`self`、`&self`、`&mut self`、`&'a self`、`&'a mut self`、`mut self`。
 - 泛型：`<T: Bound + Bound2>`、`<'a, T>`；`trait` 可写父约束 `trait A: B + C`。
 - 规格子句：`requires` / `ensures` / `invariant` / `decreases`，写在签名后或 `while` 条件后，每个子句一个表达式。
-- `unsafe[pre: P, post: Q]` 两子句可只写其一；写 `unsafe[pre: true, post: true]` 合法但会被 `linx audit` 标红。
+- `unsafe[pre: P, post: Q]` 两子句可只写其一。**当前实现仅解析并保存契约 AST**，`check`/`run`/`build` 不执行 `pre`/`post` 静态检查或运行期断言，`linx audit` 未实现，因此不宣称空契约会被标红或计入信任账本。`[待确认决策]` 是否恢复调试断言与审计（RFC 0006）。
 - 效果行（可选）：返回类型后写 `! io` / `! E`，效果多态用 `+` 连接（如 `! E + alloc`）。`.lin` 的效果行永远不含 `gc`（结构性保证）。
 - 函数体是块；块的值是最后一个不带 `return` 的尾表达式，也可显式 `return`。
 
@@ -303,6 +309,6 @@ as 类型
 - 具名/默认参数是否作为可选语法（当前明确不支持）。
 - `where` 子句、关联类型（`trait Iter { type Item }`）、`dyn Trait` / `impl Trait`。
 - 效果行在表面语法的必写程度（当前可省略；`.lini` 中完整记录）。
-- 宏/元编程（当前语法没有宏；`println` 是普通函数）。
+- 宏/元编程（当前语法没有宏；`println` 是普通函数；RFC 0006 明确禁止可改写语法的 AST 宏与 DSL 方言化）。
 - 结构体字面量中的 `..base`（函数式更新）。
 - Unicode 转义（`\u{...}`）与原始字符串字面量（当前支持常用 ASCII 转义与嵌套插值字符串）。

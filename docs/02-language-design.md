@@ -65,8 +65,10 @@ fn main() {
 ```
 
 ```lin
-// buffer.lin —— 无 GC 档；没写 @tier → checked（Rust 态）；safe 可传递认证
-module buffer @tier(checked) @safe
+// buffer.lin —— 无 GC 档；没写 @tier → checked（Rust 态）
+// [待确认决策] 当前 @safe 仅检查 E-SAFE-ONLY-LIN；示例代码含 unsafe，
+// 因此此处不写 @safe（examples/buffer.lin 的 @safe 为待统一的历史写法）。
+module buffer @tier(checked)
 ```
 
 ```lin
@@ -130,7 +132,7 @@ module sort @tier(proved)
 
 ## 4. safe / unsafe 模型与契约
 
-1. **没有裸 `unsafe`**：`unsafe` 只能在带契约的块/函数中出现，写 `unsafe[pre: P, post: Q]`（可只写其一）；两者皆空时写 `unsafe[pre: true, post: true]`，`linx audit` 标红警告。
+1. **没有裸 `unsafe`**：`unsafe` 只能在带契约的块/函数中出现，写 `unsafe[pre: P, post: Q]`（可只写其一）；两者皆空时写 `unsafe[pre: true, post: true]`。**当前仅语法层强制带契约并保存 AST**，`check`/`run`/`build` 不执行 `pre`/`post` 断言或静态检查，`linx audit` 未实现；`[待确认决策]` 见 RFC 0006。
 2. **契约语言**：纯逻辑命题（量词 `0`），可引用参数、`result`、`self` 的公开逻辑视图、纯 `spec fn`。
 3. **同一标注三种含义**：
 
@@ -156,9 +158,9 @@ pub fn get(&self, idx: usize) -> Option<&T> {
 }
 ```
 
-- `safe`（仅 `.lin`）：模块不含任何 `unsafe` 且只依赖 `safe` 模块（传递闭包）；检查通过后在 `.lini` 写入 `safe: true` 与依赖哈希证书；任一依赖变更即重检。
+- `safe`（仅 `.lin`，规范设计）：模块不含任何 `unsafe` 且只依赖 `safe` 模块（传递闭包）；检查通过后在 `.lini` 写入 `safe: true` 与依赖哈希证书；任一依赖变更即重检。**当前实现仅强制 `E-SAFE-ONLY-LIN`**，未做零 unsafe/依赖闭包检查，也不签发 `.lini`；`[待确认决策]` 拆分「纯安全（零 `unsafe`）」与「内部含受控 `unsafe` 的可信封装」（RFC 0006）。
 
-5. **信任账本**（`linx audit --trust`）：空契约 unsafe、`admit`、未验证的 proved 契约（`assumed`）、`extern`/FFI、内核与求解器版本。
+5. **信任账本**（`linx audit --trust`，设计项未实现）：拟列出空契约 unsafe、`admit`、未验证的 proved 契约（`assumed`）、`extern`/FFI、内核与求解器版本；当前 CLI 无 `audit` 子命令。
 
 ## 5. 并发
 
@@ -232,7 +234,7 @@ fn insert_sort(xs: Vec<i32>) -> Vec<i32>
 
 ## 9. 工具链命令
 
-> 语法原型已实现：`linx parse [--dump] <files...>`、`linx check [--format=text|json] <files...>`、`linx run`、`linx debug`、`linx repl [--gc=...] [--gc-stats] [--script]`、`linx lsp`（见 `compiler/`）。下列为完整工具链的命令面；调试与 TUI 详见 [10-cli-tui.md](10-cli-tui.md)。
+> 语法原型已实现：`linx parse [--dump] <files...>`、`linx check [--format=text|json] <files...>`、`linx run`、`linx build --emit=c`、`linx debug`（含 TUI）、`linx dap`、`linx repl`、`linx lsp`、`linx verify`（见 `compiler/crates/linx-cli/src/main.rs`）。**下列为完整工具链的设计命令面，其中 `linx prove`、`linx audit`、`linx ffi-header`、`linx new`、`linx fmt`、`linx doc`、`linx self-check` 尚未实现；`--min-tier` / `--profile` / `--no-gc` / `--target` / `--emit=obj|staticlib` / `--sched` 等参数亦未实现。** 调试与 TUI 详见 [10-cli-tui.md](10-cli-tui.md)。
 
 ```
 linx check  [--min-tier=...] [--format=text|json]

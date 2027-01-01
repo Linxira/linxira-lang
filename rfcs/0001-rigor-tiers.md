@@ -49,6 +49,7 @@ module_attr ::= "@tier" "(" tier ("," "discipline" "=" discipline)? ")"
 - `.lin` 模块（`owned`/`region`）的函数效果行 MUST NOT 含 `gc`；因为 `.lin` 不能导入 `.linx`（RFC 0003 §2），其依赖闭包内不存在 GC 代码，该性质是结构性保证而非声明。
 - 效果传播只在 `.linx` 档内部使用（调用含 `gc` 效果的 `.linx` 函数使调用方效果含 `gc`）；`.lin` 导出函数的效果行不含 `gc`。
 - `safe` 模块 MUST NOT 含 `unsafe` 记号（块、函数、导出），且 MUST 只依赖 `safe` 模块（传递闭包）；违反时 MUST 拒绝并指出破坏链条的路径。
+- **`[待确认决策]` 当前实现状态**：`linx check` 仅强制 `E-SAFE-ONLY-LIN`（`.linx` 禁用 `@safe`），未检查「不含 `unsafe` / 依赖闭包」，也不签发 `.lini safe: true`；`examples/buffer.lin`、`docs/09-syntax.md` 等处 `@safe` + `unsafe` 的历史示例与此规范冲突。RFC 0006 提议将「纯安全（零 `unsafe`）」与「内部含受控 `unsafe` 的可信封装」拆开定义，待拍板后再改检查器与示例。
 - `safe` 检查通过后，编译器 MUST 在 `.lani` 写入：
   ```
   safe: true
@@ -74,6 +75,7 @@ unsafe_attr ::= "unsafe" "[" ("pre" ":" prop)? ("," "post" ":" prop)? "]"
   - `proved`：`{P ∧ 前置不变式} body {Q}` 为定义方证明义务。
 - 契约可引用：参数、`result`、`self` 的公开逻辑视图、纯 `spec fn`、标准逻辑库。
 - `P`/`Q` 为空（`pre: true` / `post: true` 或省略）的 `unsafe` MUST 在 `linx audit` 中列为"空契约"警告；其调用 MUST NOT 触发额外运行时检查，但 MUST 计入信任账本。
+- **`[待确认决策]` 当前实现状态**：parser 仅解析并保存 `pre`/`post` 子句；`check`/`run`/`build` 不执行静态检查或运行期断言，`linx-prove` 只消费 `requires`/`ensures` 与 `f.contract`（且仅为 `@tier(proved)` 生成义务），`linx audit` 未实现。`@tier(proved)` 冻结后，本节的调试断言降级策略需重新确认（RFC 0006）。
 
 ### 6. 信任账本（`linx audit --trust`）
 

@@ -27,7 +27,7 @@
 - [10-cli-tui.md](10-cli-tui.md) — `linx debug`（CLI/TUI/DAP/脚本）、`linx repl`、`std.cli`、`std.tui`
 - [04-roadmap.md](04-roadmap.md) — M0–M5、每个里程碑的退出判据
 - [08-bootstrap-and-kernel.md](08-bootstrap-and-kernel.md) — Stage 0/1/2 自举、B 子集、内核档与 Linux 内核差距清单
-- [rfcs/](../rfcs/) — RFC 0001（层级与契约）、0002（扩展名与导入）、0003（双档单向依赖）
+- [rfcs/](../rfcs/) — RFC 0001（层级与契约）、0002（扩展名与导入）、0003（双档单向依赖）、0004（自举 B 子集）、0005（双档内存检查与摘要增量编译）、0006（方向收敛与有界 `.lin` 安全模型）
 
 **想知道还没定什么**
 
@@ -50,7 +50,7 @@
 | [10-cli-tui.md](10-cli-tui.md) | CLI 调试与 TUI 支持 | 设计 |
 | [11-examples.md](11-examples.md) | 官方示例导读（上篇）：hello、双档 forms、三种画像、mixed | 导读（部分） |
 
-规范性文件：`grammar/linxira.ebnf`（表面语法）、`rfcs/0001–0003`（规则与边界）。冲突时以 RFC 为准；语法以 `grammar/linxira.ebnf` 为准。
+规范性文件：`grammar/linxira.ebnf`（表面语法）、`rfcs/`（规则与边界，0001–0006）。冲突时以 RFC 为准；语法以 `grammar/linxira.ebnf` 为准；**当前实现状态以 [README.md](../README.md)「实现状态速览」表为准**，未实现的设计项不得当作已落地能力。方向收敛见 [RFC 0006](../rfcs/0006-go-leaning-simplification.md)：`@tier(proved)` 冻结归档，禁止 AST 宏与方言化。
 
 ## 文档约定
 

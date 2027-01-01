@@ -1,6 +1,8 @@
 # 04 · 路线图与里程碑
 
 > 原则：每一阶段都要有**可运行的演示 + 可度量的判据**。并行三条线：语言/编译器主线、工具链（LSP）、自举/内核化；后两条从 M1 就与主线共用查询引擎，不另起炉灶。细节见 [07-tooling-lsp.md](07-tooling-lsp.md)、[08-bootstrap-and-kernel.md](08-bootstrap-and-kernel.md)。
+>
+> **方向收敛注记（RFC 0006）**：本路线图保留原始里程碑记录，但 `@tier(proved)` 相关 M4 条目、`linx audit` / `linx ffi-header` / `.lini` 证书与契约断言**冻结归档或尚未实现**，不再作为活跃主线验收标准。当前实现状态以 [README.md](../README.md) 的「实现状态速览」表为准；`.lin` 后续研究「移动 + 切片 + 受限单向借用 + 显式 Region/Arena/Handle」。
 
 ## M0 · 调研与设计（已完成）
 

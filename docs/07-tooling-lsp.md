@@ -88,13 +88,15 @@ lsp features: hover / goto / completion / inlay_hints / semantic_tokens / code_a
 | `E-IMPORT-NO-EXT` | 裸模块名导入 | 补全为 `.lin` 或 `.linx`（按实际存在的文件） |
 | `E-GC-NOT-IN-LIN` | `.lin` 模块头写了 `effect gc` | 删除该属性；若确实需要 GC，建议整文件迁移为 `.linx` |
 | `E-DISC-SET-BY-EXT` | `.linx` 写了 `discipline = ...` | 删除属性（扩展名已决定 `trace`） |
-| `E-UNSAFE-NO-CONTRACT` | 裸 `unsafe` | 插入 `unsafe[pre: ..., post: ...]` 模板并把光标放到 `pre` |
+| `E-UNSAFE-NO-CONTRACT`（设计项，未实现） | 裸 `unsafe` | 当前 parser 报 `E-SYNTAX`，LSP 尚无该 code action；拟插入 `unsafe[pre: ..., post: ...]` 模板并把光标放到 `pre` |
 | `E-FFI-LAYOUT` | 跨 FFI 类型布局不稳定 | 建议加 `@repr(C)`/改用标量/句柄；拒绝时给出类型路径 |
 | `E-GC-VALUE-CROSS` | GC 引用作为 `.lin` 参数/返回 | 建议 ① `&'a T` 借用视图；② `to_owned()` 转 owned |
 
 `linx lsp` 的 rename 支持**文件重命名**（`workspace/willRenameFiles`）：重命名 `a.linx → a.lin` 时，批量更新所有 import 的扩展名，并给出迁移诊断（"需要 `@tier(checked)`；以下 3 处借用需标注生命周期"）。
 
-## 6. 证明层集成（M4+）
+## 6. 证明层集成（M4+，方向收敛后冻结归档）
+
+> `@tier(proved)` 与证明语法扩张已冻结出活跃主线（RFC 0006）；本节为归档设计，不作为验收标准。
 
 - **code lens**：每个 `proved` 函数上方显示 "N obligations · k verified / m assumed"；点击展开义务列表（来源：`requires/ensures/invariant/decreases` 与 unsafe 契约）。
 - **失败 VC 定位**：诊断的 `range` 指向对应规格子句或循环不变式；`relatedInformation` 列出相关假设/反例模型；`linx prove --json` 输出可复现的 VC 与求解器统计。

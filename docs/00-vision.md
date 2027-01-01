@@ -23,7 +23,7 @@
 1. **一套语法，一个核心（LinxCore）**。表面语法只有一套；精化到同一个带量词/效果/区域/命题的小核心演算。GC、所有权、证明是同一个核心上的不同检查器与降级策略。
 2. **扩展名编码生命周期，模块头编码保障层级**。`.linx` = GC 档（带 GC，默认 `base` → Go 态，调用方）；`.lin` = 无 GC 档（默认 `checked` → Rust 态，可升 `proved` → Lean/Verus 态，被调用方）。**单向依赖**：`.linx` 可 import `.lin`，`.lin` 永不 import `.linx`；导入带扩展名，边界一目了然（RFC 0002、RFC 0003）。
 3. **两条正交轴**：内存纪律（由扩展名给定）× 保障层级（由模块头给定）。`base` 只与 `.linx` 组合；`.lin` 至少 `checked`；`proved` 与任意纪律组合（`.linx + proved` ≈ Dafny 态，`.lin + proved` ≈ Verus 态）。
-4. **同一标注，三种含义**。`unsafe[pre:, post:]` 在低层级是运行时断言/假定，在高层级是证明义务；`safe` 模块是可传递认证的密封声明。
+4. **同一标注，三种含义（设计目标）**。`unsafe[pre:, post:]` 在低层级是运行时断言/假定，在高层级是证明义务；`safe` 模块是可传递认证的密封声明。**当前仅解析保存契约，断言/信任账本/`.lini` 认证均未实现；`@tier(proved)` 已冻结归档（RFC 0006），`[待确认决策]` `@safe` 拆分与契约执法策略。**
 5. **按需付费**。`base` 模块不跑依赖类型精化、借用检查、VC 生成；编译时延预算按层级分别设定并回归测试。验证结果按依赖哈希缓存、可并行、可推迟到 CI。
 6. **为组合而设计**。`.lin` 是无 GC、无运行时的互操作内核（C ABI 导出/导入，可嵌进 Go/Rust/Python/JS，也可进裸机/内核）；`.linx` 是胶水与应用层；跨语言边界统一为"类型布局 + 所有权约定 + 契约"，FFI 是带契约的 `unsafe` 并记入信任账本（见 [06-interop.md](06-interop.md)）。
 7. **工具链是语言的一部分**。LSP 服务器与 CLI/CI 共用同一编译器查询引擎，从 M1 起交付（[07](07-tooling-lsp.md)）；编译器尽早自举、运行时用 `.lin` 写（[08](08-bootstrap-and-kernel.md)）；`.lin` + `core`-only 的"内核档"是 v1 之后的内建能力目标，对标 Rust for Linux 的 `core`-only 模式。
@@ -58,11 +58,11 @@
 **`.lin` + checked（Rust 态）**
 
 - 无 GC、不链接 GC 运行时的内存安全；悬垂引用、双重释放、数据竞争在编译期被拒。
-- `unsafe[pre:, post:]` 契约在调试构建编译为运行时断言；发布构建作为假定并计入信任账本。
+- `unsafe[pre:, post:]` 契约在调试构建编译为运行时断言；发布构建作为假定并计入信任账本。（**研究目标，当前未实现**；`[待确认决策]` 见 RFC 0006）
 - `linx build --min-tier=checked` 产出独立二进制（经 C 或 Cranelift/LLVM 后端）。
 - `linx build --no-gc` 对含 `.linx` 的构建图报错并指出路径。
 
-**`.lin` + proved（Lean 态）**
+**`.lin` + proved（Lean 态，冻结归档，仅作历史研究对照）**
 
 - 证明 `insert_sort` 的长度保持、有序性、多重集保持；错误规格能得到反例或失败 VC 定位。
 - 证明产物 `.linproof` 可独立被小内核复核（de Bruijn 判据）。

@@ -6,7 +6,7 @@
 
 ## 怎么读
 
-- **三个词先记住**：`.linx` = GC 档（调用方/胶水层，默认 `base` 层级）；`.lin` = 无 GC 档（被调用方/内核层，默认 `checked` 层级）；层级决定检查强度：`base`（Go 态）→ `checked`（Rust 态）→ `proved`（Lean/Verus 态）。
+- **三个词先记住**：`.linx` = GC 档（调用方/胶水层，默认 `base` 层级）；`.lin` = 无 GC 档（被调用方/内核层，默认 `checked` 层级）；层级决定检查强度：`base`（Go 态）→ `checked`（Rust 态）→ `proved`（Lean/Verus 态，**已冻结归档，仅作历史对照，不作主线验收标准**）。
 - **规则**：`.linx` 可以 `import` `.lin`，`.lin` 永远不能 `import` `.linx`；`import` 路径必须带扩展名。
 - **运行方式**：
   - 已构建 `linx`（`compiler/target/release/linx.exe`）时，直接 `linx run examples/hello.linx`；
@@ -311,11 +311,13 @@ scoped=[9, 7, 7]
 after=[9, 8, 7]
 ```
 
-**看点**：`take(s)` 把 `s` 移动进去，之后再写 `s` 会报 `E-MOVE-USE`；`&s` 是共享借用，`&mut data` 是可变借用，借用期间冲突会报 `E-BORROW-CONFLICT`；内层块 `{}` 结束时借用释放，所以最后一行又能改 `data[1]`。`@safe` 表示该模块不含 `unsafe` 且只依赖 `@safe` 模块。
+**看点**：`take(s)` 把 `s` 移动进去，之后再写 `s` 会报 `E-MOVE-USE`；`&s` 是共享借用，`&mut data` 是可变借用，借用期间冲突会报 `E-BORROW-CONFLICT`；内层块 `{}` 结束时借用释放，所以最后一行又能改 `data[1]`。**`@safe` 的实际执法边界**：当前 `linx check` 仅检查 `.linx` 写 `@safe` 报 `E-SAFE-ONLY-LIN`，不检查「零 `unsafe` / 只依赖 `@safe` 模块」；`[待确认决策]` 拆分「纯安全（零 `unsafe`）」与「内部含受控 `unsafe` 的可信封装」（见 RFC 0006）。
 
-`checked` 画像的另一面是 `unsafe` 的代价：`examples/buffer.lin` 与 `tour/checked.lin` 中，绕过边界的操作必须写成 `unsafe[pre: 条件, post: 结果]`（函数或块），没有裸 `unsafe { }`。
+`checked` 画像的另一面是 `unsafe` 的代价：`examples/buffer.lin` 与 `tour/checked.lin` 中，绕过边界的操作必须写成 `unsafe[pre: 条件, post: 结果]`（函数或块），没有裸 `unsafe { }`。注意 `examples/buffer.lin:3` 仍写 `@safe` 且含 `unsafe`，属于 RFC 0001 §4 与当前实现冲突的历史示例；`[待确认决策]` 之后再统一。当前 `pre`/`post` 仅解析保存，`check`/`run`/`build` 不执行静态检查或运行期断言。
 
-### 3.2 `proved` 画像：`examples/proved_*.lin`
+### 3.2 `proved` 画像：`examples/proved_*.lin`（冻结归档，仅作历史对照）
+
+> 方向收敛后 `@tier(proved)` 冻结出活跃主线：`linx verify` 与下列对照文件保留可运行，但不再扩张证明语法或作为主线验收标准（RFC 0006）。
 
 ```bash
 linx verify examples/proved_arith.lin

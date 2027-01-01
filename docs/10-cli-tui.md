@@ -15,7 +15,7 @@
 - 调试信息包含：源码文件与行号表、函数/方法名、参数与局部变量名及类型、泛型实例化后的实际布局、作用域范围。
 - **擦除保证**：`ghost` 变量、`spec fn`、`proof` 块、契约中仅用于验证的表达式不生成运行时变量（量词 `0`）；调试器不显示它们，也永远不会因求值它们而触发副作用。
 - **跨档调用栈**：`.linx` → `.lin` 调用合法，栈帧显示来源档与层级（例如 `codec::encode_ratio  [.lin · checked]`）；栈中不可能出现 `.lin` → `.linx`（RFC 0003 单向依赖）。
-- **契约断言**：dev 构建下 `unsafe[pre: P]` 块与 `unsafe[pre: P, post: Q]` 函数在入口/出口插入断言；断言失败等价于在契约位置命中一个伪断点（`breakpoint kind=contract`），`print` 可直接查看 `pre`/`post` 中的变量。
+- **契约断言（设计目标，当前未实现）**：RFC 0001 §5 规定 dev 构建下 `unsafe[pre: P]` 块与 `unsafe[pre: P, post: Q]` 函数在入口/出口插入断言，断言失败等价于在契约位置命中伪断点（`breakpoint kind=contract`）。**当前 `check`/`run`/`debug`/`build` 均不执行 `pre`/`post`，`break-contract` 与契约断言未实现**；`[待确认决策]` 见 RFC 0006，不得据本条宣称已具备契约执法。
 - **GC 检查**：`.linx` 帧额外提供 `gc-stats`（策略、堆大小、累计回收次数/耗时）；`.lin` 帧没有该命令（无 GC 运行时）。
 - **并发**：`scope` 内的每个 `spawn` 是可见 task；调试会话默认 `--sched=deterministic`（可复现调度），`tasks` 列出任务与状态。`.linx` base 档的 `scope` 任务在调试器中独立成帧。
 
@@ -29,7 +29,7 @@ linx debug [--ui=cli|tui|auto] [--script <file>] [--break <file:line>]...
 
 - `--ui=auto`：stdout 是 TTY 且没有 `--script` 时使用 TUI；否则使用逐行 CLI（缺省 `--ui=cli`）。
 - 断点来源：`--break` / `--break-fn` 命令行、脚本文件、交互命令、TUI 里按 `b`。
-- 退出码：正常退出 0；调试目标异常终止或被契约断言打断且未被继续 1；用法错误 2。
+- 退出码：正常退出 0；调试目标异常终止 1；用法错误 2（契约断言未实现，故不存在「被契约断言打断」路径）。
 
 ### 2.1 交互命令（CLI 与 TUI 共用）
 
@@ -37,7 +37,7 @@ linx debug [--ui=cli|tui|auto] [--script <file>] [--break <file:line>]...
 |---|---|---|
 | `break <file>:<line> [if <cond>] [--hit N]` | `b` | 文件行断点；可带条件与命中次数 |
 | `break-fn <name>` | `bf` | 函数入口断点（重载按首个匹配） |
-| `break-contract <name>` | `bc` | 在某个 `unsafe` 契约断言处停（dev 构建） |
+| `break-contract <name>`（未实现） | `bc` | 设计项：在某个 `unsafe` 契约断言处停（dev 构建）；当前契约断言未实现 |
 | `delete <id>` / `delete all` | `d` | 删除断点 |
 | `list-breaks` | `bl` | 列出断点（id、位置、条件、命中次数） |
 | `continue [n]` | `c` | 继续运行 |

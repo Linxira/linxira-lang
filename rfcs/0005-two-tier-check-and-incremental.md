@@ -1,6 +1,6 @@
 # RFC 0005 · 双档内存检查与函数摘要驱动的增量编译
 
-- **状态**：draft
+- **状态**：draft（P1–P4 尚未实现；仅 `linx lsp` 的 `interface_hash` 导出接口指纹红绿失效与 CST 红绿增量已作为近似落地；`proved` 相关条款随 RFC 0006 冻结归档）
 - **日期**：2026-12-26
 - **依赖**：RFC 0001（层级与契约）、RFC 0002（扩展名生命周期）、RFC 0003（双档单向依赖）、RFC 0004（B 子集与自举链路）
 - **影响**：类型规则 / 借用检查 / 编译期摘要 / 增量编译 / LSP / 工具链
@@ -42,7 +42,7 @@ Linxira 的两个核心目标之间存在一个必须正面解决的工程问题
 - **MUST**：`.lin` 档启用借用/生命周期 pass；内存由栈分配与确定性释放管理，运行时不链接 GC（`--gc=off`）。
 - **MUST**：`.lin` 档不得导入 `.linx`（RFC 0003 单向依赖规则），该约束由规则层在解析后、语义 pass 前执行，并产出稳定错误码 `E-UPWARD-IMPORT`。
 - **MUST**：借用 pass 是纯编译期 pass，输入为「类型化 AST + 直接依赖的模块摘要」，输出为「诊断 + 借用效果/生命周期约束」；MUST NOT 修改 AST 结构、MUST NOT 改变字节码 VM 或 C 后端的运行时语义。
-- **SHOULD**：`proved` 档（`@tier(proved)`）在 checked 之上追加验证 pass，其契约摘要按 §2.3 纳入模块摘要。
+- **SHOULD（冻结归档）**：`proved` 档（`@tier(proved)`）在 checked 之上追加验证 pass，其契约摘要按 §2.3 纳入模块摘要。RFC 0006 已冻结 `proved` 主线，本条与 §2.3「`proved` 档的契约摘要」、§6 相关未决问题不再作为活跃实施目标。
 
 由此，双档共存**不会造成两套编译器互相干扰**：共享前端只维护一套语法/类型/摘要实现；档位差异集中在 pass 开关与摘要字段；单向依赖把 checked pass 的输入空间限定为「无 GC 类型」，无需理解托管堆语义。
 
@@ -150,7 +150,7 @@ pub struct ItemSummary {
 
 | 阶段 | 内容 | 验收判据 |
 |---|---|---|
-| P1 · 摘要结构 | 定义 `ModuleSummary` / `ItemSummary` / 指纹规则，落盘缓存，CLI 与 LSP 共用 `interface_hash` | `linx check --format=json` 输出一致；40 个示例与 162 个测试全绿；改实现体不触发下游重算 |
+| P1 · 摘要结构 | 定义 `ModuleSummary` / `ItemSummary` / 指纹规则，落盘缓存，CLI 与 LSP 共用 `interface_hash` | `linx check --format=json` 输出一致；42 个示例与 176 个测试全绿（当前基线）；改实现体不触发下游重算 |
 | P2 · 借用 pass 摘要化 | 将 `check_borrow` 从单文件扩展为消费直接依赖 `ModuleSummary`，并把 `borrow_effects`/`lifetimes` 写入摘要 | `examples/ownership.lin` 与跨模块借用测试通过；`E-SUMMARY-MISSING` 等新码有黄金测试；proved 契约进入摘要 |
 | P3 · 反向失效与统一引擎 | 实现依赖图反向传播、并行重算、`--explain-increment`；LSP 与 CLI 共享同一增量引擎 | 改动 `examples/mixed/math_core.lin` 函数体（签名/效果不变）时下游重算次数为 0；改签名/借用效果时按依赖图精确失效；编辑→诊断 p95 ≤ 50ms（base） |
 | P4 · comptime 与内核档对接 | 受限编译期求值、步数预算、`--target=...-unknown-none` 下摘要与 `--gc=off` 后端协同 | 编译期预算测试、内核档产物审计（无 libc/GC/动态依赖） |
@@ -169,7 +169,7 @@ pub struct ItemSummary {
 
 ## 5. 向后兼容
 
-- 既有双档语义、扩展名规则、单向依赖规则与全部 40 个示例保持不变；
+- 既有双档语义、扩展名规则、单向依赖规则与全部 42 个示例保持不变；
 - 现有错误码保持不变；新增 `E-SUMMARY-MISSING`、`E-COMPTIME-BUDGET` 等码只在新路径触发；
 - `linx check --format=json` 与 LSP 协议既有字段保持稳定，新增摘要统计字段为可选扩展；
 - `ModuleSummary` 带 `format_version`，缓存格式演进时整体失效重建，不要求用户手工清理。

@@ -84,7 +84,7 @@ discipline  ::= "owned" | "region"
 - 所有权约定：每个 `extern` 声明的 `post` 契约 MUST 说明四种约定之一：`copy` / `borrow` / `callee-owned`（被调方分配并返回，且同一 ABI 提供配对释放） / `caller-alloc`（调用方传入分配器或缓冲区）。缺失时 `linx audit` SHOULD 告警。
 - `panic` MUST NOT 穿越 `extern` 边界：`extern` 体内 `panic` MUST abort（或按契约转为错误码并 `return`）。
 - `extern` 声明在 `proved` 层视为不可信公理，记入信任账本 `FFI` 类。
-- 工具：`linx ffi-header <file>` MUST 生成等价的 C 声明并附契约注释；`linx ffi-header --check` SHOULD 校验生成的 C 头文件与 `.lini` 一致。
+- 工具：`linx ffi-header <file>` MUST 生成等价的 C 声明并附契约注释；`linx ffi-header --check` SHOULD 校验生成的 C 头文件与 `.lini` 一致。**当前为设计项，CLI 未实现 `linx audit` / `linx ffi-header` / `.lini` 证书。**
 
 ### 7. 诊断与迁移
 

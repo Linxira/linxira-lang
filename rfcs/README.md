@@ -20,4 +20,7 @@ RFC（Request for Comments）记录**规范性**的设计决定：扩展名/导�
 | [0002](0002-extension-lifecycle.md) | 扩展名驱动的生命周期与 GC 边界（兼：多语言互操作边界） | draft（§4 由 0003 取代） |
 | [0003](0003-two-tier-architecture.md) | 双档架构：单向依赖、共享类型系统、单一 ABI 与过境三选一 | draft |
 | [0004](0004-bootstrap-subset.md) | 自举子集（B 子集）与自举链路 / 内核档硬指标 | review（冻结候选） |
-| [0005](0005-two-tier-check-and-incremental.md) | 双档内存检查与函数摘要驱动的增量编译 | draft |
+| [0005](0005-two-tier-check-and-incremental.md) | 双档内存检查与函数摘要驱动的增量编译 | draft（P1–P4 未实现；`proved` 条款冻结） |
+| [0006](0006-go-leaning-simplification.md) | Go 化简化与有界 `.lin` 安全模型（方向收敛） | draft |
+
+> 方向收敛（RFC 0006）：向 Go 的简洁与低熵倾斜，`@tier(proved)` 冻结归档；禁止 AST 宏与多范式熵增；`[待确认决策]` 在检查器落地前仅修文档一致性，当前实现状态以 [README.md](../README.md)「实现状态速览」表为准。

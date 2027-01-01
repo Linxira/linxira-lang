@@ -5,7 +5,7 @@
 - `gc/fNN_*.linx`：`.linx` 有 GC 档，默认 `@tier(base)`，在托管堆 + mark-sweep 上运行；
 - `nogc/fNN_*.lin`：`.lin` 无 GC 档，默认 `@tier(checked)`，运行固定关闭回收（`--gc=off`），并在 `linx check` 时接受最小所有权/借用检查。
 
-每对文件除模块头属性（`@safe` / `@tier(checked)`）与注释外**程序一致、输出一致**；`cargo test` 会成对运行并断言输出相同（`linx-eval/tests/forms.rs`）。
+每对文件除模块头属性（部分 `.lin` 文件写 `@safe` 或 `@tier(checked)`，其余省略）与注释外**程序一致、输出一致**；`cargo test` 会成对运行并断言输出相同（`linx-eval/tests/forms.rs`）。
 
 | 对 | 覆盖的基本形式 |
 |---|---|

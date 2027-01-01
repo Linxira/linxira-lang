@@ -4,17 +4,33 @@
 >
 > 组织：`Linxira` · 仓库：`linxira-lang` · 命令行：`linx` · 核心演算：`LinxCore` · 扩展名：`.linx`（带 GC）/ `.lin`（无 GC）
 >
-> 状态：**研究原型**——语法 v0 已冻结并由 parser 验证（`linx parse` / `linx check` 可运行）；`linx check` 已包含 `base` 子集的最小静态类型检查、**跨模块类型签名解析**，以及 `.lin` checked 档的**最小所有权/借用检查**（移动、借用冲突、可变性、循环内移动、NLL 近似最后使用点释放、结构体字段级部分移动、生命周期参数与返回借用逃逸/来源传播；诊断带行号）；`linx run` 先做规则/类型/借用检查，再在**独立运行时 `linx-runtime`**（托管堆 + 可插拔 GC：缺省非移动 `mark-sweep`、`generational` 分代对照、`--gc=off`）上解释执行 `.linx` 的 `base` 子集（`linx.toml` 的 `[runtime] gc` 提供默认策略，显式 `--gc=` 覆盖），`.lin` 的 `checked` 基本子集则以无 GC（固定 `--gc=off`）运行；`examples/forms/` 提供 GC 与无 GC **成对的 11 组基本语言形式**（含 `loop`/`while let`、字符串转义与切分/替换、序列 `insert/remove/swap/resize/extend/truncate/fill`），`examples/ownership.lin` 展示合法移动/借用；`linx debug` 已提供 CLI 调试器最小闭环（断点/单步/`print`/`locals`/`bt`/`list`/脚本/NDJSON 事件，`.lin` 调用栈标注 `.lin · checked`）与 `--ui=tui` 键盘驱动全屏五窗格（raw mode 键位 + `:` 命令行；管道/脚本保持行命令）；`linx dap` 提供最小 Debug Adapter Protocol 适配器；`linx repl` 已提供持久顶层求值（表达式/语句/顶层条目、多行续行、`:vars/:clear/:gc/:history/:complete/:load`）；`linx lsp` 已提供独立进程的 LSP 服务器（stdio JSON-RPC 2.0，编辑器与 Agent 均可挂载、不依赖扩展：push/pull 诊断、`documentSymbol`、`references`、`workspace/symbol`、补全、inlay hints、语义高亮、code actions、增量同步、跳转定义、hover 生效层级及其来源，诊断结果按内容哈希缓存，依赖编辑时按**导出接口指纹**决定是否反向失效（仅实现体变化不重算导入方，红绿增量近似），`linx/stats` 可观测）；`linx check --format=json` 提供无状态 JSON 诊断入口；解释器内建 `read_file`/`write_file`（返回 `Result`）与 `args()`，`linx run file -- args...` 传递脚本参数；`bootstrap/stage0/tiny_compiler.linx` 提供第一次自举编译器试验（用 Linxira 写的 C 编译器子集：表达式/let/var/赋值/if-else/while/for-range/loop/break/continue/return、顶层 `fn` 定义与调用、`struct` 定义/字面量/字段访问、单元与带载荷 `enum`（tag+union）、`match`（含守卫与模式绑定）与变量类型推断；不做编译器自建）；`linx build --emit=c` 提供最小 C 后端（构建前复用 `linx check` 同源分析；支持标量 `i64`/`f64`（需 `-lm`）/字符串局部变量与拼接（`linx_concat`）`.len()`/结构体（`struct` 定义、字面量、字段读写、结构体按值传参/返回）/枚举（单元/元组/结构体变体、按标签的 union 表示、`match` 表达式降级为 if 链与模式绑定、guard）/`Vec<i64>`/`Vec<string>`（`LinxVec`/`LinxVecStr` 运行时辅助：`push/len/is_empty/contains/sort/clear/pop/first/get`、下标读写与 `for` 遍历）/`Option<i64>`/`Option<string>`（`Some/None`、`unwrap_or/is_some/is_none`、match 模式）/`Result<i64, string>`（`Ok/Err`、`is_ok/is_err/unwrap_or`、`?` 传播与 match 模式）/[i64; N] 数组（字面量与 `[0; N]`、下标读写、`.len()`、`for` 遍历与函数传参）/`while`/`for-range`/`loop`/`break`/`continue`/`if-else`/函数/`println`（含 `{ident}`、`{ident.field}` 整数与字符串插值），不支持项报 `E-BUILD-UNSUPPORTED`）；RFC 0004 给出自举子集（B 子集）冻结候选；`bootstrap/stage0/tiny_compiler.linx` 为第一次自举编译器试验（非自建，支持 `-- <文件>` 读取源码，覆盖单表达式、多行语句与函数/控制流程序，已用 gcc 实测生成的 C 可运行）。`proved` 验证、LSP 错误恢复 CST 与完整 C 后端（Vec/Option 泛型/Map/数组传参等）仍是设计稿或待补项；命名已按 GitHub 组织现状核对确定为 Linxira（见 [Q11](docs/05-open-questions.md)）。
+> 状态：**研究原型（方向收敛：向 Go 倾斜的低熵双档系统语言研究原型，`@tier(proved)` 冻结归档；见 [RFC 0006](rfcs/0006-go-leaning-simplification.md)）**。语法 v0 已冻结并由 parser 验证；`linx check` / `linx run` / `linx build --emit=c` / `linx debug` / `linx repl` / `linx lsp` / `linx dap` / `linx verify` 可运行，零第三方依赖 Rust workspace 共 **176 个测试全绿**。实现状态与边界见下表；命名已按 GitHub 组织现状核对确定为 Linxira（见 [Q11](docs/05-open-questions.md)）。
 
-一门"双档、保障可调"的系统级编程语言（**设计探索**）：
 
-- **同一套语法、同一个核心**，按模块选择保障层级（`base` / `checked` / `proved`）；
-- **扩展名编码生命周期**：`.linx` 带 GC（调用方/胶水层），`.lin` 无 GC（被调用方/内核层，可进内核与裸机）；
+## 实现状态速览
+
+| 类别 | 能力 | 实测边界与入口 |
+|---|---|---|
+| 已实现且有测试 | 语法前端、规则层、类型/借用检查 | `linx check --format=json`；`.lin` 借用/移动/生命周期最小检查（14 码）与 `E-UPWARD-IMPORT` 等硬规则 |
+| 已实现且有测试 | 解释器与托管运行时 | 独立 `linx-runtime`；`mark-sweep` / `generational` / `incremental` / `off`；`examples/forms/` 11 对双档基本形式；`Map`/`Set`、浮点、VM 覆盖面扩展 |
+| 已实现且有测试 | 工具链 | `linx debug`（CLI/TUI/DAP）、`linx repl`、`linx lsp`（stdio JSON-RPC、导出接口指纹红绿增量、CST 红绿增量）、`linx check --format=json` |
+| 已实现且有测试 | C 后端最小子集 | 标量/`f64`/字符串/结构体/枚举与 match/`Vec<i64>`/`Vec<string>`/`Option`/`Result`/`[i64; N]` **数组传参**；数组返回、Vec/Option 泛型、Map 不支持（`E-BUILD-UNSUPPORTED`） |
+| 已实现且有测试 | 自举试验 | `bootstrap/stage0/tiny_compiler.linx`（Linxira 写的 C 编译器子集，gcc 实测）、`bootstrap/stage1/front.linx`（55 码、112/112 差分；不做编译器自建） |
+| 部分实现 | `@safe` 认证 | 仅强制 `E-SAFE-ONLY-LIN`（`.linx` 禁用 `@safe`）；未检查「零 unsafe / 依赖闭包」，不签发 `.lini safe: true`。`[待确认决策]` 纯安全与受控 unsafe 可信封装的拆分 |
+| 部分实现 | `unsafe[pre:, post:]` | 语法必带 `pre:` / `post:` 子句并保存 AST；`check`/`run`/`build` 不执行静态检查或运行期断言。契约断言与 `linx audit` 未实现，`[待确认决策]` 执法策略 |
+| 设计冻结 | `@tier(proved)` / `linx verify` | 保留 `linx-prove` 最小 LIA 验证及 `examples/tour/proved.lin`、`proved_*.lin` 对照文件可运行；冻结出活跃主线，不作为验收标准、不扩张证明语法 |
+| 设计冻结（规范草案） | `linx audit`、`linx ffi-header`、`.lini`、`break-contract`、契约断言 | 仅存在于 RFC/docs 设计稿，CLI 未实现；不得据以宣称已具备静态证明或安全证书 |
+
+一门**向 Go 倾斜的低熵双档系统语言**（**设计探索**）：
+
+- **默认路径（`.linx` / `base`）**：Go 态、低符号噪音、单心智模型、单一错误处理流（`Result`），不引入可改写语法的 AST 宏或多套等价写法；
+- **底层路径（`.lin` / `checked`）**：无 GC、可进内核与裸机，坚持 `E-UPWARD-IMPORT` 单向依赖；后续研究方向是用「所有权移动 + 切片 + 受限单向借用 + 显式 Region/Arena/Handle」替代任意嵌套生命周期参数（见 RFC 0006）；
+- **扩展名编码生命周期**：`.linx` 带 GC（调用方/胶水层），`.lin` 无 GC（被调用方/内核层）；
 - **严格单向依赖**：`.linx` 可导入 `.lin`，`.lin` 永不导入 `.linx`——无 GC 档永远不链接 GC 运行时；
-- **按需付费**：`base` 像 Go 一样简洁、编译快；`checked` 像 Rust 一样保证内存安全；`proved` 像 Lean/Verus 一样做数学证明；
-- **工具链即语言的一部分**：`linx` 同时提供解析/检查/运行、`linx debug`（CLI 调试器 + TUI 调试界面 + DAP）、`linx repl`、`linx lsp`；标准库含 `std.cli` / `std.tui`；规划尽早自举。
+- **工具链即语言的一部分**：`linx` 同时提供解析/检查/运行、`linx debug`（CLI 调试器 + TUI 调试界面 + DAP）、`linx repl`、`linx lsp`；`std.cli` / `std.tui` 为设计稿，未实现；
+- **`@tier(proved)` 冻结归档**：保留 `examples/tour/proved.lin` 与 `linx verify` 对照，不再扩张证明语法或作为主线验收标准。
 
-## 三种画像，一眼看懂
+## 双档一眼看懂（附冻结的第三画像对照）
 
 ```lin
 // .linx —— GC 档，默认 @tier(base)：Go 态
@@ -29,8 +45,10 @@ fn divide(a: i64, b: i64) -> Result<i64, string> {
 ```
 
 ```lin
-// .lin —— 无 GC 档，默认 @tier(checked)：Rust 态；@safe 可传递认证
-module buffer @tier(checked) @safe
+// .lin —— 无 GC 档，默认 @tier(checked)：受控 unsafe 封装
+// [待确认决策] 当前 @safe 仅检查 E-SAFE-ONLY-LIN，未实现零 unsafe 传递认证；
+// 此处不写 @safe，以免与 RFC 0001 §4「@safe 模块不含 unsafe」冲突。
+module buffer @tier(checked)
 
 pub unsafe[pre: idx < self.len, post: result == self.data[idx]]
 fn get_unchecked(&self, idx: usize) -> &u8 {
@@ -39,7 +57,7 @@ fn get_unchecked(&self, idx: usize) -> &u8 {
 ```
 
 ```lin
-// .lin + @tier(proved)：数学严谨模式（Verus 路线）
+// .lin + @tier(proved)：数学严谨模式（Verus 路线）—— 冻结归档，仅作历史对照
 module insert_sort @tier(proved)
 
 spec fn sorted(xs: Seq<i32>) -> Prop {
@@ -62,16 +80,16 @@ fn insert_sort(xs: Vec<i32>) -> Vec<i32>
 
 | 扩展名 | 档 | 默认层级 | 可写层级 | 纪律 | 画像 |
 |---|---|---|---|---|---|
-| `.linx` | GC 档（调用方） | `base` | `base` · `checked` · `proved` | `trace`（隐含） | Go 态（默认）、加固 Go 态、Dafny 态 |
-| `.lin` | 无 GC 档（被调用方） | `checked` | `checked` · `proved`（`base` 报错） | `owned`（默认）· `region` | Rust 态（默认）、Lean / Verus 态 |
+| `.linx` | GC 档（调用方） | `base` | `base` · `checked`（`proved` 解析接受但冻结） | `trace`（隐含） | Go 态（默认）、加固 Go 态 |
+| `.lin` | 无 GC 档（被调用方） | `checked` | `checked`（`proved` 解析接受但冻结；`base` 报错） | `owned`（默认）· `region` | Rust 态（默认）、Lean / Verus 态（冻结） |
 
 硬规则（由 `linx check` 立即检查，规范见 [RFC 0001–0003](rfcs/)）：
 
-- 模块名 = 文件名主干；一个文件一个模块；同目录不得同时存在 `foo.lin` 与 `foo.linx`。
+- 模块名 = 文件名主干；一个文件一个模块（`E-MODULE-NAME`）；同目录不得同时存在 `foo.lin` 与 `foo.linx`（规范要求，当前 `linx check` 未强制检查）。
 - `import` 必须带扩展名（`import "codec.lin"`、`import "std/seq.lin"`）；`.lin` 导入 `.linx` 报 `E-UPWARD-IMPORT`。
-- 属性统一写作 `@name` / `@name(args)`：模块头 `@tier(...)`、`@safe`（仅 `.lin`）；条目 `@inline`、`@repr(C)`、`@export_c("...")`。
-- `unsafe` 必须带契约：`unsafe[pre: P, post: Q]`；不存在裸 `unsafe { }`。
-- `@safe` 模块不含任何 `unsafe` 且只依赖 `@safe` 模块，通过后在 `.lini` 写入 `safe: true` 与依赖哈希。
+- 属性统一写作 `@name` / `@name(args)`：模块头 `@tier(...)`、`@safe`（仅 `.lin`）；条目 `@inline`、`@repr(C)`、`@export_c("...")`；`@admit` 在模块头报 `E-ATTR-PLACE`。
+- `unsafe` 语法必须带契约：`unsafe[pre: P, post: Q]`（可只写其一）；不存在裸 `unsafe { }`（`E-SYNTAX`）。**当前 `check`/`run`/`build` 仅解析保存契约，不执行 `pre`/`post` 的静态检查或运行期断言**；`[待确认决策]` 是否恢复调试断言与 `linx audit`。
+- `@safe` 当前仅强制「`@safe` 只能出现在 `.lin`」（`E-SAFE-ONLY-LIN`），`ModuleInfo.safe` 只用于 LSP hover 显示；未检查「不含 `unsafe` / 只依赖 `@safe` 模块」，也不签发 `.lini safe: true` 与依赖哈希。`[待确认决策]` 拆分「纯安全（零 `unsafe`）」与「内部含受控 `unsafe` 的可信封装」两种语义（见 RFC 0006）。
 
 ## 快速开始（语法原型）
 
@@ -187,10 +205,11 @@ continue
 | 路径 | 内容 |
 |---|---|
 | [`grammar/linxira.ebnf`](grammar/linxira.ebnf) | 表面语法（规范性，v0） |
-| [`compiler/`](compiler/) | Rust workspace：`linx-syntax`（词法/解析/AST，语句与函数带行号）、`linx-types`（最小类型检查 + 跨模块签名解析 + `.lin` 借用检查，诊断带行号）、`linx-runtime`（托管运行时：值、环境、堆与可插拔 GC：`mark-sweep` / `generational` / `off`）、`linx-eval`（`base` 子集解释器与调试内核）、`linx-cli`（`linx parse` / `check` / `run` / `debug`（含 TUI）/ `repl` / `lsp` / `dap` + `linx.toml` 读取） |
-| [`examples/`](examples/) | 全部示例；`forms/` 是双档基本形式（11 对 `.linx`/`.lin`），`ownership.lin` 是合法移动/借用，`tour/` 是语法巡览，`mixed/` 是单向依赖，`interop/` 是 C ABI，`std/` 是标准库占位 |
-| [`docs/`](docs/README.md) | 设计文档 00–10（入口：[docs/README.md](docs/README.md)） |
-| [`rfcs/`](rfcs/) | 规范草案：层级与契约（0001）、扩展名与导入（0002）、双档单向依赖（0003）、自举子集与内核档硬指标（0004，review 冻结候选）、双档内存检查与摘要增量编译（0005，draft） |
+| [`compiler/`](compiler/) | 零第三方依赖 Rust workspace：`linx-syntax`（词法/解析/AST/CST）、`linx-types`（最小类型检查 + 跨模块签名解析 + `.lin` 借用检查）、`linx-runtime`（托管堆与可插拔 GC：`mark-sweep` / `generational` / `incremental` / `off`）、`linx-eval`（解释器与调试内核、字节码 VM）、`linx-cli`（`parse`/`check`/`run`/`build`/`debug`（含 TUI）/`repl`/`lsp`/`dap`/`verify` + `linx.toml` 读取）、`linx-prove`（最小 LIA 验证，冻结归档） |
+| [`examples/`](examples/) | 全部 42 个示例；`forms/` 是双档基本形式（11 对 `.linx`/`.lin`），`ownership.lin` 是合法移动/借用，`tour/` 是语法巡览，`mixed/` 是单向依赖，`interop/` 是 C ABI，`std/` 是标准库占位，`proved_*.lin` 与 `tour/proved.lin` 为冻结对照 |
+| [`docs/`](docs/README.md) | 设计文档 00–11（入口：[docs/README.md](docs/README.md)） |
+| [`rfcs/`](rfcs/) | 规范草案：层级与契约（0001）、扩展名与导入（0002）、双档单向依赖（0003）、自举子集与内核档硬指标（0004，review 冻结候选）、双档内存检查与摘要增量编译（0005，draft）、方向收敛与有界 `.lin` 安全模型（0006，draft） |
+| [`AGENTS.md`](AGENTS.md) | 协作 Agent 约束：目录职责、冻结区、反方言规则、最小验证命令与文档-代码同步要求 |
 | [`bench/`](bench/README.md) | 长期性能基准：四项纯计算负载 + `bench/algo/` 真实算法子套件（算 π/素数筛/快排/矩阵乘/Mandelbrot，含无 GC `.lin` 对照）、C/Rust/Go/Java/Python 对照、解释器与 C 后端双路径、GC 策略对照与 Go→Java→C 分档判据 |
 
 ## 关键设计文档
@@ -198,20 +217,17 @@ continue
 - **语法**：[docs/09-syntax.md](docs/09-syntax.md) · [grammar/linxira.ebnf](grammar/linxira.ebnf)
 - **双档与单向依赖**：[RFC 0003](rfcs/0003-two-tier-architecture.md)（跨档值只走 copy / move / borrow view 三选一）
 - **扩展名与模块头**：[RFC 0002](rfcs/0002-extension-lifecycle.md) · **层级与契约**：[RFC 0001](rfcs/0001-rigor-tiers.md)
-- **工具链**：[docs/07-tooling-lsp.md](docs/07-tooling-lsp.md)（一份引擎三种入口的 LSP 与查询图）· [docs/10-cli-tui.md](docs/10-cli-tui.md)（CLI 调试、TUI 调试器/REPL、`std.cli`、`std.tui`）
+- **方向收敛**：[RFC 0006](rfcs/0006-go-leaning-simplification.md)（Go 化简化与有界 `.lin` 内存模型，含 `[待确认决策]` 清单）
+- **工具链**：[docs/07-tooling-lsp.md](docs/07-tooling-lsp.md)（一份引擎三种入口的 LSP 与查询图）· [docs/10-cli-tui.md](docs/10-cli-tui.md)（CLI 调试、TUI 调试器/REPL；`std.cli` / `std.tui` 为设计稿）
 - **互操作**：[docs/06-interop.md](docs/06-interop.md) · **自举与内核档**：[docs/08-bootstrap-and-kernel.md](docs/08-bootstrap-and-kernel.md)
 - **路线图**：[docs/04-roadmap.md](docs/04-roadmap.md) · **开放问题**：[docs/05-open-questions.md](docs/05-open-questions.md) · **性能基线与分档判据**：[bench/README.md](bench/README.md)
 
 ## 现状与下一步
 
-- **已完成**：设计文档 00–10、RFC 0001–0004、语法 v0（EBNF + parser + 全部 37 个示例解析通过）、规则检查（`linx check`）、**最小静态类型检查**（含跨模块签名解析与 `mod::Enum::Variant` 构造/模式）、**`.lin` 最小所有权/借用检查**（移动、借用冲突、可变性、循环内移动、NLL 近似、字段级部分移动、生命周期参数与返回借用逃逸/来源传播；`examples/ownership.lin` + 18 个借用单测 + 3 个 CLI 端到端测试）、`base`/`checked` 解释器、**独立运行时 `linx-runtime` + 可插拔 GC**（`mark-sweep` / `generational` / `off`）、**`linx debug` CLI 与键盘驱动全屏 TUI**、**`linx dap` 最小 DAP 适配器**、**`linx repl`**（多行续行、历史、`:complete`、`:load`）、**`linx lsp` 独立 LSP 服务器**（push/pull 诊断、符号、引用、补全、inlay hints、语义高亮、code actions、增量同步、hover、跳转定义，查询结果缓存 + 依赖反向失效）、**`linx check --format=json`**、**`linx verify` 最小 `proved` 数学验证**、**`linx build --emit=c` 最小 C 后端**（构建前同源分析 + 标量/字符串/`f64`/结构体/枚举与 match/`while`/`for`/`if-else`/函数/`println`/复合赋值/浮点方法与 `as` 转换）、**`linx.toml` 策略联动**、**语法丰富化**（`loop`、`while let`、字符串转义/扩展方法、序列方法、跨模块枚举路径）、**双档 11 对基本形式**；**浮点计算**（`f64` 方法/内建、`as` 数值转换、VM 浮点与转换快通道、C 后端 `f64` 与 `/=`/`%=`，示例 `examples/float_math.linx`）；**集合容器**（`Map<K, V>` / `Set<T>` 解释器运行时与类型检查、GC 追踪及增量 GC「分配即黑」修复，示例 `examples/map_set.linx`）；**VM 覆盖面扩展**（`Vec`/字符串/数组下标读写、构造与内建路径调用、`for-in` 与 C 风格 `for`、结构体字段读写、短路 `&&`/`||`、位运算与范围；6/6 算法热函数进入字节码 VM，语句循环操作数栈平衡校验修复嵌套循环退化，算法基准解释器几何平均 98.24× → 28.03× C / 7.13× → 2.09× Python）；总计 **176 个测试全绿**。另已完成**结构化并发**：`spawn` 在独立任务线程执行、`scope` 退出前汇合全部子任务并传播错误与输出，`Chan` 有界容量在并发任务下满 send / 空 recv 挂起并由条件变量唤醒（`cap=1` 背压实测通过）；GC 提供解释器内 stop-the-world（`mark-sweep`/`generational`）与**增量三色标记-清扫**（`incremental`：写屏障重灰黑对象、按 `step_budget`/`max_pause_us` 分片，`--gc-stats` 输出 `slices`/`max_pause_us`）；分代写屏障记忆集（修改老对象时置位，次回收只扫描被置位老对象的年轻引用，不遍历老→老边）。另已完成 **`linx verify` 最小 `proved` 数学验证**（无量词线性整数算术 LIA 决策过程：`requires`/`ensures`/`assert`/`have`/调用点前置条件/`admit` 信任账本/循环不变式假设账本，`examples/proved_arith.lin` 7 个义务全部证明、零信任条目；`examples/proved_quant.lin` 5 个义务（量词实例化、`spec fn` 内联、序列 `.len()` 与非线性同余）及 `examples/proved_loop.lin` 8 个义务（循环不变式归纳基 + 归纳步，零假设账本）全部证明）。后续里程碑（RFC 0004 §4 Stage 0 验收之外，见下）：完整 `proved`（SMT 对接、多重集证明与更强量词完备性）、LSP 更大范围工作区索引、C 后端 Vec/Option/Result 其余元素类型、Map、GC 运行时对接、多核后台并发标记。
-- **自举前验收（RFC 0004 §4 Stage 0，已由 `compiler/crates/linx-cli/tests/pre_bootstrap.rs` 9 项自动化断言直接证明（含并发背压、增量 GC、LSP CST、proved 零信任、C 后端泛型/Map/GC、stage0 试验编译器 gcc 实测））**：全部 38 个示例 `linx check` 通过；`.linx`（`mark-sweep`/`generational`/`off`）与 `.lin`（`off`）双档基本形式可运行；`scope`+`spawn`+有界 `Chan` 背压（`examples/ringbuf.linx` 容量 1）；`examples/proved_arith.lin`（7 个 LIA 义务）、`examples/proved_quant.lin`（5 个量词/序列/非线性义务）与 `examples/proved_loop.lin`（8 个循环归纳义务）全证明、零信任条目；`check --format=json`/`build --emit=c`/`debug`/`repl`/`lsp`/`dap`/`verify` 工具链入口齐备；stage0 试验编译器已用 gcc 实测。
-- **后续里程碑（超出 RFC 0004 Stage 0 验收，交用户检查后再推进）**：
-  1. ~~调试/REPL 体验完备~~ → 已完成键盘驱动全屏 TUI、`linx dap`、REPL 多行/历史/补全/`:load`；后续仅补滚动/自适应窗格与 DAP 高级请求；
-  2. ~~借用检查深化~~ → 已完成最小生命周期参数与返回逃逸/来源传播；后续可做完整区域约束求解、`unsafe[pre:, post:]` 契约检查与 `proved` 接入；
-  3. ~~LSP 能力补齐~~ → 已完成补全/inlay hints/语义高亮/code actions/增量同步、诊断缓存与依赖反向失效；后续可做跨依赖 CST 级细粒度增量、编辑器挂载样例与可选 VS Code 薄壳；
-  4. `proved` 最小 LIA 验证与 `.lin` 内核档验收已落地 `linx verify`（量化/序列/非线性/归纳证明仍待）；结构化并发与有界 `Chan` 挂起/唤醒已完成，分代写屏障/记忆集已完成；最小 `linx build --emit=c` 已做（构建前检查 + 标量/字符串/结构体/控制流/函数），Vec<i64> 核心方法（含 pop/first/get 返回 Option<i64>）、Option<i64>、[i64; N] 数组已支持；Vec<T>/Option<T> 泛型、Result、Map、数组传参/返回、更多方法与泛型、GC 运行时对接与更多对照策略仍待；
-  5. 自举前准备已达标（RFC 0004 §4 Stage 0）；B 子集已写入 RFC 0004（review）；stage0 试验编译器已从整数表达式扩展到函数/控制流/赋值/结构体/单元与带载荷枚举/match 子集；Stage 1 前端 `bootstrap/stage1/front.linx` 已落地八批（55 个错误码，`(行号, 错误码, 消息)` 三元组差分 112/112、228 条诊断，覆盖规则层、类型/调用、成员/索引/方法/迭代/match、表达式与构造、用户枚举与模式/常量、类型变量/闭包/解构/`if let`/`while let`/C 风格 `for`/结构体模式、泛型函数/结构体/枚举/impl 方法体与实例化、`.lin` checked 档借用/移动/生命周期检查），trait 对象分发、泛型别名与关联类型、完整 B 子集编译与代码生成仍待；本轮仍不写自举编译器源码（不自建）。
+- **已实现且有测试（176 个测试全绿，42 个示例 `linx check` 通过）**：语法前端与规则层；最小静态类型检查（含跨模块签名解析与 `mod::Enum::Variant`）；`.lin` 最小所有权/借用检查（移动、借用冲突、可变性、循环内移动、NLL 近似、字段级部分移动、生命周期参数与返回借用逃逸/来源传播，14 个错误码）；解释器与独立运行时 `linx-runtime`（`mark-sweep` / `generational` / `incremental` / `off` 与分代写屏障记忆集）；结构化并发 `scope`/`spawn`/有界 `Chan` 背压；浮点、`Map`/`Set`、VM 覆盖面扩展；`linx debug`（CLI/TUI/DAP）、`linx repl`、`linx lsp`（含导出接口指纹与 CST 红绿增量）、`linx check --format=json`、`linx.toml` 策略联动；最小 C 后端 `linx build --emit=c`（含 `[i64; N]` 数组传参，但**不支持数组返回**）；`bootstrap/stage0/tiny_compiler.linx`（gcc 实测）与 `bootstrap/stage1/front.linx`（55 码、112/112 差分，不做编译器自建）。
+- **部分实现（不得宣称已认证）**：`@safe` 仅检查 `E-SAFE-ONLY-LIN`；`unsafe[pre:, post:]` 仅解析保存 AST，`check`/`run`/`build` 不执行静态检查或运行期断言；`linx audit`、`linx ffi-header`、`.lini`、`break-contract`、契约断言、同目录重名检查均未实现。相关语义拆分标 `[待确认决策]`，见 RFC 0006。
+- **设计冻结（归档保留，不扩张、不作主线验收）**：`@tier(proved)` 证明语法扩张与 `proved` 里程碑；保留 `linx-prove` 最小 LIA 验证、`linx verify` 与 `examples/tour/proved.lin`、`proved_arith.lin` / `proved_quant.lin` / `proved_loop.lin` 对照文件可运行，不删除；`linx audit --trust` 与 SMT 对接不再作为活跃主线目标。
+- **下一步（按 RFC 0006 推进，需先拍板）**：① 决定 `@safe` 拆分与 `unsafe[pre:, post:]` 执法策略；② 决定 `.lin` 是否收敛为「移动 + 切片 + 受限单向借用 + 显式 Region/Arena/Handle」；③ 以 `examples/ringbuf.linx` 与跨层模块做 A/B 对照实验（签名噪音、LSP 接口指纹稳定性、多 Agent 风格分叉）；④ 在核心实验完成前不扩张 GC 策略或外围工具链特性。
 
 ## 约定
 

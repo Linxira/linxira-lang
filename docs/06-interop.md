@@ -107,7 +107,7 @@ linx build --release
 linx build --no-gc                 # 构建图含 .linx 即失败并列出路径
 linx build --min-tier=checked
 linx prove --async
-linx audit --trust app/main.linx
+linx audit --trust app/main.linx   # 设计命令，当前 CLI 未实现
 linx ffi-header core/pricing.lin > include/pricing.h
 linx lsp                           # 独立 LSP 服务器（stdio；编辑器/Agent 均可挂载）
 ```

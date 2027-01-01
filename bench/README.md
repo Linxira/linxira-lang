@@ -6,7 +6,7 @@
 2. **Java 档**：达到 HotSpot JVM 的同一档位（含 JVM 启动时间）。
 3. **C / Rust 档**：接近 C -O2 / Rust -O 的原生性能，同时 GC 暂停满足增量预算。
 
-> 当前自举阶段：RFC 0004 §4 的 **Stage 0（自举前基线）已完成**；**Stage 1（第一次自举编译器尝试）进行中**（`bootstrap/stage1/front.linx` 已覆盖四批 39 个错误码 / 84 项差分）；`bootstrap/stage0/tiny_compiler.linx` 只是可行性试验，不是自举编译器。本基线在自举前建立，用于自举前后以及每轮 GC / 后端 / 解释器改动后的回归对照。
+> 当前自举阶段：RFC 0004 §4 的 **Stage 0（自举前基线）已完成**；**Stage 1（第一次自举编译器尝试）进行中**（`bootstrap/stage1/front.linx` 已覆盖八批 55 个错误码 / 112/112 差分、228 条诊断）；`bootstrap/stage0/tiny_compiler.linx` 只是可行性试验，不是自举编译器。本基线在自举前建立，用于自举前后以及每轮 GC / 后端 / 解释器改动后的回归对照。
 
 ## 目录结构
 
@@ -17,6 +17,7 @@
 | `run.py` | 统一驱动：自动发现工具链、编译、结果校验、预热与计时、分档判定、JSON 导出（零第三方依赖） |
 | `algo/` | **真实算法子套件**：6 道日常算法（`pi_machin`/`pi_spigot`/`sieve`/`quicksort`/`matmul`/`mandelbrot`），`algo/cases/nogc/` 为无 GC `.lin` 对照，`algo/refs/` 为同算法 C / Python 参考，`algo/run.py` 独立驱动并归档 `results/algo_*.json` |
 | `results/*.json` | 历次基线记录，按日期命名 |
+| `ab-lin-simplification.md` | 编译耗时实测基线与 `.lin` 有界安全模型 A/B 对照实验方案（RFC 0006） |
 
 ## 负载设计
 

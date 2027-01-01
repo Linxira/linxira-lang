@@ -1,6 +1,7 @@
 # RFC 0006 · Go-Leaning Simplification & Bounded `.lin` Safety Model（Go 化简化与有界 `.lin` 安全模型）
 
-- **状态**：draft（方向收敛声明；含 `[待确认决策]`，本轮**不改编译器代码与规范性文法**）
+- **状态**：draft（方向收敛声明；含 `[待确认决策]`，**不改编译器代码与规范性文法**）
+- **优先级补充（2027-01-01 用户确认）**：**先把 Go 态 `.linx` / `base` 模板做好**（主线模板见 [docs/12-go-leaning-template.md](../docs/12-go-leaning-template.md)，可运行起点见 `examples/templates/go_app.linx`）；人类可读性优先、Go 式低符号噪音、同时保留系统底层能力。本阶段**暂缓** D1–D4 的 `.lin` 借用/生命周期/认证检查扩张与 A/B 实验，相关决策点保留为设计草案，待 Go 态模板稳定后再评估。
 - **日期**：2027-01-01
 - **影响**：项目方向 / `.lin` 内存模型 / `@safe` 与 `unsafe` 契约语义 / 文档与后续 RFC
 - **关系**：修订 RFC 0001 §4–§6、RFC 0003 §5、RFC 0004 §2、RFC 0005 §2.1/§2.3；冻结 RFC 0001/0005 中 `@tier(proved)` 相关活跃条款
@@ -70,7 +71,7 @@
 
 - `compiler/crates/linx-cli/src/main.rs`（`check_rules`）、`lsp.rs`（hover 文案）、`linx-types/src/check.rs`、`borrow.rs`：新增判定与诊断码。
 - `examples/buffer.lin:3`、`examples/mixed/codec.lin`、`examples/forms/nogc/f01_values.lin`、`f07_option_result.lin`、`examples/tour/checked.lin`、`docs/09-syntax.md`、`rfcs/0001-rigor-tiers.md:51`：需按最终拆分统一 `@safe` 标注。
-- `bootstrap/stage1/front.linx` 与 `diff_test.py`：若新增诊断码，需同步 Stage 1 差分样例（当前 55 码、112/112）。
+- `bootstrap/stage1/front.linx` 与 `diff_test.py`：若新增诊断码，需同步 Stage 1 差分样例（当前 55 码、113/113）。
 
 ## 5. `.lin` 简化内存模型研究草案（本 RFC 重点）
 
@@ -142,7 +143,7 @@ fn build(region: Region) -> Handle<Table> {
 ## 7. 实施护栏与验证
 
 - 本 RFC 为**方向与草案声明**，不修改 `grammar/linxira.ebnf`、`compiler/` 源码或 `examples/ownership.lin` 语义；任何破坏性语法/语义改动须先由用户拍板 §9 决策点，再单独提交 RFC 修订与实现。
-- 冻结区验证基线：`cargo +stable-x86_64-pc-windows-gnu test --offline`（当前 176/176）与 `python bootstrap/stage1/diff_test.py`（当前 112/112、55 码、228 条诊断）。
+- 冻结区验证基线：`cargo +stable-x86_64-pc-windows-gnu test --offline`（当前 176/176）与 `python bootstrap/stage1/diff_test.py`（当前 113/113、55 码、228 条诊断）。
 - 阶段顺序：先完成 §9 决策 → 写 A/B 对照实验方案（以 `examples/ringbuf.linx` 与跨层模块为对象）→ 在隔离副本验证方案（2）→ 再决定是否进入检查器改造。
 
 ## 8. 替代方案
@@ -154,7 +155,9 @@ fn build(region: Region) -> Handle<Table> {
 | `.lin` 完全照搬 Rust 生命周期与自引用表达力 | 符号噪音与 `interface_hash` 变动面过大，与低熵目标冲突 |
 | 引入 AST 宏 / 多套等价糖来「兼顾」两档 | Nim 式方言化与 C++ 式多范式熵增，明确禁止 |
 
-## 9. 未决问题与需要拍板的决策点
+## 9. 未决问题与需要拍板的决策点（暂缓，待 Go 态模板稳定后再评估）
+
+> 用户已确认的当前执行顺序：**先做好 Go 态模板，不扩张 `.lin` 的高复杂借用与检查**。下列决策点均保留为设计草案，本阶段不落地编译器改造。
 
 | 编号 | 决策点 | 倾向建议 | 代价 |
 |---|---|---|---|
@@ -166,5 +169,5 @@ fn build(region: Region) -> Handle<Table> {
 
 ## 10. 向后兼容
 
-- 现有 42 个示例、176 个测试、Stage 1 112/112 差分与 55 个错误码保持不变；已归档的 `proved` 示例与 `linx verify` 可继续运行。
+- 现有 43 个示例（含 Go 态默认模板 `examples/templates/go_app.linx`）、176 个测试、Stage 1 113/113 差分与 55 个错误码保持不变；已归档的 `proved` 示例与 `linx verify` 可继续运行。
 - 本文档之前的所有 RFC 与文档继续保留作为历史记录；冲突条款以本 RFC 的方向收敛声明为准，具体检查器语义待 §9 拍板后以新 RFC 修订。

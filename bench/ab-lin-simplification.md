@@ -63,7 +63,7 @@
 | **签名符号噪音** | 每个 `pub fn` 签名中的 `<'a` / `&` / `&mut` / 生命周期约束个数；签名字符数；非注释非空代码行数（LOC） | 对 A、B 两份源码做统一脚本统计，按 `pub fn` 逐条输出并求均值/总和 |
 | **LSP 导出指纹稳定性** | ① 仅改函数体（签名/借用效果不变）时导入方 `cacheHits`/`cacheMisses` 与反向失效次数；② 改签名/借用效果时的精确失效次数 | 通过 `linx lsp --stdio` 发 `initialize`/`didOpen`/`didChange`/`linx/stats` 的标准 JSON-RPC 序列（参考 `compiler/crates/linx-cli/tests/lsp.rs`），记录 `linx/stats` 的 `cacheEntries`/`cacheHits`/`cacheMisses` 与 `interface_hash` 判定；期望两种方案在「仅改函数体」时下游重算均为 0，重点比较**签名层改动触发失效的频率与波及面** |
 | **跨 Agent / 双独立会话风格分叉** | 相同规格分别交给两个独立会话实现，统计：签名层分叉处数、生命周期标注差异数、借用冲突报错次数、`linx check` 返工轮数、是否需要额外注释解释 | 使用同一份任务提示词（不含方案倾向），各跑一次；把两份产出与参考实现比对，填下方评分表 |
-| **正确性基线** | `cargo test` 176/176、`python bootstrap/stage1/diff_test.py` 112/112、`linx check` 全部示例 | 实验前后各跑一次，确认未污染主线 |
+| **正确性基线** | `cargo test` 176/176、`python bootstrap/stage1/diff_test.py` 113/113、`linx check` 全部示例 | 实验前后各跑一次，确认未污染主线 |
 
 评分表模板（每轮填写）：
 

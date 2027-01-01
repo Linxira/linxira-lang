@@ -4,9 +4,11 @@
 >
 > 目的：先把"代码长什么样"定死，再讨论语言名字（命名见 [05-open-questions.md](05-open-questions.md) Q11）。`.lin` 与 `.linx` 共用**同一份词法与文法**；扩展名与 `@tier` 只决定"检查什么、允许什么"，不改变语法。
 >
-> **方向收敛（RFC 0006）**：向 Go 倾斜的低熵双档主线；`@tier(proved)` 与证明语法冻结归档（保留对照文件，不扩张、不作主线验收）；禁止 AST 宏与多套等价写法。`@safe` 与 `unsafe[pre:, post:]` 的当前执法边界见 §3、§4 中的 `[待确认决策]` 标注，未实现项不得视为已认证。
+> **方向收敛（RFC 0006）**：**先把 Go 态（`.linx` / `base`）模板做好**（唯一推荐写法见 [docs/12-go-leaning-template.md](12-go-leaning-template.md)），暂不扩张 `.lin` 的借用、生命周期与认证检查；`@tier(proved)` 与证明语法冻结归档（保留对照文件，不扩张、不作主线验收）；禁止 AST 宏与多套等价写法。`@safe` 与 `unsafe[pre:, post:]` 的当前执法边界见 §3、§4 中的 `[待确认决策]` 标注，未实现项不得视为已认证。
 
 ## 1. 一眼看懂
+
+默认路径（Go 态，完整可运行模板见 `examples/templates/go_app.linx`）：
 
 ```lin
 // .linx：GC 档，默认 @tier(base) —— Go 态
@@ -21,6 +23,8 @@ fn main() {
     println("hello, {who}; sum = {count}")
 }
 ```
+
+可选底层档与冻结归档（**非默认路径，本阶段不扩张其检查复杂度**）：
 
 ```lin
 // .lin：无 GC 档，默认 @tier(checked) —— 受控 unsafe 封装

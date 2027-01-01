@@ -71,6 +71,6 @@ task = 30
 
 ## 6. 与底层档的边界
 
-- `.lin`（无 GC）继续保留并以 `E-UPWARD-IMPORT` 保证单向依赖；现有 `examples/ownership.lin`、`examples/forms/nogc/`、借用检查（14 码）与 Stage 1 差分（112/112）**原样保留、不作破坏性修改**。
+- `.lin`（无 GC）继续保留并以 `E-UPWARD-IMPORT` 保证单向依赖；现有 `examples/ownership.lin`、`examples/forms/nogc/`、借用检查（14 码）与 Stage 1 差分（113/113）**原样保留、不作破坏性修改**。
 - 本轮**不**新增 `@safe`/`@trusted` 认证检查、不新增同目录重名检查、不恢复 `unsafe[pre:, post:]` 运行期断言、不开展 `.lin` 简化内存模型的检查器改造；相关设计继续作为 `[待确认决策]` 留在 RFC 0006 与 `bench/ab-lin-simplification.md`，待 Go 态模板稳定后再评估。
 - `@safe` / `unsafe[pre:, post:]` 的客观事实边界见 [README.md「实现状态速览」](../README.md)：当前未实现零 unsafe 传递认证，也不执行 `pre`/`post` 断言，不得据以宣称静态证明或安全证书。

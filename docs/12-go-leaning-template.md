@@ -1,6 +1,6 @@
 # 12 · Go 写法（双档统一书写规范）
 
-> 状态：**主线书写规范（现行实现可运行）** · 关联：[RFC 0006](../rfcs/0006-go-leaning-simplification.md) · [RFC 0007（Go 核心子集草案）](../rfcs/0007-go-core-subset.md) · [docs/13 反私方言](13-anti-dialect.md) · [AGENTS.md](../AGENTS.md)
+> 状态：**主线书写规范（现行实现可运行）** · 关联：[RFC 0006](../rfcs/0006-go-leaning-simplification.md) · [RFC 0007（Go 核心子集草案）](../rfcs/0007-go-core-subset.md) · [RFC 0008（局部可推理与内核档）](../rfcs/0008-local-reasoning-and-kernel-profile.md) · [docs/13 反私方言](13-anti-dialect.md) · [AGENTS.md](../AGENTS.md)
 >
 > **核心定义（2027-01-01 用户澄清）**：**Go 写法不是 `.linx` / `base` 专属，而是 `.linx`（带 GC）与 `.lin`（无 GC）共享的唯一用户层写法。** 档位只决定内存管理层（GC 自动回收 vs 无 GC 的确定性释放/句柄），不改变语法风格、控制流、错误流与模块写法。人类可读性优先；人类读得清楚和 AI 读得清楚是同一件事，因此全仓只保留一套 Go 写法，避免混杂 Rust 式生命周期/借用语法导致新 AI 接手困难与设计内耗。
 >
@@ -74,6 +74,21 @@ total = 12
 | 并发 | `scope { spawn worker(ch) ... }` + `Chan<T>`（`send`/`close`/`for v in ch`） | **两档同写法**：`Chan` 是共享句柄（复制不移动）；`Chan::new(cap)` 提供背压 |
 | 跨档调用 | `.linx` 直接 `import "core.lin"` 并调用其 `pub` 项 | 只走 copy / move / 调用期借用；`.lin` 永不依赖 GC 运行时 |
 
+### 3.1 表面写法 ≠ 语义模型（RFC 0008 摘要）
+
+**Go 写法只规定句法、控制流与错误流，不继承 Go 的运行时兜底。** 约束信息按「局部可推理（LR）」分区安放：
+
+| 位置 | 放什么 | 不放什么 |
+|---|---|---|
+| 函数体 | 局部移动/借用/释放点（编译器推断）、`Result` + `?`、直白控制流 | 生命周期参数、`&mut` 借用体操、隐式分配、隐式 panic、`unsafe`（原语调用除外） |
+| 签名/类型/契约 | 所有权效果、可失败性（`Result`）、`unsafe[pre:, post:]`（仅原语/底层边界） | 用注释或命名约定表达所有权/失败；普通函数堆通用 `pre/post` |
+| 原语（少数边界） | `unsafe`、显式可失败分配、同步原语、FFI/MMIO、Region/Arena/Handle | 业务代码直接写裸指针或 FFI |
+| 目标档位 | 用户态默认 vs kernel profile（无隐藏分配、无 panic、无隐式运行时） | 用扩展名/新语法表达内核档位 |
+
+- **LR 总则**：读一个函数体，不需要知道调用者上下文，就能判断它的内存行为与失败行为；推断失败时诊断应指向边界（签名/契约/`unsafe`），而不是要求用户加生命周期标注。
+- **反隐式运行时**：编译器不得自动插入 GC 屏障、panic 路径、分配、锁/原子、隐藏栈增长检查或隐藏引用计数（[docs/13](13-anti-dialect.md) §2 第 7 条）。
+- 当前 **kernel profile 未实现**，`--profile=kernel` 不存在；详见 RFC 0008 §4、§9 与决策点 K1–K7。
+
 ## 4. 不写清单（`.linx` 与 `.lin` 都适用）
 
 以下内容**不属于默认 Go 写法**，日常代码中不要出现：
@@ -89,7 +104,7 @@ total = 12
 
 - **已实测可用**：`examples/forms/nogc/` 全部 11 个示例 `check` + `run` 通过；`go_core.lin`、`go_app.lin`（由 `.linx` 模板原样改扩展名）、`ringbuf.lin`、`map_set.lin`、`hello.lin`、`float_math.lin` 均通过 `check`，其中前三个 `run` 通过。
 - **刚修正的语义**：`Chan` 按 Go 的共享句柄语义处理（非独占移动值），所以 `spawn producer(3, ch)` 之后主线程仍可 `for v in ch`；Stage 1 前端同步并修正了 `for x in xs` 迭代对象被误判 `E-MOVE-LOOP` 的问题。
-- **仍存在的边界**：`.lin` 的 `linx check` 仍启用 14 个错误码的最小借用/移动检查（`E-MOVE-*` / `E-BORROW-*` / `E-LIFETIME-*`）。`string` / `Vec` 等非 Copy 值传参后再次使用仍会按移动报错（可 `.clone()` 或待 RFC 0007 制定自动借用/无标注切片规则）；无 GC 的确定性释放/Region/Handle 尚未成为默认用户层语法。这些是下一步工作，**不改现有检查器与 115/115 差分前不动语义**。
+- **仍存在的边界**：`.lin` 的 `linx check` 仍启用 14 个错误码的最小借用/移动检查（`E-MOVE-*` / `E-BORROW-*` / `E-LIFETIME-*`）。`string` / `Vec` 等非 Copy 值在 `let b = a`、按值传参 `f(a)` 后再次使用会按移动报 `E-MOVE-USE`（可 `.clone()` 或待 RFC 0007 制定自动借用/无标注切片规则）；**已知盲区**：字符串插值 `"{a}"` 中的变量引用目前不计入移动后使用（`take(a)` 后 `println("{a}")` 可通过检查，而 `a.len()` 会报错，2027-01-01 实测）。无 GC 的确定性作用域释放、显式 Region/Handle、可失败分配 API 与 kernel profile 均**未实现**；详见 [RFC 0008](../rfcs/0008-local-reasoning-and-kernel-profile.md) §9。这些是下一步工作，**不改现有检查器与 115/115 差分前不动语义**。
 
 ## 6. 反私方言（摘要，详见 [docs/13](13-anti-dialect.md)）
 
@@ -113,3 +128,4 @@ total = 12
 - 是否将 Go 字面语法（`package` / `func` / `:=` / `for range` / `(T, error)` 等）作为 Linxira 的**表面语法子集**实现，以及旧 `module` / `fn` / `let` / `Result + ?` 的去留与迁移路径，见 [RFC 0007](../rfcs/0007-go-core-subset.md) 的 G1–G6。
 - 无 GC 档如何在不暴露生命周期标注的前提下实现安全释放与共享（编译器自动借用 / 显式 Region / Handle），见 [RFC 0006](../rfcs/0006-go-leaning-simplification.md) §5 与 [bench/ab-lin-simplification.md](../bench/ab-lin-simplification.md)。
 - `@safe` 与 `unsafe[pre:, post:]` 的执法策略（RFC 0006 D1/D2）。
+- **局部可推理与内核档**（[RFC 0008](../rfcs/0008-local-reasoning-and-kernel-profile.md) K1–K7）：kernel profile 承载方式（CLI/`linx.toml` vs `@profile`）、普通函数是否引入 `pre/post`、错误信息指向边界、无 GC 默认作用域释放、代际引用定位、可失败分配 API 形态、实现排期。当前仅草案，不直接改 parser/检查器。

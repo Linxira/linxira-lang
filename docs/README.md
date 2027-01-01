@@ -28,7 +28,7 @@
 - [10-cli-tui.md](10-cli-tui.md) — `linx debug`（CLI/TUI/DAP/脚本）、`linx repl`、`std.cli`、`std.tui`
 - [04-roadmap.md](04-roadmap.md) — M0–M5、每个里程碑的退出判据
 - [08-bootstrap-and-kernel.md](08-bootstrap-and-kernel.md) — Stage 0/1/2 自举、B 子集、内核档与 Linux 内核差距清单
-- [rfcs/](../rfcs/) — RFC 0001（层级与契约）、0002（扩展名与导入）、0003（双档单向依赖）、0004（自举 B 子集）、0005（双档内存检查与摘要增量编译）、0006（方向收敛与有界 `.lin` 安全模型）、0007（Go 核心子集草案）
+- [rfcs/](../rfcs/) — RFC 0001（层级与契约）、0002（扩展名与导入）、0003（双档单向依赖）、0004（自举 B 子集）、0005（双档内存检查与摘要增量编译）、0006（方向收敛与有界 `.lin` 安全模型）、0007（Go 核心子集草案）、0008（局部可推理、边界契约与内核档）
 
 **想知道还没定什么**
 
@@ -53,7 +53,7 @@
 | [12-go-leaning-template.md](12-go-leaning-template.md) | 双档统一 Go 写法：唯一推荐写法、不写清单、无 GC 当前边界、跨档模板 | 主线规范 |
 | [13-anti-dialect.md](13-anti-dialect.md) | 反私方言约束：禁止宏/自定义运算符/隐式魔法与多套等价写法 | 主线红线 |
 
-规范性文件：`grammar/linxira.ebnf`（表面语法）、`rfcs/`（规则与边界，0001–0007）。冲突时以 RFC 为准；语法以 `grammar/linxira.ebnf` 为准；**当前实现状态以 [README.md](../README.md)「实现状态速览」表为准**，未实现的设计项不得当作已落地能力。方向收敛见 [RFC 0006](../rfcs/0006-go-leaning-simplification.md)：**Go 写法是 `.linx` / `.lin` 双档共享的唯一书写风格**，暂不扩张 `.lin` 借用/认证检查；Go 核心子集方向见 [RFC 0007](../rfcs/0007-go-core-subset.md)（待 G1–G6 拍板）；`@tier(proved)` 冻结归档，禁止 AST 宏与方言化。
+规范性文件：`grammar/linxira.ebnf`（表面语法）、`rfcs/`（规则与边界，0001–0008）。冲突时以 RFC 为准；语法以 `grammar/linxira.ebnf` 为准；**当前实现状态以 [README.md](../README.md)「实现状态速览」表为准**，未实现的设计项不得当作已落地能力。方向收敛见 [RFC 0006](../rfcs/0006-go-leaning-simplification.md)：**Go 写法是 `.linx` / `.lin` 双档共享的唯一书写风格**，暂不扩张 `.lin` 借用/认证检查；Go 核心子集方向见 [RFC 0007](../rfcs/0007-go-core-subset.md)（待 G1–G6 拍板）；**表面写法与语义模型分离、局部可推理（LR）与内核档（kernel profile，未实现）**见 [RFC 0008](../rfcs/0008-local-reasoning-and-kernel-profile.md)（待 K1–K7 拍板）；`@tier(proved)` 冻结归档，禁止 AST 宏与方言化。
 
 ## 文档约定
 

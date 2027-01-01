@@ -1,6 +1,6 @@
 # AGENTS.md · Linxira 协作约束
 
-> 面向所有参与本仓库的协作 Agent（含不同能力模型）。项目定位：**Go 写法优先的低熵双档系统语言研究原型**；**Go 写法是 `.linx`（带 GC）与 `.lin`（无 GC）双档共享的唯一书写风格**（唯一推荐写法见 [docs/12-go-leaning-template.md](docs/12-go-leaning-template.md)），进一步探索把 Go 作为表面语法子集（[RFC 0007](rfcs/0007-go-core-subset.md)，待拍板）；反私方言红线见 [docs/13-anti-dialect.md](docs/13-anti-dialect.md)；暂不扩张 `.lin` 借用/生命周期/认证检查；`@tier(proved)` 冻结归档。方向收敛见 [RFC 0006](rfcs/0006-go-leaning-simplification.md)，当前实现状态以 [README.md「实现状态速览」](README.md) 为准。
+> 面向所有参与本仓库的协作 Agent（含不同能力模型）。项目定位：**Go 写法优先的低熵双档系统语言研究原型**；**Go 写法是 `.linx`（带 GC）与 `.lin`（无 GC）双档共享的唯一书写风格**（唯一推荐写法见 [docs/12-go-leaning-template.md](docs/12-go-leaning-template.md)），进一步探索把 Go 作为表面语法子集（[RFC 0007](rfcs/0007-go-core-subset.md)，待拍板）；反私方言红线见 [docs/13-anti-dialect.md](docs/13-anti-dialect.md)；**表面写法与语义模型分离、局部可推理与内核档**见 [RFC 0008](rfcs/0008-local-reasoning-and-kernel-profile.md)；暂不扩张 `.lin` 借用/生命周期/认证检查；`@tier(proved)` 冻结归档。方向收敛见 [RFC 0006](rfcs/0006-go-leaning-simplification.md)，当前实现状态以 [README.md「实现状态速览」](README.md) 为准。
 >
 > ⚠️ 实验性研究项目，不做正式维护；不是生产可用语言。
 
@@ -16,7 +16,7 @@
 | 路径 | 职责 | 性质 |
 |---|---|---|
 | `grammar/linxira.ebnf` | 表面语法 v0（规范性） | 改动需先确认 |
-| `rfcs/` | 规范性设计决定（0001–0007）；0006 方向收敛、0007 Go 核心子集草案 | 规范 |
+| `rfcs/` | 规范性设计决定（0001–0008）；0006 方向收敛、0007 Go 核心子集草案、0008 局部可推理与内核档 | 规范 |
 | `docs/` | 设计说明、路线、示例导读（00–11）、**双档 Go 写法规格（12）**、**反私方言红线（13）**，非规范性 | 设计 |
 | `compiler/` | 零第三方依赖 Rust workspace：`linx-syntax` / `linx-types` / `linx-runtime` / `linx-eval` / `linx-cli` / `linx-prove` | 实现与测试基线（176 测试） |
 | `examples/` | 45 个示例；`templates/go_app.linx`（`.linx`）与 `go_core.lin` + `go_core_use.linx`（`.lin` / 跨档）为双档 Go 写法模板，`forms/` 11 对双档、`tour/` 三画像、`mixed/` 单向依赖、`proved_*.lin` 冻结对照 | 可运行样例 |
@@ -39,6 +39,8 @@
   - **Go 写法双档统一**：`.linx` 与 `.lin` 的日常代码都只写 [docs/12-go-leaning-template.md](docs/12-go-leaning-template.md) 的唯一写法——不写 `@tier` / `@safe` / `unsafe` / 生命周期标注 / `let mut` / 证明语法；模板见 `examples/templates/go_app.linx`（`.linx`）与 `go_core.lin` + `go_core_use.linx`（`.lin` / 跨档）。
   - **保留双档分离与单向依赖**：`.linx` 带 GC（默认 `base`），`.lin` 无 GC（默认 `checked`）；`E-UPWARD-IMPORT`（`.lin` → `.linx`）为硬规则；`import` 必须带扩展名；模块名 = 文件名主干。
   - **`.lin` 底层旧写法定位**：`examples/ownership.lin`、`forms/nogc/f08_refs_slices.lin` 等含 `&`/`&mut`/`'a`/`unsafe` 的文件保留为底层/历史对照，不再作为 `.lin` 推荐写法；不新增这类语法检查复杂度。
+  - **局部可推理与边界承载复杂度（RFC 0008 LR-1/LR-2）**：函数体保持 Go 写法、局部行为不依赖调用者上下文；跨边界约束（所有权、可借用期限、可失败性、契约）只写在签名、类型、契约或 `unsafe` 上；不新增要求用户在函数体写生命周期/借用标注的机制，新诊断应指向边界而不是要求加标注。
+  - **反隐式运行时（RFC 0008 §5）**：禁止编译器/运行时自动插入 GC 屏障、panic 路径、堆分配、锁/原子操作、隐藏栈增长检查或隐藏引用计数；Go 写法只是句法风格，不继承 Go 的 `append`/越界 panic 等运行时兜底。内核档（无隐藏分配、无 panic、可失败分配、no_std、unsafe 可审计）是独立语义档位（kernel profile），**当前未实现**，不得写成已具备。
   - **诚实边界**：不夸大未实现能力，不把设计稿写成已实现，不签发虚假 `safe: true` 或等价静态证明声明；语义变更标 `[待确认决策]`。
 
 ## 5. 每次改动后的最小验证命令

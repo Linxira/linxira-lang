@@ -1,6 +1,6 @@
 # AGENTS.md · Linxira 协作约束
 
-> 面向所有参与本仓库的协作 Agent（含不同能力模型）。项目定位：**Go 写法优先的低熵双档系统语言研究原型**；**Go 写法是 `.linx`（带 GC）与 `.lin`（无 GC）双档共享的唯一书写风格**（唯一推荐写法见 [docs/12-go-leaning-template.md](docs/12-go-leaning-template.md)），进一步探索把 Go 作为表面语法子集（[RFC 0007](rfcs/0007-go-core-subset.md)，待拍板）；反私方言红线见 [docs/13-anti-dialect.md](docs/13-anti-dialect.md)；**表面写法与语义模型分离、局部可推理与内核档**见 [RFC 0008](rfcs/0008-local-reasoning-and-kernel-profile.md)；暂不扩张 `.lin` 借用/生命周期/认证检查；`@tier(proved)` 冻结归档。方向收敛见 [RFC 0006](rfcs/0006-go-leaning-simplification.md)，当前实现状态以 [README.md「实现状态速览」](README.md) 为准。
+> 面向所有参与本仓库的协作 Agent（含不同能力模型）。项目定位：**Go 写法优先的低熵双档系统语言研究原型**；**Go 写法是 `.linx`（带 GC）与 `.lin`（无 GC）双档共享的唯一书写风格**（唯一推荐写法见 [docs/12-go-leaning-template.md](docs/12-go-leaning-template.md)），Go 作为表面语法子集方向已定（[RFC 0007](rfcs/0007-go-core-subset.md)，accepted、未实现，按 [bench/go-syntax-probe.md](bench/go-syntax-probe.md) 的 P1–P6 分阶段推进）；反私方言红线见 [docs/13-anti-dialect.md](docs/13-anti-dialect.md)；**表面写法与语义模型分离、局部可推理与内核档**见 [RFC 0008](rfcs/0008-local-reasoning-and-kernel-profile.md)；暂不扩张 `.lin` 借用/生命周期/认证检查；`@tier(proved)` 冻结归档。方向收敛见 [RFC 0006](rfcs/0006-go-leaning-simplification.md)，当前实现状态以 [README.md「实现状态速览」](README.md) 为准。
 >
 > ⚠️ 实验性研究项目，不做正式维护；不是生产可用语言。
 
@@ -8,7 +8,7 @@
 
 - 修改任何规范或文档前，先读 `compiler/` 对应源码与测试；**不得凭猜测引用文件名、错误码或实现能力**。
 - 破坏性语法/语义修改（改 `grammar/linxira.ebnf`、移除/改造 `linx check` 现有生命周期检查、重写 `examples/ownership.lin` 语义、改 `@safe` / `unsafe[pre:, post:]` 检查器语义）**必须先停下来列出影响清单并等待用户确认**，只出设计草案，不直接落地改编译器代码。
-- **优先级红线**：先把**双档共享的 Go 写法**（`.linx` 与 `.lin` 都用同一套写法，不写 `'a`/`&mut`/Rust 式借用体操）做成低熵、可读、开箱即用的唯一默认心智模型；**不要一上来扩张 `.lin` 的高复杂借用、生命周期、认证检查**。RFC 0006 的 D1–D4、`.lin` 简化模型的 A/B 实验均暂缓，待 Go 写法稳定后再评估；Go 核心子集的 G1–G6 决策先写草案等用户拍板，不直接改 parser。
+- **优先级红线**：先把**双档共享的 Go 写法**（`.linx` 与 `.lin` 都用同一套写法，不写 `'a`/`&mut`/Rust 式借用体操）做成低熵、可读、开箱即用的唯一默认心智模型；**不要一上来扩张 `.lin` 的高复杂借用、生命周期、认证检查**。RFC 0006 的 D1–D4、`.lin` 简化模型的 A/B 实验均暂缓，待 Go 写法稳定后再评估；Go 核心子集 G1–G6 与内核档 K1–K7 已于 2027-01-01 拍板（RFC 0007 / 0008 accepted）；按 bench/go-syntax-probe.md 的 P1–P6 分阶段推进，任何 parser 改动先出「Go 写法样例 → 期望诊断/输出」对照并保持基线不变。
 - 小步、原子、可验证：文档一致性修正 / 方向 RFC / 基线测量与实验方案分开提交，每次提交附实际运行的命令与输出摘要。
 
 ## 2. 目录职责
@@ -16,12 +16,12 @@
 | 路径 | 职责 | 性质 |
 |---|---|---|
 | `grammar/linxira.ebnf` | 表面语法 v0（规范性） | 改动需先确认 |
-| `rfcs/` | 规范性设计决定（0001–0008）；0006 方向收敛、0007 Go 核心子集草案、0008 局部可推理与内核档 | 规范 |
+| `rfcs/` | 规范性设计决定（0001–0008）；0006 方向收敛、0007 Go 核心子集（accepted）、0008 局部可推理与内核档（accepted） | 规范 |
 | `docs/` | 设计说明、路线、示例导读（00–11）、**双档 Go 写法规格（12）**、**反私方言红线（13）**，非规范性 | 设计 |
 | `compiler/` | 零第三方依赖 Rust workspace：`linx-syntax` / `linx-types` / `linx-runtime` / `linx-eval` / `linx-cli` / `linx-prove` | 实现与测试基线（176 测试） |
 | `examples/` | 45 个示例；`templates/go_app.linx`（`.linx`）与 `go_core.lin` + `go_core_use.linx`（`.lin` / 跨档）为双档 Go 写法模板，`forms/` 11 对双档、`tour/` 三画像、`mixed/` 单向依赖、`proved_*.lin` 冻结对照 | 可运行样例 |
 | `bootstrap/` | `stage0/tiny_compiler.linx`（C 编译器子集试验）、`stage1/front.linx`（55 码差分前端，115/115） | 试验产物，不做编译器自建 |
-| `bench/` | 性能与阶段检测基准、结果归档 | 基线 |
+| `bench/` | 性能与阶段检测基准、结果归档、`go-syntax-probe.md`（Go 子集语法探针） | 基线 |
 | `.workbuddy/` | 临时笔记、草稿、探针；已在 `.gitignore` 中忽略 | 不入库，不删除 |
 
 ## 3. 冻结区清单（归档保留，不删除、不扩张）

@@ -1,7 +1,7 @@
 # RFC 0006 · Go-Leaning Simplification & Bounded `.lin` Safety Model（Go 化简化与有界 `.lin` 安全模型）
 
 - **状态**：draft（方向收敛声明；含 `[待确认决策]`，**不改编译器代码与规范性文法**）
-- **优先级补充（2027-01-01 用户确认）**：**先把 Go 写法模板做好**（主线规范见 [docs/12-go-leaning-template.md](../docs/12-go-leaning-template.md)，可运行起点见 `examples/templates/go_app.linx`、`go_core.lin`、`go_core_use.linx`）；人类可读性优先、Go 式低符号噪音、同时保留系统底层能力。**Go 写法是 `.linx`（带 GC）与 `.lin`（无 GC）双档共享的唯一书写风格**，不是 `.linx`/base 专属；进一步探索把 Go 作为表面语法子集（[RFC 0007](0007-go-core-subset.md)，待 G1–G6 拍板）。本阶段**暂缓** D1–D4 的 `.lin` 借用/生命周期/认证检查扩张与 A/B 实验，相关决策点保留为设计草案，待 Go 写法稳定后再评估。
+- **优先级补充（2027-01-01 用户确认）**：**先把 Go 写法模板做好**（主线规范见 [docs/12-go-leaning-template.md](../docs/12-go-leaning-template.md)，可运行起点见 `examples/templates/go_app.linx`、`go_core.lin`、`go_core_use.linx`）；人类可读性优先、Go 式低符号噪音、同时保留系统底层能力。**Go 写法是 `.linx`（带 GC）与 `.lin`（无 GC）双档共享的唯一书写风格**，不是 `.linx`/base 专属；Go 作为表面语法子集（[RFC 0007](0007-go-core-subset.md)，G1–G6 已定、未实现）。本阶段**暂缓** D1–D4 的 `.lin` 借用/生命周期/认证检查扩张与 A/B 实验，相关决策点保留为设计草案，待 Go 写法稳定后再评估。
 - **日期**：2027-01-01
 - **影响**：项目方向 / `.lin` 内存模型 / `@safe` 与 `unsafe` 契约语义 / 文档与后续 RFC
 - **关系**：修订 RFC 0001 §4–§6、RFC 0003 §5、RFC 0004 §2、RFC 0005 §2.1/§2.3；冻结 RFC 0001/0005 中 `@tier(proved)` 相关活跃条款

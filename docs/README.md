@@ -53,7 +53,7 @@
 | [12-go-leaning-template.md](12-go-leaning-template.md) | 双档统一 Go 写法：唯一推荐写法、不写清单、无 GC 当前边界、跨档模板 | 主线规范 |
 | [13-anti-dialect.md](13-anti-dialect.md) | 反私方言约束：禁止宏/自定义运算符/隐式魔法与多套等价写法 | 主线红线 |
 
-规范性文件：`grammar/linxira.ebnf`（表面语法）、`rfcs/`（规则与边界，0001–0008）。冲突时以 RFC 为准；语法以 `grammar/linxira.ebnf` 为准；**当前实现状态以 [README.md](../README.md)「实现状态速览」表为准**，未实现的设计项不得当作已落地能力。方向收敛见 [RFC 0006](../rfcs/0006-go-leaning-simplification.md)：**Go 写法是 `.linx` / `.lin` 双档共享的唯一书写风格**，暂不扩张 `.lin` 借用/认证检查；Go 核心子集方向见 [RFC 0007](../rfcs/0007-go-core-subset.md)（待 G1–G6 拍板）；**表面写法与语义模型分离、局部可推理（LR）与内核档（kernel profile，未实现）**见 [RFC 0008](../rfcs/0008-local-reasoning-and-kernel-profile.md)（待 K1–K7 拍板）；`@tier(proved)` 冻结归档，禁止 AST 宏与方言化。
+规范性文件：`grammar/linxira.ebnf`（表面语法）、`rfcs/`（规则与边界，0001–0008）。冲突时以 RFC 为准；语法以 `grammar/linxira.ebnf` 为准；**当前实现状态以 [README.md](../README.md)「实现状态速览」表为准**，未实现的设计项不得当作已落地能力。方向收敛见 [RFC 0006](../rfcs/0006-go-leaning-simplification.md)：**Go 写法是 `.linx` / `.lin` 双档共享的唯一书写风格**，暂不扩张 `.lin` 借用/认证检查；Go 核心子集方向见 [RFC 0007](../rfcs/0007-go-core-subset.md)（G1–G6 已定、未实现，按 [bench/go-syntax-probe.md](../bench/go-syntax-probe.md) 分阶段推进）；**表面写法与语义模型分离、局部可推理（LR）与内核档（kernel profile，未实现）**见 [RFC 0008](../rfcs/0008-local-reasoning-and-kernel-profile.md)（K1–K7 已定、未实现）；`@tier(proved)` 冻结归档，禁止 AST 宏与方言化。
 
 ## 文档约定
 

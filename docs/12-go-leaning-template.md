@@ -87,7 +87,7 @@ total = 12
 
 - **LR 总则**：读一个函数体，不需要知道调用者上下文，就能判断它的内存行为与失败行为；推断失败时诊断应指向边界（签名/契约/`unsafe`），而不是要求用户加生命周期标注。
 - **反隐式运行时**：编译器不得自动插入 GC 屏障、panic 路径、分配、锁/原子、隐藏栈增长检查或隐藏引用计数（[docs/13](13-anti-dialect.md) §2 第 7 条）。
-- 当前 **kernel profile 未实现**，`--profile=kernel` 不存在；详见 RFC 0008 §4、§9 与决策点 K1–K7。
+- 当前 **kernel profile 未实现**，`--profile=kernel` 不存在；承载方式已定为 K1（CLI/`linx.toml`、不增语法），详见 RFC 0008 §4、§9、§10。
 
 ## 4. 不写清单（`.linx` 与 `.lin` 都适用）
 
@@ -123,9 +123,9 @@ total = 12
 | `linx debug` / `linx repl` | 调试与交互求值 | 已实现；不扩张新窗格/DAP 高级请求 |
 | `linx build --emit=c` | 最小 C 后端 | 仅标量/`f64`/字符串/结构体/枚举与 match/`Vec<i64>`/`Vec<string>`/`Option`/`Result`/`[i64; N]` **数组传参**；不支持 `Chan`/`scope`/`spawn`、数组返回、Map（`E-BUILD-UNSUPPORTED`） |
 
-## 8. 待拍板（不直接改 parser）
+## 8. 已定方向与待实现项（2027-01-01 用户拍板后更新）
 
-- 是否将 Go 字面语法（`package` / `func` / `:=` / `for range` / `(T, error)` 等）作为 Linxira 的**表面语法子集**实现，以及旧 `module` / `fn` / `let` / `Result + ?` 的去留与迁移路径，见 [RFC 0007](../rfcs/0007-go-core-subset.md) 的 G1–G6。
-- 无 GC 档如何在不暴露生命周期标注的前提下实现安全释放与共享（编译器自动借用 / 显式 Region / Handle），见 [RFC 0006](../rfcs/0006-go-leaning-simplification.md) §5 与 [bench/ab-lin-simplification.md](../bench/ab-lin-simplification.md)。
-- `@safe` 与 `unsafe[pre:, post:]` 的执法策略（RFC 0006 D1/D2）。
-- **局部可推理与内核档**（[RFC 0008](../rfcs/0008-local-reasoning-and-kernel-profile.md) K1–K7）：kernel profile 承载方式（CLI/`linx.toml` vs `@profile`）、普通函数是否引入 `pre/post`、错误信息指向边界、无 GC 默认作用域释放、代际引用定位、可失败分配 API 形态、实现排期。当前仅草案，不直接改 parser/检查器。
+- **Go 核心子集（[RFC 0007](../rfcs/0007-go-core-subset.md)，accepted，未实现）**：G1–G6 按推荐值定稿——表面默认错误流为 Go `(T, error)` + `if err != nil`（`Result` 退为库层类型）；关键字用 `package`/`func`；方法用 Go 接收者；类型支持 `[]T`/`map[K]V`；旧语法不长期并存、先兼容后废弃；`.lin` 用户层不暴露 `'a`/`&mut`/`unsafe`。**当前 v0 语法（`module`/`fn`/`let`/`Result`+`?`）仍是唯一可用形式**，按 [bench/go-syntax-probe.md](../bench/go-syntax-probe.md) 的 P1–P6 分阶段落地。
+- **局部可推理与内核档（[RFC 0008](../rfcs/0008-local-reasoning-and-kernel-profile.md)，accepted，未实现）**：K1 kernel profile 用 CLI/`linx.toml` 启用、不增语法；K2 普通函数不增 `pre/post` 契约；K3 新诊断指向边界（旧消息分批迁移）；K4 `.lin` 作用域结束确定性释放、无隐藏引用计数；K5 代际引用仅非内核可选实验；K6 分配 API 分档双形态；K7 先文档+探针、不改主干检查器。
+- **无 GC 释放与共享**：仍待按 RFC 0006 §5 与 [bench/ab-lin-simplification.md](../bench/ab-lin-simplification.md) 做 A/B 实验（暂缓）。
+- **`@safe` 与 `unsafe[pre:, post:]` 执法策略**：RFC 0006 D1/D2 仍为草案（暂缓；RFC 0008 K2/K3 已定其上层约束）。

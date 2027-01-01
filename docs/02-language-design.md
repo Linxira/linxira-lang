@@ -44,11 +44,11 @@
 
 | 扩展名 | 层级 | 合法 | 画像 |
 |---|---|---|---|
-| `.linx` | `base`（默认） | ✅ | **Go 态** |
-| `.linx` | `checked` | ✅ | 加固 Go 态（带契约的 GC 代码） |
+| `.linx` | `base`（默认） | ✅ | **Go 写法**（带 GC） |
+| `.linx` | `checked` | ✅ | 加固 Go 写法（带契约的 GC 代码） |
 | `.linx` | `proved` | ✅ | Dafny 态（GC 世界里的功能证明） |
 | `.lin` | `base` | ❌ `E-TIER-BASE-NOGC` | 无 GC 无法承载 base 的安全保证 |
-| `.lin` | `checked`（默认） | ✅ | **Rust 态** |
+| `.lin` | `checked`（默认） | ✅ | **无 GC 安全层**（默认同样写 Go 写法；`&`/`'a`/`unsafe` 仅为可选底层语法，历史画像称 Rust 态） |
 | `.lin` | `proved` | ✅ | **Lean / Verus 态** |
 
 ## 2. 文件、模块头、导入、过境
@@ -183,7 +183,7 @@ pub fn get(&self, idx: usize) -> Option<&T> {
 - 并发：`scope { spawn f(...) }`；`Chan<T>` 用 `Chan::new(cap)` 构造（无具名参数），`for v in ch` 消费。
 
 ```lin
-// Go 态（.linx，默认 base）
+// Go 写法（.linx 带 GC 与 .lin 无 GC 通用；见 docs/12）
 module hello
 fn main() {
     let who = "world"

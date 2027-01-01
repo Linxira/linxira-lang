@@ -4,14 +4,14 @@
 >
 > 目的：先把"代码长什么样"定死，再讨论语言名字（命名见 [05-open-questions.md](05-open-questions.md) Q11）。`.lin` 与 `.linx` 共用**同一份词法与文法**；扩展名与 `@tier` 只决定"检查什么、允许什么"，不改变语法。
 >
-> **方向收敛（RFC 0006）**：**先把 Go 态（`.linx` / `base`）模板做好**（唯一推荐写法见 [docs/12-go-leaning-template.md](12-go-leaning-template.md)），暂不扩张 `.lin` 的借用、生命周期与认证检查；`@tier(proved)` 与证明语法冻结归档（保留对照文件，不扩张、不作主线验收）；禁止 AST 宏与多套等价写法。`@safe` 与 `unsafe[pre:, post:]` 的当前执法边界见 §3、§4 中的 `[待确认决策]` 标注，未实现项不得视为已认证。
+> **方向收敛（RFC 0006 / 0007）**：**Go 写法是 `.linx`（带 GC）与 `.lin`（无 GC）双档共享的唯一书写风格**（唯一推荐写法见 [docs/12-go-leaning-template.md](12-go-leaning-template.md)）；进一步探索把 Go 作为表面语法子集（[RFC 0007](../rfcs/0007-go-core-subset.md)，待拍板）；暂不扩张 `.lin` 的借用、生命周期与认证检查；`@tier(proved)` 与证明语法冻结归档（保留对照文件，不扩张、不作主线验收）；禁止 AST 宏、自定义运算符、多套等价写法与项目级 DSL（[docs/13](13-anti-dialect.md)）。`@safe` 与 `unsafe[pre:, post:]` 的当前执法边界见 §3、§4 中的 `[待确认决策]` 标注，未实现项不得视为已认证。
 
 ## 1. 一眼看懂
 
-默认路径（Go 态，完整可运行模板见 `examples/templates/go_app.linx`）：
+Go 写法（双档通用；完整可运行模板见 `examples/templates/go_app.linx`（`.linx`）与 `examples/templates/go_core.lin`（`.lin`））：
 
 ```lin
-// .linx：GC 档，默认 @tier(base) —— Go 态
+// .linx 或 .lin —— 同一套 Go 写法
 module hello
 
 fn main() {

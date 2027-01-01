@@ -1,7 +1,7 @@
 # RFC 0006 · Go-Leaning Simplification & Bounded `.lin` Safety Model（Go 化简化与有界 `.lin` 安全模型）
 
 - **状态**：draft（方向收敛声明；含 `[待确认决策]`，**不改编译器代码与规范性文法**）
-- **优先级补充（2027-01-01 用户确认）**：**先把 Go 态 `.linx` / `base` 模板做好**（主线模板见 [docs/12-go-leaning-template.md](../docs/12-go-leaning-template.md)，可运行起点见 `examples/templates/go_app.linx`）；人类可读性优先、Go 式低符号噪音、同时保留系统底层能力。本阶段**暂缓** D1–D4 的 `.lin` 借用/生命周期/认证检查扩张与 A/B 实验，相关决策点保留为设计草案，待 Go 态模板稳定后再评估。
+- **优先级补充（2027-01-01 用户确认）**：**先把 Go 写法模板做好**（主线规范见 [docs/12-go-leaning-template.md](../docs/12-go-leaning-template.md)，可运行起点见 `examples/templates/go_app.linx`、`go_core.lin`、`go_core_use.linx`）；人类可读性优先、Go 式低符号噪音、同时保留系统底层能力。**Go 写法是 `.linx`（带 GC）与 `.lin`（无 GC）双档共享的唯一书写风格**，不是 `.linx`/base 专属；进一步探索把 Go 作为表面语法子集（[RFC 0007](0007-go-core-subset.md)，待 G1–G6 拍板）。本阶段**暂缓** D1–D4 的 `.lin` 借用/生命周期/认证检查扩张与 A/B 实验，相关决策点保留为设计草案，待 Go 写法稳定后再评估。
 - **日期**：2027-01-01
 - **影响**：项目方向 / `.lin` 内存模型 / `@safe` 与 `unsafe` 契约语义 / 文档与后续 RFC
 - **关系**：修订 RFC 0001 §4–§6、RFC 0003 §5、RFC 0004 §2、RFC 0005 §2.1/§2.3；冻结 RFC 0001/0005 中 `@tier(proved)` 相关活跃条款
@@ -71,7 +71,7 @@
 
 - `compiler/crates/linx-cli/src/main.rs`（`check_rules`）、`lsp.rs`（hover 文案）、`linx-types/src/check.rs`、`borrow.rs`：新增判定与诊断码。
 - `examples/buffer.lin:3`、`examples/mixed/codec.lin`、`examples/forms/nogc/f01_values.lin`、`f07_option_result.lin`、`examples/tour/checked.lin`、`docs/09-syntax.md`、`rfcs/0001-rigor-tiers.md:51`：需按最终拆分统一 `@safe` 标注。
-- `bootstrap/stage1/front.linx` 与 `diff_test.py`：若新增诊断码，需同步 Stage 1 差分样例（当前 55 码、113/113）。
+- `bootstrap/stage1/front.linx` 与 `diff_test.py`：若新增诊断码，需同步 Stage 1 差分样例（当前 55 码、115/115）。
 
 ## 5. `.lin` 简化内存模型研究草案（本 RFC 重点）
 
@@ -131,19 +131,19 @@ fn build(region: Region) -> Handle<Table> {
 
 ## 6. Go 化语法与底层需求的显式妥协点
 
-| 维度 | 像 Go（默认路径 `.linx` / `base`） | 必须比 Go 更显式（底层 `.lin` / `checked`） |
+| 维度 | 像 Go（`.linx` 与 `.lin` 双档统一 Go 写法） | 底层仍须显式（`.lin` 的少数边界） |
 |---|---|---|
-| 符号密度 | 无分号、`let`/`var`、单一 `Result` + `?`、无生命周期标注 | 块级确定性释放、显式 `&` / `&mut` / 移动 |
-| 控制流 | 直白 `if` / `for` / `match`，无隐式魔法 | 无隐式堆逃逸；聚合值归属与释放点可静态确定 |
+| 符号密度 | 无分号、`let`/`var`、单一 `Result` + `?`、无生命周期标注、不写 `&mut` 借用体操 | 默认不增加表面符号；确定性释放/Region/Handle 作为**可选**底层能力，需要时再显式写出 |
+| 控制流 | 直白 `if` / `for` / `match`，无隐式魔法 | 无隐式堆逃逸；聚合值归属与释放点可由编译器分析或显式区域句柄确定 |
 | 错误处理 | 单一 `Result` 流，不叠加异常与多套错误协议 | `Option` / `Result` / tagged union 穷举匹配，不静默失败 |
-| 内存与分配 | GC 托管，策略可切换但冻结为对照基线 | 显式分配器 / Region / Arena / Handle，不链接 GC 运行时 |
-| 并发 | `scope` + `spawn` + 有界 `Chan`，结构与所有权显见 | 无数据竞争由借用检查与显式过境保证，不靠运行时 GC 兜底 |
-| 跨档边界 | `.linx` 单向导入 `.lin` | `E-UPWARD-IMPORT` 硬约束；跨档值只走 copy / move / borrow view |
+| 内存与分配 | `.linx` 由 GC 托管（策略冻结为对照基线） | `.lin` 无 GC：显式分配器 / Region / Arena / Handle 作为可选底层能力，不链接 GC 运行时 |
+| 并发 | `scope` + `spawn` + 有界 `Chan`，`Chan` 为共享句柄，两档同写法 | 数据竞争仍由编译器/检查层保证，不靠运行时 GC 兜底 |
+| 跨档边界 | `.linx` 单向导入 `.lin` | `E-UPWARD-IMPORT` 硬约束；跨档值只走 copy / move / 借用视图 |
 
 ## 7. 实施护栏与验证
 
 - 本 RFC 为**方向与草案声明**，不修改 `grammar/linxira.ebnf`、`compiler/` 源码或 `examples/ownership.lin` 语义；任何破坏性语法/语义改动须先由用户拍板 §9 决策点，再单独提交 RFC 修订与实现。
-- 冻结区验证基线：`cargo +stable-x86_64-pc-windows-gnu test --offline`（当前 176/176）与 `python bootstrap/stage1/diff_test.py`（当前 113/113、55 码、228 条诊断）。
+- 冻结区验证基线：`cargo +stable-x86_64-pc-windows-gnu test --offline`（当前 176/176）与 `python bootstrap/stage1/diff_test.py`（当前 115/115、55 码、228 条诊断）。
 - 阶段顺序：先完成 §9 决策 → 写 A/B 对照实验方案（以 `examples/ringbuf.linx` 与跨层模块为对象）→ 在隔离副本验证方案（2）→ 再决定是否进入检查器改造。
 
 ## 8. 替代方案
@@ -155,9 +155,9 @@ fn build(region: Region) -> Handle<Table> {
 | `.lin` 完全照搬 Rust 生命周期与自引用表达力 | 符号噪音与 `interface_hash` 变动面过大，与低熵目标冲突 |
 | 引入 AST 宏 / 多套等价糖来「兼顾」两档 | Nim 式方言化与 C++ 式多范式熵增，明确禁止 |
 
-## 9. 未决问题与需要拍板的决策点（暂缓，待 Go 态模板稳定后再评估）
+## 9. 未决问题与需要拍板的决策点（暂缓，待 Go 写法稳定后再评估）
 
-> 用户已确认的当前执行顺序：**先做好 Go 态模板，不扩张 `.lin` 的高复杂借用与检查**。下列决策点均保留为设计草案，本阶段不落地编译器改造。
+> 用户已确认的当前执行顺序：**先做好双档 Go 写法，不扩张 `.lin` 的高复杂借用与检查**。下列决策点均保留为设计草案，本阶段不落地编译器改造。
 
 | 编号 | 决策点 | 倾向建议 | 代价 |
 |---|---|---|---|
@@ -169,5 +169,5 @@ fn build(region: Region) -> Handle<Table> {
 
 ## 10. 向后兼容
 
-- 现有 43 个示例（含 Go 态默认模板 `examples/templates/go_app.linx`）、176 个测试、Stage 1 113/113 差分与 55 个错误码保持不变；已归档的 `proved` 示例与 `linx verify` 可继续运行。
+- 现有 45 个示例（含双档 Go 写法模板 `examples/templates/go_app.linx` / `go_core.lin` / `go_core_use.linx`）、176 个测试、Stage 1 115/115 差分与 55 个错误码保持不变；已归档的 `proved` 示例与 `linx verify` 可继续运行。
 - 本文档之前的所有 RFC 与文档继续保留作为历史记录；冲突条款以本 RFC 的方向收敛声明为准，具体检查器语义待 §9 拍板后以新 RFC 修订。

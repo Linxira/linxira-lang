@@ -150,7 +150,7 @@ pub struct ItemSummary {
 
 | 阶段 | 内容 | 验收判据 |
 |---|---|---|
-| P1 · 摘要结构 | 定义 `ModuleSummary` / `ItemSummary` / 指纹规则，落盘缓存，CLI 与 LSP 共用 `interface_hash` | `linx check --format=json` 输出一致；43 个示例与 176 个测试全绿（当前基线）；改实现体不触发下游重算 |
+| P1 · 摘要结构 | 定义 `ModuleSummary` / `ItemSummary` / 指纹规则，落盘缓存，CLI 与 LSP 共用 `interface_hash` | `linx check --format=json` 输出一致；45 个示例与 176 个测试全绿（当前基线）；改实现体不触发下游重算 |
 | P2 · 借用 pass 摘要化 | 将 `check_borrow` 从单文件扩展为消费直接依赖 `ModuleSummary`，并把 `borrow_effects`/`lifetimes` 写入摘要 | `examples/ownership.lin` 与跨模块借用测试通过；`E-SUMMARY-MISSING` 等新码有黄金测试；proved 契约进入摘要 |
 | P3 · 反向失效与统一引擎 | 实现依赖图反向传播、并行重算、`--explain-increment`；LSP 与 CLI 共享同一增量引擎 | 改动 `examples/mixed/math_core.lin` 函数体（签名/效果不变）时下游重算次数为 0；改签名/借用效果时按依赖图精确失效；编辑→诊断 p95 ≤ 50ms（base） |
 | P4 · comptime 与内核档对接 | 受限编译期求值、步数预算、`--target=...-unknown-none` 下摘要与 `--gc=off` 后端协同 | 编译期预算测试、内核档产物审计（无 libc/GC/动态依赖） |
@@ -169,7 +169,7 @@ pub struct ItemSummary {
 
 ## 5. 向后兼容
 
-- 既有双档语义、扩展名规则、单向依赖规则与全部 43 个示例保持不变；
+- 既有双档语义、扩展名规则、单向依赖规则与全部 45 个示例保持不变；
 - 现有错误码保持不变；新增 `E-SUMMARY-MISSING`、`E-COMPTIME-BUDGET` 等码只在新路径触发；
 - `linx check --format=json` 与 LSP 协议既有字段保持稳定，新增摘要统计字段为可选扩展；
 - `ModuleSummary` 带 `format_version`，缓存格式演进时整体失效重建，不要求用户手工清理。

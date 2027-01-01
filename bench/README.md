@@ -6,7 +6,7 @@
 2. **Java 档**：达到 HotSpot JVM 的同一档位（含 JVM 启动时间）。
 3. **C / Rust 档**：接近 C -O2 / Rust -O 的原生性能，同时 GC 暂停满足增量预算。
 
-> 当前自举阶段：RFC 0004 §4 的 **Stage 0（自举前基线）已完成**；**Stage 1（第一次自举编译器尝试）进行中**（`bootstrap/stage1/front.linx` 已覆盖八批 55 个错误码 / 113/113 差分、228 条诊断）；`bootstrap/stage0/tiny_compiler.linx` 只是可行性试验，不是自举编译器。本基线在自举前建立，用于自举前后以及每轮 GC / 后端 / 解释器改动后的回归对照。
+> 当前自举阶段：RFC 0004 §4 的 **Stage 0（自举前基线）已完成**；**Stage 1（第一次自举编译器尝试）进行中**（`bootstrap/stage1/front.linx` 已覆盖八批 55 个错误码 / 115/115 差分、228 条诊断）；`bootstrap/stage0/tiny_compiler.linx` 只是可行性试验，不是自举编译器。本基线在自举前建立，用于自举前后以及每轮 GC / 后端 / 解释器改动后的回归对照。
 
 ## 目录结构
 

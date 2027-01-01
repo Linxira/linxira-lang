@@ -7,10 +7,11 @@
 **第一次来（15 分钟）**
 
 1. [README](../README.md) — 三个关键设计与仓库现状
-2. [12-go-leaning-template.md](12-go-leaning-template.md) — **Go 态默认模板**：唯一推荐写法与不写清单
-3. [09-syntax.md](09-syntax.md) — 语法样貌与锁定决策
-4. [examples/templates/go_app.linx](../examples/templates/go_app.linx) — 可直接复制的最小可运行模板
-5. [00-vision.md](00-vision.md) — 要解决什么问题、七条原则、非目标
+2. [12-go-leaning-template.md](12-go-leaning-template.md) — **双档 Go 写法规范**：唯一推荐写法、不写清单与无 GC 档边界
+3. [13-anti-dialect.md](13-anti-dialect.md) — **反私方言红线**：禁止宏/运算符重载/多套等价写法
+4. [09-syntax.md](09-syntax.md) — 语法样貌与锁定决策
+5. [examples/templates/go_app.linx](../examples/templates/go_app.linx) / [go_core.lin](../examples/templates/go_core.lin) — 可直接复制的 `.linx` / `.lin` Go 写法模板
+6. [00-vision.md](00-vision.md) — 要解决什么问题、七条原则、非目标
 
 **想理解语言设计**
 
@@ -27,7 +28,7 @@
 - [10-cli-tui.md](10-cli-tui.md) — `linx debug`（CLI/TUI/DAP/脚本）、`linx repl`、`std.cli`、`std.tui`
 - [04-roadmap.md](04-roadmap.md) — M0–M5、每个里程碑的退出判据
 - [08-bootstrap-and-kernel.md](08-bootstrap-and-kernel.md) — Stage 0/1/2 自举、B 子集、内核档与 Linux 内核差距清单
-- [rfcs/](../rfcs/) — RFC 0001（层级与契约）、0002（扩展名与导入）、0003（双档单向依赖）、0004（自举 B 子集）、0005（双档内存检查与摘要增量编译）、0006（方向收敛与有界 `.lin` 安全模型）
+- [rfcs/](../rfcs/) — RFC 0001（层级与契约）、0002（扩展名与导入）、0003（双档单向依赖）、0004（自举 B 子集）、0005（双档内存检查与摘要增量编译）、0006（方向收敛与有界 `.lin` 安全模型）、0007（Go 核心子集草案）
 
 **想知道还没定什么**
 
@@ -49,9 +50,10 @@
 | [09-syntax.md](09-syntax.md) | 语法样貌 v0（已冻结的写法） | 已定稿（v0） |
 | [10-cli-tui.md](10-cli-tui.md) | CLI 调试与 TUI 支持 | 设计 |
 | [11-examples.md](11-examples.md) | 官方示例导读（上篇）：hello、双档 forms、三种画像、mixed | 导读（部分） |
-| [12-go-leaning-template.md](12-go-leaning-template.md) | Go 态默认模板（`.linx` / `base`）：唯一推荐写法、不写清单、工具链边界 | 主线模板 |
+| [12-go-leaning-template.md](12-go-leaning-template.md) | 双档统一 Go 写法：唯一推荐写法、不写清单、无 GC 当前边界、跨档模板 | 主线规范 |
+| [13-anti-dialect.md](13-anti-dialect.md) | 反私方言约束：禁止宏/自定义运算符/隐式魔法与多套等价写法 | 主线红线 |
 
-规范性文件：`grammar/linxira.ebnf`（表面语法）、`rfcs/`（规则与边界，0001–0006）。冲突时以 RFC 为准；语法以 `grammar/linxira.ebnf` 为准；**当前实现状态以 [README.md](../README.md)「实现状态速览」表为准**，未实现的设计项不得当作已落地能力。方向收敛见 [RFC 0006](../rfcs/0006-go-leaning-simplification.md)：**先做好 Go 态模板，暂不扩张 `.lin` 借用/认证检查**；`@tier(proved)` 冻结归档，禁止 AST 宏与方言化。
+规范性文件：`grammar/linxira.ebnf`（表面语法）、`rfcs/`（规则与边界，0001–0007）。冲突时以 RFC 为准；语法以 `grammar/linxira.ebnf` 为准；**当前实现状态以 [README.md](../README.md)「实现状态速览」表为准**，未实现的设计项不得当作已落地能力。方向收敛见 [RFC 0006](../rfcs/0006-go-leaning-simplification.md)：**Go 写法是 `.linx` / `.lin` 双档共享的唯一书写风格**，暂不扩张 `.lin` 借用/认证检查；Go 核心子集方向见 [RFC 0007](../rfcs/0007-go-core-subset.md)（待 G1–G6 拍板）；`@tier(proved)` 冻结归档，禁止 AST 宏与方言化。
 
 ## 文档约定
 

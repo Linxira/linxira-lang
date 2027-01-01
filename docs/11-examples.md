@@ -6,7 +6,7 @@
 
 ## 怎么读
 
-- **三个词先记住**：`.linx` = GC 档（调用方/胶水层，默认 `base` 层级）；`.lin` = 无 GC 档（被调用方/内核层，默认 `checked` 层级）；层级决定检查强度：`base`（Go 态）→ `checked`（Rust 态）→ `proved`（Lean/Verus 态，**已冻结归档，仅作历史对照，不作主线验收标准**）。
+- **先记住**：`.linx` = GC 档（调用方/胶水层，默认 `base` 层级）；`.lin` = 无 GC 档（被调用方/内核层，默认 `checked` 层级）；**两档日常都写同一套 Go 写法**（[docs/12](12-go-leaning-template.md)），不再把 `.lin` 当作 Rust 式签名风格；层级只决定检查强度：`base` → `checked` → `proved`（**已冻结归档，仅作历史对照，不作主线验收标准**）。
 - **规则**：`.linx` 可以 `import` `.lin`，`.lin` 永远不能 `import` `.linx`；`import` 路径必须带扩展名。
 - **运行方式**：
   - 已构建 `linx`（`compiler/target/release/linx.exe`）时，直接 `linx run examples/hello.linx`；
@@ -17,10 +17,10 @@
 
 ## 第 1 站：`examples/hello.linx` —— 五分钟看完一门语言的手感
 
-**定位**：最小完整程序，Go 态画像，`.linx` 默认 `base`，无生命周期/所有权标注。
+**定位**：最小完整程序，Go 写法示例，`.linx` 默认 `base`，无生命周期/所有权标注。
 
 ```lin
-// Go 态：.linx 扩展名 = 带 GC；未写 @tier 时默认 base。
+// Go 写法示例：.linx 扩展名 = 带 GC；未写 @tier 时默认 base。
 // 目标：无任何生命周期/所有权标注，读起来像 Go。
 module hello
 

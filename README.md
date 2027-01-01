@@ -4,7 +4,7 @@
 >
 > 组织：`Linxira` · 仓库：`linxira-lang` · 命令行：`linx` · 核心演算：`LinxCore` · 扩展名：`.linx`（带 GC）/ `.lin`（无 GC）
 >
-> 状态：**研究原型（方向收敛：先把 Go 态 `.linx` / `base` 模板做好，保留 `.lin` 无 GC 双档分离与 `E-UPWARD-IMPORT`，`@tier(proved)` 冻结归档；见 [RFC 0006](rfcs/0006-go-leaning-simplification.md) 与 [docs/12-go-leaning-template.md](docs/12-go-leaning-template.md)）**。语法 v0 已冻结并由 parser 验证；`linx check` / `linx run` / `linx build --emit=c` / `linx debug` / `linx repl` / `linx lsp` / `linx dap` / `linx verify` 可运行，零第三方依赖 Rust workspace 共 **176 个测试全绿**。实现状态与边界见下表；命名已按 GitHub 组织现状核对确定为 Linxira（见 [Q11](docs/05-open-questions.md)）。
+> 状态：**研究原型（方向收敛：Go 写法为 `.linx` 带 GC 与 `.lin` 无 GC 双档共享的唯一书写风格，进一步探索把 Go 作为表面语法子集（[RFC 0007](rfcs/0007-go-core-subset.md)，待拍板），`@tier(proved)` 冻结归档；见 [RFC 0006](rfcs/0006-go-leaning-simplification.md)、[docs/12-go-leaning-template.md](docs/12-go-leaning-template.md) 与 [docs/13-anti-dialect.md](docs/13-anti-dialect.md)）**。语法 v0 已冻结并由 parser 验证；`linx check` / `linx run` / `linx build --emit=c` / `linx debug` / `linx repl` / `linx lsp` / `linx dap` / `linx verify` 可运行，零第三方依赖 Rust workspace 共 **176 个测试全绿**。实现状态与边界见下表；命名已按 GitHub 组织现状核对确定为 Linxira（见 [Q11](docs/05-open-questions.md)）。
 
 
 ## 实现状态速览
@@ -15,27 +15,27 @@
 | 已实现且有测试 | 解释器与托管运行时 | 独立 `linx-runtime`；`mark-sweep` / `generational` / `incremental` / `off`；`examples/forms/` 11 对双档基本形式；`Map`/`Set`、浮点、VM 覆盖面扩展 |
 | 已实现且有测试 | 工具链 | `linx debug`（CLI/TUI/DAP）、`linx repl`、`linx lsp`（stdio JSON-RPC、导出接口指纹红绿增量、CST 红绿增量）、`linx check --format=json` |
 | 已实现且有测试 | C 后端最小子集 | 标量/`f64`/字符串/结构体/枚举与 match/`Vec<i64>`/`Vec<string>`/`Option`/`Result`/`[i64; N]` **数组传参**；数组返回、Vec/Option 泛型、Map 不支持（`E-BUILD-UNSUPPORTED`） |
-| 已实现且有测试 | 自举试验 | `bootstrap/stage0/tiny_compiler.linx`（Linxira 写的 C 编译器子集，gcc 实测）、`bootstrap/stage1/front.linx`（55 码、113/113 差分；不做编译器自建） |
+| 已实现且有测试 | 自举试验 | `bootstrap/stage0/tiny_compiler.linx`（Linxira 写的 C 编译器子集，gcc 实测）、`bootstrap/stage1/front.linx`（55 码、115/115 差分；不做编译器自建） |
 | 部分实现 | `@safe` 认证 | 仅强制 `E-SAFE-ONLY-LIN`（`.linx` 禁用 `@safe`）；未检查「零 unsafe / 依赖闭包」，不签发 `.lini safe: true`。`[待确认决策]` 纯安全与受控 unsafe 可信封装的拆分 |
 | 部分实现 | `unsafe[pre:, post:]` | 语法必带 `pre:` / `post:` 子句并保存 AST；`check`/`run`/`build` 不执行静态检查或运行期断言。契约断言与 `linx audit` 未实现，`[待确认决策]` 执法策略 |
 | 设计冻结 | `@tier(proved)` / `linx verify` | 保留 `linx-prove` 最小 LIA 验证及 `examples/tour/proved.lin`、`proved_*.lin` 对照文件可运行；冻结出活跃主线，不作为验收标准、不扩张证明语法 |
 | 设计冻结（规范草案） | `linx audit`、`linx ffi-header`、`.lini`、`break-contract`、契约断言 | 仅存在于 RFC/docs 设计稿，CLI 未实现；不得据以宣称已具备静态证明或安全证书 |
 
-一门**向 Go 倾斜的低熵双档系统语言**（**设计探索**）：
+一门**Go 写法优先的低熵双档系统语言**（**设计探索**）：
 
-- **默认路径（`.linx` / `base`）**：Go 态、低符号噪音、单心智模型、单一错误处理流（`Result`），不引入可改写语法的 AST 宏或多套等价写法；
-- **底层路径（`.lin` / `checked`）**：无 GC、可进内核与裸机，坚持 `E-UPWARD-IMPORT` 单向依赖；后续研究方向是用「所有权移动 + 切片 + 受限单向借用 + 显式 Region/Arena/Handle」替代任意嵌套生命周期参数（见 RFC 0006）；
-- **扩展名编码生命周期**：`.linx` 带 GC（调用方/胶水层），`.lin` 无 GC（被调用方/内核层）；
-- **严格单向依赖**：`.linx` 可导入 `.lin`，`.lin` 永不导入 `.linx`——无 GC 档永远不链接 GC 运行时；
+- **Go 写法双档统一**：**无论 `.linx`（带 GC）还是 `.lin`（无 GC），都用同一套 Go 写法**（低符号噪音、直白控制流、单一 `Result` 错误流、不写生命周期/借用标注）；档位只决定内存管理，不改变书写风格；
+- **向 Go 表面语法子集演进（草案）**：探索让 Go 常见写法在 Linxira 中保持相同含义，再在 Go 模板上扩展无 GC、内存安全、C 互操作等能力（[RFC 0007](rfcs/0007-go-core-subset.md)，待拍板）；
+- **反私方言**：禁止可改写语法的 AST 宏、自定义运算符/操作符重载、隐式魔法与项目级 DSL；同一语义只有一种推荐写法（[docs/13-anti-dialect.md](docs/13-anti-dialect.md)）；
+- **扩展名编码内存管理**：`.linx` 带 GC（调用方/胶水层），`.lin` 无 GC（被调用方/内核层）；`.linx` 可导入 `.lin`，`.lin` 永不导入 `.linx`（`E-UPWARD-IMPORT`，无 GC 档永不链接 GC 运行时）；
 - **工具链即语言的一部分**：`linx` 同时提供解析/检查/运行、`linx debug`（CLI 调试器 + TUI 调试界面 + DAP）、`linx repl`、`linx lsp`；`std.cli` / `std.tui` 为设计稿，未实现；
 - **`@tier(proved)` 冻结归档**：保留 `examples/tour/proved.lin` 与 `linx verify` 对照，不再扩张证明语法或作为主线验收标准。
 
-## 默认路径（Go 态）一眼看懂
+## Go 写法一眼看懂（`.linx` / `.lin` 同一套写法）
 
-**先做好 `.linx` / `base` 这套模板**：低符号噪音、单心智模型、单一 `Result` 错误流。新模块直接复制 [`examples/templates/go_app.linx`](examples/templates/go_app.linx)，不需要 `@tier` / `@safe` / `unsafe` / 生命周期标注。
+**两档共用同一套模板**：低符号噪音、单心智模型、单一 `Result` 错误流。新模块直接复制 [`examples/templates/go_app.linx`](examples/templates/go_app.linx)（带 GC）或 [`examples/templates/go_core.lin`](examples/templates/go_core.lin)（无 GC）；**不需要** `@tier` / `@safe` / `unsafe` / 生命周期标注。
 
 ```lin
-// .linx —— GC 档，默认 @tier(base)：Go 态
+// .linx（带 GC）或 .lin（无 GC）—— 同一套 Go 写法
 module hello
 
 fn divide(a: i64, b: i64) -> Result<i64, string> {
@@ -53,21 +53,19 @@ fn main() {
 }
 ```
 
-唯一推荐写法、不写清单与工具链边界见 **[docs/12-go-leaning-template.md](docs/12-go-leaning-template.md)**；完整可运行模板见 [`examples/templates/go_app.linx`](examples/templates/go_app.linx)（`linx check` + `linx run` 实测通过），基本形式对照见 `examples/forms/gc/`。
+唯一推荐写法、不写清单、无 GC 档当前边界与跨档调用示例见 **[docs/12-go-leaning-template.md](docs/12-go-leaning-template.md)**；可运行模板：[`go_app.linx`](examples/templates/go_app.linx)（`.linx`）、[`go_core.lin`](examples/templates/go_core.lin)（`.lin`）与 [`go_core_use.linx`](examples/templates/go_core_use.linx)（`.linx` 调用 `.lin`）；反私方言规则见 [docs/13-anti-dialect.md](docs/13-anti-dialect.md)。
 
-## 可选底层档与冻结归档（非默认路径）
+## 无 GC 档与冻结归档（非默认主线，但同样使用 Go 写法）
 
-`.lin`（无 GC）保留双档分离与 `E-UPWARD-IMPORT` 单向依赖，供内核/裸机/互操作等约 20% 场景使用；**本阶段不扩张其借用、生命周期与认证检查**，现有语义与测试原样保留。`@tier(proved)` 冻结归档，仅保留历史对照文件，不作主线验收标准。
+`.lin`（无 GC）保留双档分离与 `E-UPWARD-IMPORT` 单向依赖，供内核/裸机/互操作等约 20% 场景使用；**日常 `.lin` 也用上面的 Go 写法**（无生命周期、无借用标注），现有 14 码借用/移动检查原样保留、本阶段不扩张。`examples/ownership.lin`、`forms/nogc/f08_refs_slices.lin` 等 `&`/`&mut`/`'a` 示例保留为底层/历史对照，不再是 `.lin` 的推荐写法。`@tier(proved)` 冻结归档，仅保留历史对照文件，不作主线验收标准。
 
 ```lin
-// .lin —— 无 GC 档，默认 @tier(checked)：受控 unsafe 封装（非默认路径）
-// [待确认决策] 当前 @safe 仅检查 E-SAFE-ONLY-LIN，未实现零 unsafe 传递认证；
-// 此处不写 @safe，以免与 RFC 0001 §4「@safe 模块不含 unsafe」冲突。
-module buffer @tier(checked)
+// .lin —— 无 GC 档同样写 Go 写法（与 go_app.linx 相同；见 examples/templates/go_core.lin）
+module go_core
 
-pub unsafe[pre: idx < self.len, post: result == self.data[idx]]
-fn get_unchecked(&self, idx: usize) -> &u8 {
-    return &self.data[idx]
+pub fn make_task(name: string, text: string) -> Result<Task, string> {
+    let score = parse_score(text)?
+    return Ok(Task { name, score })
 }
 ```
 
@@ -95,8 +93,8 @@ fn insert_sort(xs: Vec<i32>) -> Vec<i32>
 
 | 扩展名 | 档 | 默认层级 | 可写层级 | 纪律 | 画像 |
 |---|---|---|---|---|---|
-| `.linx` | GC 档（调用方） | `base` | `base` · `checked`（`proved` 解析接受但冻结） | `trace`（隐含） | Go 态（默认）、加固 Go 态 |
-| `.lin` | 无 GC 档（被调用方） | `checked` | `checked`（`proved` 解析接受但冻结；`base` 报错） | `owned`（默认）· `region` | Rust 态（默认）、Lean / Verus 态（冻结） |
+| `.linx` | GC 档（调用方） | `base` | `base` · `checked`（`proved` 解析接受但冻结） | `trace`（隐含） | Go 写法（默认）、加固 Go 写法 |
+| `.lin` | 无 GC 档（被调用方） | `checked` | `checked`（`proved` 解析接受但冻结；`base` 报错） | `owned`（默认）· `region` | Go 写法（默认，同 `.linx`）、底层高级语法保留（`&`/`'a`/`unsafe`）、Lean / Verus 态（冻结） |
 
 硬规则（由 `linx check` 立即检查，规范见 [RFC 0001–0003](rfcs/)）：
 
@@ -221,9 +219,9 @@ continue
 |---|---|
 | [`grammar/linxira.ebnf`](grammar/linxira.ebnf) | 表面语法（规范性，v0） |
 | [`compiler/`](compiler/) | 零第三方依赖 Rust workspace：`linx-syntax`（词法/解析/AST/CST）、`linx-types`（最小类型检查 + 跨模块签名解析 + `.lin` 借用检查）、`linx-runtime`（托管堆与可插拔 GC：`mark-sweep` / `generational` / `incremental` / `off`）、`linx-eval`（解释器与调试内核、字节码 VM）、`linx-cli`（`parse`/`check`/`run`/`build`/`debug`（含 TUI）/`repl`/`lsp`/`dap`/`verify` + `linx.toml` 读取）、`linx-prove`（最小 LIA 验证，冻结归档） |
-| [`examples/`](examples/) | 全部 43 个示例；`templates/go_app.linx` 是 Go 态默认模板，`forms/` 是双档基本形式（11 对 `.linx`/`.lin`），`ownership.lin` 是合法移动/借用，`tour/` 是语法巡览，`mixed/` 是单向依赖，`interop/` 是 C ABI，`std/` 是标准库占位，`proved_*.lin` 与 `tour/proved.lin` 为冻结对照 |
-| [`docs/`](docs/README.md) | 设计文档 00–12（入口：[docs/README.md](docs/README.md)；`12-go-leaning-template.md` 为 Go 态主线模板） |
-| [`rfcs/`](rfcs/) | 规范草案：层级与契约（0001）、扩展名与导入（0002）、双档单向依赖（0003）、自举子集与内核档硬指标（0004，review 冻结候选）、双档内存检查与摘要增量编译（0005，draft）、方向收敛与有界 `.lin` 安全模型（0006，draft） |
+| [`examples/`](examples/) | 全部 45 个示例；`templates/go_app.linx`（`.linx`）与 `templates/go_core.lin` + `go_core_use.linx`（`.lin` / 跨档）是双档 Go 写法模板，`forms/` 是双档基本形式（11 对 `.linx`/`.lin`），`ownership.lin` 是底层移动/借用对照，`tour/` 是语法巡览，`mixed/` 是单向依赖，`interop/` 是 C ABI，`std/` 是标准库占位，`proved_*.lin` 与 `tour/proved.lin` 为冻结对照 |
+| [`docs/`](docs/README.md) | 设计文档 00–13（入口：[docs/README.md](docs/README.md)；`12-go-leaning-template.md` 为双档 Go 写法规格，`13-anti-dialect.md` 为反私方言红线） |
+| [`rfcs/`](rfcs/) | 规范草案：层级与契约（0001）、扩展名与导入（0002）、双档单向依赖（0003）、自举子集与内核档硬指标（0004，review 冻结候选）、双档内存检查与摘要增量编译（0005，draft）、方向收敛与有界 `.lin` 安全模型（0006，draft）、Go 兼容表面核心（0007，draft，待 G1–G6 拍板） |
 | [`AGENTS.md`](AGENTS.md) | 协作 Agent 约束：目录职责、冻结区、反方言规则、最小验证命令与文档-代码同步要求 |
 | [`bench/`](bench/README.md) | 长期性能基准：四项纯计算负载 + `bench/algo/` 真实算法子套件（算 π/素数筛/快排/矩阵乘/Mandelbrot，含无 GC `.lin` 对照）、C/Rust/Go/Java/Python 对照、解释器与 C 后端双路径、GC 策略对照与 Go→Java→C 分档判据 |
 
@@ -233,16 +231,17 @@ continue
 - **双档与单向依赖**：[RFC 0003](rfcs/0003-two-tier-architecture.md)（跨档值只走 copy / move / borrow view 三选一）
 - **扩展名与模块头**：[RFC 0002](rfcs/0002-extension-lifecycle.md) · **层级与契约**：[RFC 0001](rfcs/0001-rigor-tiers.md)
 - **方向收敛**：[RFC 0006](rfcs/0006-go-leaning-simplification.md)（Go 化简化与有界 `.lin` 内存模型，含 `[待确认决策]` 清单）
+- **Go 语法子集方向**：[RFC 0007](rfcs/0007-go-core-subset.md)（Go 兼容表面核心草案，G1–G6 待拍板）· **反私方言**：[docs/13-anti-dialect.md](docs/13-anti-dialect.md)
 - **工具链**：[docs/07-tooling-lsp.md](docs/07-tooling-lsp.md)（一份引擎三种入口的 LSP 与查询图）· [docs/10-cli-tui.md](docs/10-cli-tui.md)（CLI 调试、TUI 调试器/REPL；`std.cli` / `std.tui` 为设计稿）
 - **互操作**：[docs/06-interop.md](docs/06-interop.md) · **自举与内核档**：[docs/08-bootstrap-and-kernel.md](docs/08-bootstrap-and-kernel.md)
 - **路线图**：[docs/04-roadmap.md](docs/04-roadmap.md) · **开放问题**：[docs/05-open-questions.md](docs/05-open-questions.md) · **性能基线与分档判据**：[bench/README.md](bench/README.md)
 
 ## 现状与下一步
 
-- **已实现且有测试（176 个测试全绿，43 个示例 `linx check` 通过）**：语法前端与规则层；最小静态类型检查（含跨模块签名解析与 `mod::Enum::Variant`）；`.lin` 最小所有权/借用检查（移动、借用冲突、可变性、循环内移动、NLL 近似、字段级部分移动、生命周期参数与返回借用逃逸/来源传播，14 个错误码）；解释器与独立运行时 `linx-runtime`（`mark-sweep` / `generational` / `incremental` / `off` 与分代写屏障记忆集）；结构化并发 `scope`/`spawn`/有界 `Chan` 背压；浮点、`Map`/`Set`、VM 覆盖面扩展；`linx debug`（CLI/TUI/DAP）、`linx repl`、`linx lsp`（含导出接口指纹与 CST 红绿增量）、`linx check --format=json`、`linx.toml` 策略联动；最小 C 后端 `linx build --emit=c`（含 `[i64; N]` 数组传参，但**不支持数组返回**）；`bootstrap/stage0/tiny_compiler.linx`（gcc 实测）与 `bootstrap/stage1/front.linx`（55 码、113/113 差分，不做编译器自建）。
+- **已实现且有测试（176 个测试全绿，45 个示例 `linx check` 通过）**：语法前端与规则层；最小静态类型检查（含跨模块签名解析与 `mod::Enum::Variant`）；`.lin` 最小所有权/借用检查（移动、借用冲突、可变性、循环内移动、NLL 近似、字段级部分移动、生命周期参数与返回借用逃逸/来源传播，14 个错误码；`Chan` 按共享句柄语义处理，不判独占移动）；解释器与独立运行时 `linx-runtime`（`mark-sweep` / `generational` / `incremental` / `off` 与分代写屏障记忆集）；结构化并发 `scope`/`spawn`/有界 `Chan` 背压；浮点、`Map`/`Set`、VM 覆盖面扩展；`linx debug`（CLI/TUI/DAP）、`linx repl`、`linx lsp`（含导出接口指纹与 CST 红绿增量）、`linx check --format=json`、`linx.toml` 策略联动；最小 C 后端 `linx build --emit=c`（含 `[i64; N]` 数组传参，但**不支持数组返回**）；`bootstrap/stage0/tiny_compiler.linx`（gcc 实测）与 `bootstrap/stage1/front.linx`（55 码、115/115 差分，不做编译器自建）。
 - **部分实现（不得宣称已认证）**：`@safe` 仅检查 `E-SAFE-ONLY-LIN`；`unsafe[pre:, post:]` 仅解析保存 AST，`check`/`run`/`build` 不执行静态检查或运行期断言；`linx audit`、`linx ffi-header`、`.lini`、`break-contract`、契约断言、同目录重名检查均未实现。相关语义拆分标 `[待确认决策]`，**本阶段暂缓扩张检查器**，见 RFC 0006。
 - **设计冻结（归档保留，不扩张、不作主线验收）**：`@tier(proved)` 证明语法扩张与 `proved` 里程碑；保留 `linx-prove` 最小 LIA 验证、`linx verify` 与 `examples/tour/proved.lin`、`proved_arith.lin` / `proved_quant.lin` / `proved_loop.lin` 对照文件可运行，不删除；`linx audit --trust` 与 SMT 对接不再作为活跃主线目标。
-- **下一步（Go 态模板优先）**：① 按 [docs/12-go-leaning-template.md](docs/12-go-leaning-template.md) 打磨 `.linx` / `base` 默认模板与示例/`linx run` 体验，建立人类与多 Agent 的唯一推荐写法；② 保持 `.lin` 双档分离与 `E-UPWARD-IMPORT`，**暂不扩张借用/生命周期/认证检查**；③ 冻结 GC 策略与外围工具链新特性，待 Go 态模板稳定后再评估 RFC 0006 的 `@safe` 拆分、A/B 实验与 `.lin` 简化内存模型。
+- **下一步（Go 写法双档统一 + Go 核心子集评估）**：① 按 [docs/12-go-leaning-template.md](docs/12-go-leaning-template.md) 维护双档唯一 Go 写法，新增/修改示例先过 `go_app.linx` / `go_core.lin` 两档模板；② 拍板 [RFC 0007](rfcs/0007-go-core-subset.md) G1–G6（错误流、关键字、方法、集合、旧语法去留、无 GC 是否隐藏 `'a`/`&mut`），决定是否在 parser 层实现 Go 核心子集兼容；③ `.lin` 的共享/借用缺口（`string`/`Vec` 传参复用等）只按 RFC 0007 拍板结果处理，不擅自扩张检查器；④ 保持 `@tier(proved)` 冻结与 GC 策略/外围工具链冻结，待 Go 写法稳定后再评估 RFC 0006 的 A/B 实验与 `@safe` 拆分。
 
 ## 约定
 

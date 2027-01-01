@@ -2,7 +2,15 @@
 
 > 逐篇导读者：[docs/11-examples.md](../docs/11-examples.md)（官方示例导读·上篇，已覆盖 `hello.linx`、双档 `forms/`、三种画像与 `mixed/`，每个示例给出实测输出与看点）。
 
-本目录的所有 `.lin` / `.linx` 文件都是**可被 `linx parse` 解析、并被 `linx check` 做规则 + 类型检查（含跨模块签名解析）的真实 v0 语法**；`.lin` 文件还会接受 checked 档的最小所有权/借用检查（`cargo test` 会遍历本目录逐个解析、做类型检查与 `.lin` 借用检查）。`base`/`checked` 基本子集解释器原型已能让**两个档位**的基本例子运行：`.linx`（GC 档）在独立运行时 `linx-runtime` 的托管堆 + `mark-sweep`/`generational` 上运行（`hello.linx`、`ringbuf.linx`、`tour/base.linx`、`mixed/app.linx`、`gc_stress.linx`），`.lin`（无 GC 档）以 `--gc=off` 运行（`forms/nogc/` 全部 11 个、`ownership.lin`）；其余示例仍只验证语法、规则、类型与借用；`proved` 层已有 `linx verify` 最小 LIA 验证（`examples/proved_arith.lin` 全部义务已证明，`tour/proved.lin`/`insert_sort.lin`/`mixed/math_core.lin` 的量词/序列/规格函数调用仍报 `E-PROVE-UNSUPPORTED`）。`std/seq.lin` 是标准库占位模块，供 `insert_sort.lin` 的 import 解析。
+本目录的所有 `.lin` / `.linx` 文件都是**可被 `linx parse` 解析、并被 `linx check` 做规则 + 类型检查（含跨模块签名解析）的真实 v0 语法**；**`.linx`（带 GC）与 `.lin`（无 GC）共享同一套 Go 写法**（见 [docs/12](../docs/12-go-leaning-template.md)），`.linx` 不再独占 Go 风格。`.lin` 文件还会接受 checked 档的最小所有权/借用检查（`cargo test` 会遍历本目录逐个解析、做类型检查与 `.lin` 借用检查；`Chan` 按共享句柄处理，不判独占移动）。`base`/`checked` 基本子集解释器原型已能让**两个档位**的基本例子运行：`.linx`（GC 档）在独立运行时 `linx-runtime` 的托管堆 + `mark-sweep`/`generational` 上运行（`hello.linx`、`ringbuf.linx`、`tour/base.linx`、`mixed/app.linx`、`gc_stress.linx`），`.lin`（无 GC 档）以 `--gc=off` 运行（`forms/nogc/` 全部 11 个、`ownership.lin`、`templates/go_core.lin`）；其余示例仍只验证语法、规则、类型与借用；`proved` 层已有 `linx verify` 最小 LIA 验证（`examples/proved_arith.lin` 全部义务已证明，`tour/proved.lin`/`insert_sort.lin`/`mixed/math_core.lin` 的量词/序列/规格函数调用仍报 `E-PROVE-UNSUPPORTED`）。`std/seq.lin` 是标准库占位模块，供 `insert_sort.lin` 的 import 解析。
+
+## Go 写法模板 `templates/`
+
+| 文件 | 档位 | 演示点 |
+|---|---|---|
+| `templates/go_app.linx` | `.linx` 带 GC | Go 写法默认模板：`Result` + `?`、`match`、结构体、`Vec`、`scope`/`spawn`/`Chan` 背压 |
+| `templates/go_core.lin` | `.lin` 无 GC | 同一套 Go 写法的无 GC 模板：不写 `@tier`/`@safe`/`unsafe`/生命周期；`check` + `run` 实测通过 |
+| `templates/go_core_use.linx` | `.linx` → `.lin` | 跨档单向调用：`.linx` 导入无 GC 模块，调用其 `pub` 项 |
 
 ## 双档基本形式 `forms/`（GC 与无 GC 成对）
 
@@ -23,12 +31,12 @@
 
 | 文件 | 扩展名 / 画像 | 演示点 |
 |---|---|---|
-| `hello.linx` | `.linx` · `base`（默认） | Go 态：无层级标注、`let`/`var`、`Result` + `?`、字符串插值 |
-| `ringbuf.linx` | `.linx` · `base` | Go 态结构化并发：`scope`、`spawn`、`Chan`、`for v in ch` |
-| `buffer.lin` | `.lin` · `checked`（默认） | Rust 态：所有权/借用、`unsafe[pre:, post:]` 契约、`@safe` 模块 |
-| `insert_sort.lin` | `.lin` · `proved` | Lean/Verus 态：`spec fn`、`requires/ensures`、循环 `invariant`、`proof` 块 |
+| `hello.linx` | `.linx` · `base`（默认） | Go 写法：无层级标注、`let`/`var`、`Result` + `?`、字符串插值 |
+| `ringbuf.linx` | `.linx` · `base` | Go 写法结构化并发：`scope`、`spawn`、`Chan`、`for v in ch` |
+| `buffer.lin` | `.lin` · `checked`（默认） | 底层高级语法保留（历史对照）：显式借用、`unsafe[pre:, post:]` 契约、`@safe` 模块；日常 `.lin` 用 `go_core.lin` 的 Go 写法 |
+| `insert_sort.lin` | `.lin` · `proved` | Lean/Verus 态（冻结）：`spec fn`、`requires/ensures`、循环 `invariant`、`proof` 块 |
 | `gc_stress.linx` | `.linx` · `base` | 运行时 GC 压力：循环分配临时数组（嵌套数组/切片/插值字符串），同时让 `kept` 跨多轮回收存活；配合 `--gc-stats`、`--gc=generational` 与 `--gc=off` 对照 |
-| `ownership.lin` | `.lin` · `checked` · `@safe` | 所有权/借用：`&mut [i64]` 写入、`&string` 共享借用、移动后不再使用、块作用域借用结束后继续修改 |
+| `ownership.lin` | `.lin` · `checked` · `@safe` | 底层/历史对照：`&mut [i64]` 写入、`&string` 共享借用、移动后不再使用；日常 `.lin` 写 Go 写法即可 |
 | `map_set.linx` | `.linx` · `base`（默认） | 集合容器：`Map<K, V>` / `Set<T>` 的 `insert/get/remove/contains/keys/values/to_vec`、插入有序与去重、嵌套 `Vec` 值 |
 
 ## 混合工程 `mixed/`（双档 · 单向依赖）
@@ -66,6 +74,14 @@ cargo run -- run --gc=generational --gc-stats ../examples/gc_stress.linx
 cargo run -- run --gc=off --gc-stats ../examples/gc_stress.linx
 cargo run -- check ../examples/ownership.lin
 cargo run -- run ../examples/ownership.lin
+
+# Go 写法双档模板（同一套写法，带 GC / 无 GC / 跨档调用）
+cargo run -- check ../examples/templates/go_app.linx
+cargo run -- run ../examples/templates/go_app.linx
+cargo run -- check ../examples/templates/go_core.lin
+cargo run -- run ../examples/templates/go_core.lin
+cargo run -- check ../examples/templates/go_core_use.linx
+cargo run -- run ../examples/templates/go_core_use.linx
 
 # 双档基本形式（.linx 走 GC；.lin 固定无 GC）
 cargo run -- run ../examples/forms/gc/f05_collections_strings.linx

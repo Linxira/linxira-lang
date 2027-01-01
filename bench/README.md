@@ -18,6 +18,7 @@
 | `algo/` | **真实算法子套件**：6 道日常算法（`pi_machin`/`pi_spigot`/`sieve`/`quicksort`/`matmul`/`mandelbrot`），`algo/cases/nogc/` 为无 GC `.lin` 对照，`algo/refs/` 为同算法 C / Python 参考，`algo/run.py` 独立驱动并归档 `results/algo_*.json` |
 | `results/*.json` | 历次基线记录，按日期命名 |
 | `ab-lin-simplification.md` | 编译耗时实测基线与 `.lin` 有界安全模型 A/B 对照实验方案（RFC 0006） |
+| `go-syntax-probe.md` | Go 核心子集语法探针（P0）：8 个 Go 写法样例的实测诊断、parser 触点清单与 P1–P6 成本（RFC 0007） |
 
 ## 负载设计
 
